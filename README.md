@@ -1,132 +1,155 @@
-# Smart Router for OpenCode
+# Vibe Workflow for OpenCode
 
-Smart Router recommends a provider, model and effort before OpenCode delegates
-work. It only advises: it never launches a worker, reserves quota or grants
-spending authority. Your client still runs and controls every task.
+Pick the right model for each job, get a second opinion before big decisions,
+and always know which chat needs you.
 
-## Requirements
+[Smart Router](#smart-router) ·
+[Ask the Council](#ask-the-council) ·
+[Security Review](#security-review) ·
+[Title Sync](#title-sync) ·
+[Cleanup](#cleanup) ·
+[Project Layout](#project-layout) ·
+[Get started](#getting-started)
 
-- OpenCode V2
-- Git
-- Python 3.11+ on macOS or Linux
+## Smart Router
 
-## Install
+**The right model for each task.**
 
-Add the package directory to the `plugins` array in `opencode.jsonc`, keeping
-your other entries:
+A typo fix and a database migration don’t need the same model. When your agent
+hands off a task, Smart Router suggests a model and effort level from the
+Claude, ChatGPT, or OpenCode Go plan you already have.
 
-```jsonc
-{
-  "plugins": [
-    { "package": "/absolute/path/to/package" }
-  ]
-}
-```
+> Ask a subagent to review my staged changes for missing tests.
 
-Keep the whole directory; `index.js` needs the files beside it.
+- Name a model yourself, and your choice wins.
+- Getting a suggestion is free. It makes no extra AI call.
 
-## Onboard a project
+## Ask the Council
 
-In the project's OpenCode chat, ask:
-**“Use `vibe-onboard-project` to onboard this project.”**
+**A second opinion before you commit.**
 
-OpenCode asks whether to use Smart Router, who merges `[READY]` pull requests,
-and whether to clean up a task's worktree and local branch after a merge. If
-GitHub's auto-delete of merged branches is off, it also offers to turn it on.
-It asks whether to show a five-step meter in the session title, with
-`WAITING` while the chat needs you (off by default), and whether to enable security review.
-OpenCode says what it will save, then saves your answers; your client's own edit
-permission still applies. The choices live in `.vibe-workflow/settings.json`,
-always saved in a worktree: from the main checkout, OpenCode creates one and
-moves the chat there first. Git workflow choices apply once that branch is
-merged into main.
+> /vibe-council review the rollback plan for this migration
 
-In an onboarded project, agents set each subagent's model when one applies: a
-model you or their skill name, else Smart Router's pick when it is on, else
-their workflow's tier, on the same provider.
+Three AI models read your plan on their own, from different companies when
+possible. You see where they agree and where they don’t. In
+[one real review](https://github.com/fcoouto/vibe-workflow/blob/main/docs/vibe-workflow/council-sessions/2026-11-23_cost-quality-balance/result.md#votes),
+the three votes were *defer*, *change*, and *keep*.
 
-Reminders are advisory, not enforced. Agents open PRs as `[BLOCKED]` drafts, mark
-them `[READY]`, keep the main checkout on a current `main`, and clean up only
-when chosen and after a verified merge.
+- The final call is always yours.
+- Ask for one to five reviewers, or pick them yourself.
+- Each review is saved with your project, in
+  `docs/vibe-workflow/council-sessions/<date>_<title>/`.
 
-## Prepare your workspace
+## Security Review
 
-Ask: **“Use `vibe-prepare-my-workspace` to check my workspace.”**
+**A security check sized to each change.**
 
-It reports whether superpowers, caveman, ponytail, impeccable, context7, rtk,
-graphify, git, gh and Python are present and current. It installs or updates
-only what you approve, and backs up your OpenCode config first.
+Before work is delivered, your agent checks it for security problems. A text
+change gets a quick note. A change to sign-in, passwords, or dependencies gets
+its own reviewer. The result appears in the pull request.
 
-## Keep files organized
+Want a full check of your whole project? Ask:
 
-Ask: **“Use `vibe-project-layout` to decide where this goes.”**
+> /vibe-security-review
 
-It follows the layout your project already has: a path the framework requires, then
-the layout recorded in your agent instructions file, then the nearest similar file.
-Example layouts only fill the gaps. On request it plans a restructure and hands the
-moves to the `safe-refactor` skill when you have it, and it moves nothing without your
-approval. In
-onboarded projects, loading `writing-plans` also reminds the agent to place new files
-this way.
+- It finds problems and never changes your code.
+- Reports stay on your machine and are never committed.
+- A clean report helps, but it isn’t a guarantee.
 
-## Ask the council
+## Title Sync
 
-Ask: **“Use `vibe-council` to review this plan.”** or run
-`/vibe-council <what to review>`.
+**See which chat needs you, right from your chat list.**
 
-Each member reviews on its own and reports back. Unless you name the members,
-the council picks three when it starts: the strongest models on your plans, from
-different labs where it can, ranked by the same scores as Smart Router. Ask for
-one to five, or name every member yourself; a named model is never swapped.
-Members run as OpenCode's `explore` agent, which cannot use edit tools or start
-subagents. Shell stays available, so the brief tells members to stay read-only.
-Seats are limited to the Claude, OpenAI and OpenCode Go plans Smart Router
-routes through. Before it starts, `vibe_council_roster` checks your accounts
-with the same local, token-free reads as Smart Router, whether or not Smart
-Router is on. The first council downloads the public scores if they are missing,
-and later councils refresh them in the background about weekly. The record is
-saved in `docs/vibe-workflow/council-sessions/<date>_<title>/` of the checkout where the
-work happens, and is committed with it. The coordinator never votes; you decide.
+Say you ask for a CSV export. Once the agent starts planning, the chat’s title
+follows the work:
 
-## Security review
+| In your chat list | What it means |
+| --- | --- |
+| `▰▱▱▱▱ CSV export` | The agent is planning. |
+| `▰▱▱▱▱ WAITING · CSV export` | The plan is ready for your OK. |
+| `▰▰▰▱▱ CSV export` | About half the work is done. |
+| `▰▰▰▰▱ WAITING · CSV export` | The pull request is ready for you to merge. |
+| `▰▰▰▰▰ CSV export` | Delivered and cleaned up. |
 
-With security review on, agents run a ship check before delivering work: a
-security check sized to what the change touches. A prose-only change with no
-security effect gets one line; a change to sign-in, secrets or dependencies gets
-its own read-only reviewer. The result goes in the pull request's `Security`
-section. The reminders are advisory, and a clean check is not proof that the
-code is safe.
+- `WAITING` appears whenever the agent stops to ask you something.
+- The bar keeps moving during long tasks.
+- Delete the bar from a title to stop updates for that chat.
 
-For a full review of a project, onboarded or not, run `/vibe-security-review` or
-ask: **“Use `vibe-security-review` to review this project.”** It reports findings
-and fixes nothing. Reports are saved in `.vibe-workflow/security-reports/` of the
-main checkout and are never committed. Choosing security review on during onboarding
-installs four user-scope Trail of Bits skills: `differential-review`, `sharp-edges`,
-`agentic-actions-auditor` and `supply-chain-risk-auditor`.
+## Cleanup
 
-## Scores
+**Finished work tidies up after itself.**
 
-There is nothing to configure. Smart Router ranks models by public scores from
-Artificial Analysis via OpenRouter, refreshed about weekly with no credentials.
-Routes use your existing native logins, such as the Claude CLI.
-When ChatGPT reports its usage limit, Smart Router pauses ChatGPT routes until
-the reset time, read once from your Codex sign-in if Codex is installed (no
-model call); otherwise it pauses them for one hour.
+Each task gets its own working folder. Once its pull request is merged, that
+folder and its branch are removed for you. So are older finished folders you
+forgot about.
 
-## Pause or remove
+- Throwaway files, like downloaded packages and caches, are deleted.
+- Before the merge, your agent asks about anything else it finds: add it to the
+  pull request, archive it, delete it, or keep the folder.
+- Work that isn’t merged is never removed.
 
-- Pause: run onboarding again and turn Smart Router off. Agents still pick
-  subagent models from their workflow's own guidance.
-- Remove: delete the plugin's entry from `opencode.jsonc`.
+## Project Layout
 
-Credentials and state are left untouched either way.
+**New files land where they belong.**
 
-## Development
+Your agent follows how your project is already organized, and places each new
+file next to the ones most like it. Want a cleaner structure? Ask:
+
+> Use `vibe-project-layout` to reorganize the tests folder.
+
+- Your agent proposes the moves and waits for your OK.
+- Nothing moves without your approval.
+- It can write your layout down, so every future chat follows it.
+
+---
+
+## Getting Started
+
+Vibe Workflow works best alongside these OpenCode tools:
+
+- [Superpowers](https://github.com/obra/superpowers) plans, builds, and reviews
+  changes. [Ponytail](https://github.com/DietrichGebert/ponytail) keeps them small.
+- [Graphify](https://docs.graphify.com) maps your code.
+  [Context7](https://github.com/upstash/context7) looks up current docs.
+- [Impeccable](https://github.com/pbakaus/impeccable) polishes interfaces.
+  [Caveman](https://github.com/JuliusBrussee/caveman) keeps replies short.
+  [RTK](https://github.com/rtk-ai/rtk) trims noisy output.
+- [Trail of Bits skills](https://skills.sh/trailofbits/skills/differential-review)
+  deepen security reviews. They’re optional.
+
+**1. Install Vibe Workflow.** You’ll need OpenCode V2, Git, and Python 3.11 or
+later, on macOS or Linux.
 
 ```sh
-python3 -B -m unittest discover -s tests -t .
-node --test "tests/**/*.test.js"
-python3 -B scripts/validate.py
-python3 -B scripts/package.py --output dist
-python3 -B scripts/validate.py --root dist
+opencode plugin add vibe-workflow
 ```
+
+**2. Prepare your workspace.** In OpenCode, ask:
+
+> Use `vibe-prepare-my-workspace` to prepare my workspace.
+
+You’ll see which tools are ready and which need attention. You choose what to
+install. Your OpenCode settings are backed up before any change.
+
+**3. Set up your project.** Open your project and ask:
+
+> Use `vibe-onboard-project` to onboard this project.
+
+Answer a few short questions: turn on Smart Router, choose who merges pull
+requests, and turn on Cleanup and Title Sync. Your choices are saved in a small
+settings file you can review before merging.
+
+---
+
+## Settings and Privacy
+
+- Models are compared using public benchmark scores. Vibe Workflow downloads
+  them when needed and refreshes them in the background about weekly.
+- Your sign-ins stay with OpenCode. Nothing is sent to the score service.
+- To change a choice, run `vibe-onboard-project` again.
+- To uninstall, run `opencode plugin remove vibe-workflow`.
+
+**Using a local copy?** Add its folder to `plugins` in `opencode.jsonc`, for
+example `"/absolute/path/to/vibe-workflow"`. Remove the entry to uninstall.
+
+[Development guide](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md)
