@@ -73,7 +73,7 @@ the installed OpenCode differs from the recorded version, so the suite turns red
 OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
-There is no linter, type checker, package manager, CI or release process here.
+There is no linter, type checker, package manager or CI here. The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
 Nontrivial changes require independent behavior/security review before acceptance.
@@ -83,6 +83,28 @@ Nontrivial changes require independent behavior/security review before acceptanc
 The extraction plan and design retain the task's explicit local-only delivery
 and authorization. Its original workflow policy remains pinned for that task;
 removing old product instructions does not waive its completion gates.
+
+## Release to npm
+
+The package is public on npmjs.com as `vibe-workflow`. `package.json` `files` lists every shipped file
+exactly, so local notes or caches inside a shipped folder never reach the archive.
+
+1. Set the version in `package.json` in the release pull request, so the reviewed commit is the
+   one published. After it merges, check out that commit cleanly and run every check above.
+2. Pack once, check that the archive holds exactly the manifest's files, and preview it:
+
+   ```sh
+   mkdir -p build/npm && rm -rf build/npm/package
+   archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
+   tar -xzf "$archive" -C build/npm
+   python3 -B scripts/validate.py --root build/npm/package
+   npm publish "$archive" --dry-run
+   ```
+
+3. Sign in with `npm login --registry=https://registry.npmjs.org/`, then publish the same
+   archive: `npm publish "$archive"`.
+
+A dry run does not check that you may publish the name. A published version can never be reused.
 
 ## The pull request hook: what is known
 

@@ -31,7 +31,7 @@ python3 -B scripts/package.py --output dist
 - `scripts/` holds command entry points. Only `select.py` ships; `validate`, `package`, `manifest` and `live_check` are development tools.
 - `tests/` groups by what it covers: `plugin/` and `skills/` hold Node `<module>.test.js`; `runtime/` and `tooling/` hold Python `test_<module>.py`, and `tooling/` also holds the dev-tool checks and `opencode-verified.json`. Only `__init__.py` stays at the top. Run Python with `-t .` (see the commands above).
 - `skills/<id>/` holds `SKILL.md` plus `references/`; `docs/` holds specs and plans under `superpowers/` and council records under `vibe-workflow/council-sessions/`.
-- A new shipped file must be covered by `package.json` `files` (a directory entry covers the files inside it) and listed in `scripts/manifest.py` in the same change.
+- A new shipped file must be listed in both `package.json` `files` (one exact path per file, no directories) and `scripts/manifest.py` in the same change; `tests/tooling/test_package.py` checks npm's real pack list against the manifest.
 
 The active extraction task retains its original pinned policy and local-only
 delivery constraints in its plan, design and private ledger. This shorter product

@@ -164,14 +164,29 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual((output / "keep").read_text(), "user data")
 
-    def test_npm_files_cover_the_export(self):
-        # OpenCode installs the plugin from git through npm, which ships only package.json "files".
+    def test_npm_pack_matches_the_export_even_with_local_files(self):
+        # npm ships only package.json "files"; stray local files beside shipped ones must stay out.
         sys.path.insert(0, str(ROOT / "scripts"))
         from manifest import FILES
-        listed = json.loads((ROOT / "package.json").read_text())["files"]
-        missing = [name for name in FILES if name != "package.json"
-                   and not any(name == entry or name.startswith(entry.rstrip("/") + "/") for entry in listed)]
-        self.assertEqual(missing, [])
+        output = self.root / "checkout"
+        self.assertEqual(self.build(output).returncode, 0)
+        for name in ("runtime/local-notes.txt", "config/local.json", "skills/vibe-council/scratch.md"):
+            (output / name).write_text("local only")
+        run = subprocess.run(["npm", "pack", "--dry-run", "--json", "--ignore-scripts", "--offline"],
+                             cwd=output, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        packed, = json.loads(run.stdout)
+        self.assertEqual({entry["path"] for entry in packed["files"]}, set(FILES))
+
+    def test_package_metadata_is_ready_for_the_public_registry(self):
+        package = json.loads((ROOT / "package.json").read_text())
+        self.assertNotIn("private", package)
+        self.assertEqual(package["publishConfig"], {"access": "public", "registry": "https://registry.npmjs.org/"})
+        self.assertEqual(package["repository"]["url"], "git+https://github.com/fcoouto/vibe-workflow.git")
+        # The pack test runs on a clean export; this keeps the checkout's own list from naming anything more.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from manifest import FILES
+        self.assertEqual(package["files"], [name for name in FILES if name != "package.json"])
 
     def test_validator_rejects_legacy_files_and_imports_in_export(self):
         output = self.root / "export"
