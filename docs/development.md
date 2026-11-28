@@ -828,12 +828,16 @@ the four Trail of Bits skills; off installs nothing and does not uninstall them.
 For each missing or untrusted skill, the agent runs from the user's home directory:
 `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
 Node 22.20 or later is required. The install runs only after an explicit ON in that run
-that is saved and shown as `previous_enabled` `true` by a fresh preview, and only from an
-absolute home folder outside the project's main checkout and worktrees. An OFF answer that
-could not be saved stops the later feature saves, because another saved feature without it
-would turn the reminders on. Readiness counts a skill only when a readable `SKILL.md`
-within the resolved `~/.agents/skills/` or `~/.config/opencode/skills/` roots declares
-that skill's name in its frontmatter; a relative home reports every skill missing. The CLI
+that is saved and shown as `previous_enabled` `true` by a fresh preview. The original
+`HOME` value must be absolute before it is resolved, and the resolved folder must be outside
+the project's main checkout and worktrees. An OFF answer that could not be saved stops the
+later feature saves, unless a fresh preview still shows OFF as saved, because another saved
+feature without it would turn the reminders on. The closing status calls the choice saved
+only after a matching `saved` or `unchanged` result or a verified no-change choice.
+Readiness counts a skill only when a readable `SKILL.md` within the resolved
+`~/.agents/skills/` or `~/.config/opencode/skills/` roots declares that skill's name as the
+one top-level `name` of a frontmatter block that closes within the first 8 KiB, the only
+part read; a relative home reports every skill missing. The CLI
 installs the shared copy under `~/.agents/skills/<name>/`. Question 6, its install
 step, readiness and the new gate have not been observed live.
 
