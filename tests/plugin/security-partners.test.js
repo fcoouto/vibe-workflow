@@ -83,3 +83,28 @@ test("a home that does not exist reports every skill missing without throwing", 
   const home = join(await tempDir(t), "missing")
   assert.deepEqual(await checkSecurityPartners({ home }), missingOf([...SECURITY_PARTNERS]))
 })
+
+async function withHome(t, home) {
+  const previous = process.env.HOME
+  process.env.HOME = home
+  t.after(() => { if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous })
+}
+
+test("invalid options or home report every skill missing without throwing", async (t) => {
+  const home = await tempDir(t)
+  await installAll(home)
+  await withHome(t, home)
+  for (const options of [null, 42, { home: null }, { home: 42 }, { home: "" }]) {
+    assert.deepEqual(await checkSecurityPartners(options), missingOf([...SECURITY_PARTNERS]), JSON.stringify(options))
+  }
+})
+
+test("no options or no home uses os.homedir()", async (t) => {
+  const home = await tempDir(t)
+  await installAll(home)
+  await withHome(t, home)
+  const ready = { state: "ready", reason: null, missing: [] }
+  assert.deepEqual(await checkSecurityPartners(), ready)
+  assert.deepEqual(await checkSecurityPartners({}), ready)
+  assert.deepEqual(await checkSecurityPartners({ home: undefined }), ready)
+})

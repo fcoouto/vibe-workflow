@@ -17,7 +17,14 @@ async function installed(folder, roots) {
   return stat(skill).then((info) => info.isFile(), () => false)
 }
 
-export async function checkSecurityPartners({ home = homedir() } = {}) {
+const homeOf = (options) => {
+  if (options === undefined) return homedir()
+  if (options === null || typeof options !== "object") return null
+  return options.home === undefined ? homedir() : options.home
+}
+
+async function missingPartners(home) {
+  if (typeof home !== "string" || home === "") return [...SECURITY_PARTNERS]
   const roots = await Promise.all(TRUSTED_ROOTS.map((parts) => realOrNull(join(home, ...parts))))
   const missing = []
   for (const name of SECURITY_PARTNERS) {
@@ -25,6 +32,11 @@ export async function checkSecurityPartners({ home = homedir() } = {}) {
     for (const parts of TRUSTED_ROOTS) found ||= await installed(join(home, ...parts, name), roots)
     if (!found) missing.push(name)
   }
+  return missing
+}
+
+export async function checkSecurityPartners(options) {
+  const missing = await missingPartners(homeOf(options))
   return missing.length
     ? { state: "setup_needed", reason: "partner_skills_missing", missing }
     : { state: "ready", reason: null, missing }
