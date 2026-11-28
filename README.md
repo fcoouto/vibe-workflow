@@ -19,7 +19,7 @@
 <p align="center">
   <a href="#getting-started">Get started</a> &middot;
   <a href="#smart-router">Smart Router</a> &middot;
-  <a href="#independent-reviews">Reviews</a> &middot;
+  <a href="#independent-review">Review</a> &middot;
   <a href="#ask-the-council">Council</a> &middot;
   <a href="#security-review">Security</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
@@ -48,7 +48,7 @@ Claude, ChatGPT, or OpenCode Go plan you already have.
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
 
-## Independent Reviews
+## Independent Review
 
 **A fresh pair of eyes on the steps that matter.**
 
