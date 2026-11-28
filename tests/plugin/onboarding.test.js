@@ -451,12 +451,18 @@ test("the install step pins the whole command, a home outside the project and an
     "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
     "returned `saved` or `unchanged` with `enabled` `true`", "a fresh `security_review` preview, with no `enabled`,",
     "`previous_enabled` is `true`", "A proposed `enabled` is not a saved choice",
-    "`cd ~ && pwd -P`", "`git worktree list --porcelain`", "an absolute path",
-    "the preview's `project`, its `root` or any listed worktree", "run no command",
-    "Security review: On · Setup needed — the home folder is inside this project.",
+    "print the original value with `printf '%s' \"$HOME\"`", "It must be an absolute path before any `cd`",
+    "**Security review: On · Setup needed — the home folder could not be confirmed.**",
+    "Only then resolve it with `cd \"$HOME\" && pwd -P`", "from the project, with `git worktree list --porcelain`",
+    "must not be the preview's `project`, its `root` or any listed worktree, or inside one of them",
+    "**Security review: On · Setup needed — the home folder is inside this project.**",
     "once per name in `missing`, from that home folder", "Run even after Nothing to change",
     "never when the answer was OFF, an apply failed, or the user cancelled", "22.20", "not retried another way",
     "preview again"]) assert.ok(install.includes(phrase), phrase)
+  assert.equal(install.split("run no command and report, in step 11,").length, 3, "each home check skips the command")
+  assert.ok(install.indexOf("printf '%s'") < install.indexOf('cd "$HOME"'), "the original value is checked before it is resolved")
+  assert.doesNotMatch(install, /cd ~/)
+  assert.ok(stepOf(text, 11).includes("Security review: On · Setup needed — the home folder could not be confirmed."))
 })
 
 test("the security review is applied with the answered value, and an unsaved OFF stops later saves", async (t) => {

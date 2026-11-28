@@ -224,10 +224,15 @@ not a git repository, needs no move.
      with `enabled` `true`, or step 7 found Nothing to change.
    - In a fresh `security_review` preview, with no `enabled`, `previous_enabled` is `true`
      and readiness is `setup_needed`. A proposed `enabled` is not a saved choice.
-   - The home folder is outside the project. Resolve it with `cd ~ && pwd -P` and list the
-     project's checkouts with `git worktree list --porcelain`. It must be an absolute path
-     that is not the preview's `project`, its `root` or any listed worktree, and not inside
-     one of them. Otherwise run no command and report, in step 11,
+   - The home folder is confirmed and outside the project. First print the original value
+     with `printf '%s' "$HOME"`. It must be an absolute path before any `cd`; if it is
+     unset, empty or relative, run no command and report, in step 11,
+     **Security review: On · Setup needed — the home folder could not be confirmed.**
+     Only then resolve it with `cd "$HOME" && pwd -P`; a `cd` that fails leaves the home
+     folder unconfirmed, with the same report. List the project's checkouts, from the
+     project, with `git worktree list --porcelain`. The resolved path must not be
+     the preview's `project`, its `root` or any listed worktree, or inside one of them;
+     otherwise run no command and report, in step 11,
      **Security review: On · Setup needed — the home folder is inside this project.**
 
    Then run the following command once per name in `missing`, from that home folder:
@@ -255,6 +260,7 @@ not a git repository, needs no move.
    - Security review, `ready`: Security review: On · Ready — four Trail of Bits skills installed.
    - Security review, `setup_needed`: Security review: On · Setup needed — missing: <names>.
    - Security review, when step 10 found the home folder inside the project: Security review: On · Setup needed — the home folder is inside this project.
+   - Security review, when step 10 could not confirm the home folder: Security review: On · Setup needed — the home folder could not be confirmed.
 
    Add the GitHub line from step 5 or step 9 when question 4 ran or was skipped for a reason.
    An enabled preference is not proof of account availability or entitlement.
