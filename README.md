@@ -19,7 +19,7 @@
 <p align="center">
   <a href="#getting-started">Get started</a> &middot;
   <a href="#smart-router">Smart Router</a> &middot;
-  <a href="#independent-review">Review</a> &middot;
+  <a href="#independent-review">Independent Review</a> &middot;
   <a href="#ask-the-council">Council</a> &middot;
   <a href="#security-review">Security</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
@@ -175,7 +175,7 @@ alongside them, and one request checks that each is ready.
 ## Getting Started
 
 **1. Install Vibe Workflow.** You’ll need OpenCode V2, Git, and Python 3.11 or
-later, on macOS or Linux.
+later, on macOS or Linux. Security Review also needs Node.js 22.20 or later.
 
 ```sh
 opencode plugin add vibe-workflow
@@ -193,8 +193,8 @@ Python. You choose what to install, and your settings are backed up first.
 > Use `vibe-onboard-project`.
 
 Answer up to six short questions: turn on Smart Router and Security Review,
-choose who merges pull requests, and turn on Cleanup and Title Sync. Your choices are saved in a small
-settings file you can review before merging.
+choose who merges pull requests, and turn on Cleanup and Title Sync. Your
+choices are saved in a small settings file you can review before merging.
 
 ---
 
@@ -204,12 +204,13 @@ settings file you can review before merging.
   them when needed and refreshes them in the background about weekly.
 - Your sign-ins stay where they are. Nothing is sent to the score service.
 - To change a choice, run `vibe-onboard-project` again.
+- To update, run `opencode plugin update vibe-workflow`.
 - To uninstall, run `opencode plugin remove vibe-workflow`.
 
 **Using a local copy?** Add its folder to `plugins` in `opencode.jsonc`, for
 example `"/absolute/path/to/vibe-workflow"`. Remove the entry to uninstall.
 
-## Support development
+## Support Development
 
 Vibe Workflow is free and always will be. If it’s saved you some time, you can
 [leave a one-time tip](https://buy.stripe.com/aFa6oJ4KwdFX6D0892fYY01) to help
