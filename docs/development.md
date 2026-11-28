@@ -86,7 +86,9 @@ removing old product instructions does not waive its completion gates.
 
 ## Release to npm
 
-The package is public on npmjs.com as `vibe-workflow`. `package.json` `files` lists every shipped file
+The package is public on npmjs.com as `@fcoouto/vibe-workflow`: npm refused the bare name as too close to
+the existing `vibeworkflow`. The plugin id stays `vibe-workflow`; `publishConfig` sets public access, which a
+scoped package needs. `package.json` `files` lists every shipped file
 exactly, so local notes or caches inside a shipped folder never reach the archive.
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the

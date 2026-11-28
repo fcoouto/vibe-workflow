@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/vibe-workflow"><img src="https://img.shields.io/npm/v/vibe-workflow?style=flat-square&amp;color=b9efcb&amp;labelColor=27352d" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@fcoouto/vibe-workflow"><img src="https://img.shields.io/npm/v/@fcoouto/vibe-workflow?style=flat-square&amp;color=b9efcb&amp;labelColor=27352d" alt="npm version" /></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/OpenCode-V2-b9efcb?style=flat-square&amp;labelColor=27352d" alt="Requires OpenCode V2" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b9efcb?style=flat-square&amp;labelColor=27352d" alt="MIT license" /></a>
   <a href="#support-development"><img src="https://img.shields.io/badge/Tip%20jar-b9efcb?style=flat-square&amp;logo=githubsponsors&amp;logoColor=27352d" alt="Tip jar" /></a>
@@ -187,11 +187,11 @@ Open the steps for the coding client you use.
 <br />
 
 ```sh
-opencode plugin add vibe-workflow
+opencode plugin add @fcoouto/vibe-workflow
 ```
 
-- **Update:** `opencode plugin update vibe-workflow`
-- **Uninstall:** `opencode plugin remove vibe-workflow`
+- **Update:** `opencode plugin update @fcoouto/vibe-workflow`
+- **Uninstall:** `opencode plugin remove @fcoouto/vibe-workflow`
 - **Local copy:** add its folder to `plugins` in `opencode.jsonc`, for example
   `"/absolute/path/to/vibe-workflow"`.
 

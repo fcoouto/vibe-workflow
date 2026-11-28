@@ -1,5 +1,5 @@
 {
-  "name": "vibe-workflow",
+  "name": "@fcoouto/vibe-workflow",
   "version": "0.14.0",
   "description": "Model picks, independent reviews, security checks, and live task progress for your coding agent.",
   "keywords": [

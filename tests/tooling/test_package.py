@@ -125,7 +125,7 @@ class PackageTest(unittest.TestCase):
             "subscription_billing", "selector", "storage", "processes", "continuity",
             "native_catalog", "claude_usage", "claude_quota", "opencode_account", "scores", "codex_reset", "chatgpt_limit", "council", "feedback", "usage_balance", "private_folder"]}
         self.assertEqual(files, expected)
-        self.assertEqual(json.loads((output / "package.json").read_text())["name"], "vibe-workflow")
+        self.assertEqual(json.loads((output / "package.json").read_text())["name"], "@fcoouto/vibe-workflow")
         self.assertEqual((output / "assets/logo.png").read_bytes(), (ROOT / "assets/logo.png").read_bytes())
         for path in output.rglob("*"):
             if path.suffix in (".py", ".js", ".json", ".md"):
@@ -181,6 +181,8 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
     def test_package_metadata_is_ready_for_the_public_registry(self):
         package = json.loads((ROOT / "package.json").read_text())
         self.assertNotIn("private", package)
+        # npm refused the bare name as too close to an existing package; the scope cannot collide.
+        self.assertEqual(package["name"], "@fcoouto/vibe-workflow")
         self.assertEqual(package["publishConfig"], {"access": "public", "registry": "https://registry.npmjs.org/"})
         self.assertEqual(package["repository"]["url"], "git+https://github.com/fcoouto/vibe-workflow.git")
         # The pack test runs on a clean export; this keeps the checkout's own list from naming anything more.
