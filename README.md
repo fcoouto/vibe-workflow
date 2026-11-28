@@ -155,7 +155,7 @@ Vibe Workflow doesn’t replace the plugins and skills you already use. It works
 alongside them, and one request checks that each is ready.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first. Trail of Bits shows Via setup: it installs when you turn on Security Review." />
 </p>
 
 <p align="center">
