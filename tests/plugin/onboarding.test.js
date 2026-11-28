@@ -568,7 +568,7 @@ test("security_review readiness is ready once all four partner skills are instal
   t.after(() => rm(home, { recursive: true }))
   for (const name of SECURITY_PARTNERS) {
     await mkdir(join(home, ".agents", "skills", name), { recursive: true })
-    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), "partner\n")
+    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`)
   }
   withHome(t, home)
   const { execute } = await fixture(t)
