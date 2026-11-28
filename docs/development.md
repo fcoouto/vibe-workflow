@@ -86,7 +86,9 @@ removing old product instructions does not waive its completion gates.
 
 ## Release to npm
 
-The package is public on npmjs.com as `vibe-workflow`. `package.json` `files` lists every shipped file
+The package publishes publicly to npmjs.com as `@fcoouto/vibe-workflow`: npm refused the bare name as too close to
+the existing `vibeworkflow`. The plugin id stays `vibe-workflow`; `publishConfig` sets public access, which a
+scoped package needs. `package.json` `files` lists every shipped file
 exactly, so local notes or caches inside a shipped folder never reach the archive.
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the
@@ -101,6 +103,8 @@ exactly, so local notes or caches inside a shipped folder never reach the archiv
    npm publish "$archive" --dry-run
    ```
 
+   Continue only if the dry run says `Publishing to https://registry.npmjs.org/` and `public access`; a
+   scope registry setting such as `@fcoouto:registry` could otherwise send it elsewhere.
 3. Sign in with `npm login --registry=https://registry.npmjs.org/`, then publish the same
    archive: `npm publish "$archive"`.
 
