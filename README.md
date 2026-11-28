@@ -83,14 +83,16 @@ the three votes were *defer*, *change*, and *keep*.
 
 **A security check sized to each change.**
 
-Before work is delivered, your agent checks it for security problems. A text
-change gets a quick note. A change to sign-in, passwords, or dependencies gets
-its own reviewer. The result appears in the pull request.
+Turn it on during setup, and your agent checks every change for security
+problems before it ships. A text change gets a quick note. A change to sign-in,
+passwords, or dependencies gets its own reviewer. The result appears in the pull
+request.
 
-Turn it on during setup. It brings four security skills from
-[Trail of Bits](https://github.com/trailofbits/skills), installed once for you.
+Turning it on also installs four security skills from
+[Trail of Bits](https://github.com/trailofbits/skills), once for you. Leave it
+off, and there are no security reminders.
 
-Want a full check of your whole project? Ask anytime:
+Want a full check of your whole project? Ask anytime, even with it off:
 
 > /vibe-security-review
 
