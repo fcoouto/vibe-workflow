@@ -9,19 +9,29 @@ import plugin from "../../index.js"
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
   "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe", encoding: "utf8" })
 
-async function fixture(t, { hook = true, settings = { enabled: true, agent_merge: false } } = {}) {
+async function fixture(t, { hook = true, settings = { enabled: true, agent_merge: false }, worktree = null } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vibe-pr-")))
   t.after(() => rm(root, { recursive: true }))
   git(root, "init", "-q", "-b", "main")
   git(root, "commit", "--allow-empty", "-qm", "fixture")
-  if (settings) {
-    await mkdir(join(root, ".vibe-workflow"))
-    await writeFile(join(root, ".vibe-workflow", "settings.json"),
-      typeof settings === "string" ? settings : JSON.stringify({ version: 1, features: [{ git_workflow: settings }] }))
+  const write = async (folder, text) => {
+    await mkdir(join(folder, ".vibe-workflow"), { recursive: true })
+    await writeFile(join(folder, ".vibe-workflow", "settings.json"),
+      typeof text === "string" ? text : JSON.stringify({ version: 1, features: [{ git_workflow: text }] }))
+  }
+  if (settings) await write(root, settings)
+  // A linked worktree the plugin starts in; its own settings file is written only when given.
+  let location = root
+  if (worktree) {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), "vibe-wt-")))
+    t.after(() => rm(parent, { recursive: true }))
+    location = join(parent, "task")
+    git(root, "worktree", "add", "-q", "--detach", location)
+    if (worktree.settings) await write(location, worktree.settings)
   }
   const hooks = new Map(), registrations = [], contexts = [], tools = new Map()
   const ctx = {
-    location: { directory: root }, options: { state_dir: join(root, "state") },
+    location: { directory: location }, options: { state_dir: join(root, "state") },
     tool: { transform: async (apply) => apply({ add: (entry) => tools.set(entry.name, entry) }),
       ...(hook && { hook: async (name, handler) => { registrations.push(name); hooks.set(name, handler) } }) },
     skill: { transform: async (apply) => apply({ add: () => {} }) },
@@ -31,12 +41,17 @@ async function fixture(t, { hook = true, settings = { enabled: true, agent_merge
   const cleanup = await plugin.setup(ctx)
   t.after(() => cleanup?.())
   const fire = async (command, more = {}) => {
-    const event = { tool: "bash", status: "completed", sessionID: "ses_1", input: { command, workdir: root }, result: "done", ...more }
+    const event = { tool: "bash", status: "completed", sessionID: "ses_1", input: { command, workdir: location }, result: "done", ...more }
     await hooks.get("execute.after")?.(event)
     return event
   }
+  const skill = async (id) => {
+    const event = { tool: "skill", status: "completed", sessionID: "ses_1", input: { id }, result: "menu" }
+    await hooks.get("execute.after")?.(event)
+    return event.result
+  }
   const context = async () => { const event = { system: [] }; for (const handler of contexts) await handler(event); return event.system.map((entry) => entry.text) }
-  return { root, hooks, registrations, fire, context, cleanup, tools }
+  return { root, location, hooks, registrations, fire, skill, context, cleanup, tools }
 }
 
 const create = 'gh pr create --draft --title "[BLOCKED] a"'
@@ -239,4 +254,27 @@ test("a writing-plans load gets the method pre-approval when any feature is onbo
   assert.match((await load(router.hooks)).content[1].text, /follow the vibe-project-layout skill/)
   const fresh = await fixture(t, { settings: null })
   assert.equal((await load(fresh.hooks)).content.length, 1)
+})
+
+test("the ship notes follow main's security review setting, from a linked worktree", async (t) => {
+  const file = (feature, settings) => JSON.stringify({ version: 1, features: [{ [feature]: settings }] })
+  const SHIP_PR = /Security section must cover the current head/
+  const SHIP_FINISH = /confirm the vibe-security-review ship check/
+  const cases = [
+    { name: "main off, worktree without an entry", main: file("security_review", { enabled: false }), own: null, ship: false },
+    { name: "main off, worktree on", main: file("security_review", { enabled: false }),
+      own: file("security_review", { enabled: true }), ship: false },
+    { name: "main on", main: file("security_review", { enabled: true }), own: null, ship: true },
+    { name: "main on, worktree off", main: file("security_review", { enabled: true }),
+      own: file("security_review", { enabled: false }), ship: true },
+    { name: "legacy: main has only smart_router", main: file("smart_router", { enabled: false }), own: null, ship: true },
+    { name: "worktree has only smart_router, main none", main: null, own: file("smart_router", { enabled: true }), ship: false },
+    { name: "main settings invalid", main: "not json", own: null, ship: false },
+    { name: "no settings file anywhere", main: null, own: null, ship: false },
+  ]
+  for (const { name, main, own, ship } of cases) {
+    const { fire, skill } = await fixture(t, { settings: main, worktree: { settings: own } })
+    assert.equal(SHIP_PR.test((await fire(create)).result), ship, `${name}: pull request`)
+    assert.equal(SHIP_FINISH.test(await skill("superpowers:finishing-a-development-branch")), ship, `${name}: finishing`)
+  }
 })

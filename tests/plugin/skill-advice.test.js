@@ -7,7 +7,8 @@ function advisor(settings = on, extra = {}) {
   const calls = { settings: 0 }
   const value = createSkillAdvisor({
     settings: async () => { calls.settings++; if (settings instanceof Error) throw settings; return settings },
-    onboarded: async () => { calls.onboarded = (calls.onboarded ?? 0) + 1; return extra.isOnboarded ?? true }, ...extra,
+    onboarded: async () => { calls.onboarded = (calls.onboarded ?? 0) + 1; return extra.isOnboarded ?? true },
+    shipCheck: async () => true, ...extra,
   })
   return { ...value, calls }
 }
@@ -15,7 +16,7 @@ function advisor(settings = on, extra = {}) {
 test("disabled, not onboarded, unreadable or failing settings add no skill note and never throw", async () => {
   for (const settings of [{ state: "off", agent_merge: false }, { state: "not_onboarded", agent_merge: null },
     { state: "blocked", reason: "project_settings_invalid" }, new Error("boom"), null]) {
-    assert.equal(await advisor(settings, { isOnboarded: false }).skillNote("finishing-a-development-branch"), null)
+    assert.equal(await advisor(settings, { isOnboarded: false, shipCheck: async () => false }).skillNote("finishing-a-development-branch"), null)
     assert.equal(await advisor(settings).skillNote("using-git-worktrees"), null)
   }
 })
@@ -68,15 +69,18 @@ const DESIGN = "vibe-workflow: your human partner asks that the design check mat
   "Set its model as planning work (level 3); without Smart Router, the top tier. " + LAST
 const MODEL_NAME = /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i
 
-test("skillNote sends the ship check on review and final-review skills in any onboarded project", async () => {
+test("skillNote sends the ship check on review and final-review skills only when the security review is on", async () => {
   for (const note of [SHIP_REVIEW, SHIP_FINAL, SHIP_FINISH]) assert.doesNotMatch(note, MODEL_NAME)
   for (const settings of [on, { state: "off" }, null]) {
     const { skillNote } = advisor(settings)
     assert.equal(await skillNote("superpowers:requesting-code-review"), SHIP_REVIEW)
     assert.equal(await skillNote("subagent-driven-development"), SHIP_FINAL)
   }
-  assert.equal(await advisor(on, { isOnboarded: false }).skillNote("requesting-code-review"), null)
-  assert.equal(await advisor(on, { onboarded: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
+  const off = advisor(on, { shipCheck: async () => false })
+  assert.equal(await off.skillNote("requesting-code-review"), null)
+  assert.equal(await off.skillNote("subagent-driven-development"), null)
+  assert.equal(await advisor(on, { isOnboarded: false, shipCheck: async () => true }).skillNote("requesting-code-review"), SHIP_REVIEW)
+  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
 })
 
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
@@ -84,9 +88,10 @@ test("finishing gets the security note alone when the git workflow is off, and a
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   const workflow = LEAD + "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST
   assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + SHIP_FINISH)
-  assert.equal(await advisor({ state: "off" }, { isOnboarded: false }).skillNote("finishing-a-development-branch"), null)
+  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), null)
   assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), SHIP_FINISH)
-  assert.equal(await advisor(on, { onboarded: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow)
+  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow)
+  assert.equal(await advisor({ state: "off" }, { onboarded: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), SHIP_FINISH)
 })
 
 test("skillNote pre-approves the recommended execution method in any onboarded project", async () => {

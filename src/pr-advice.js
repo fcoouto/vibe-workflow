@@ -216,7 +216,7 @@ function remember(map, key, value) {
   if (map.size > MAX_SESSIONS) map.delete(map.keys().next().value)
 }
 
-export function createAdvisor({ settings, primary, checkout, onboarded = async () => false, sweep = null }) {
+export function createAdvisor({ settings, primary, checkout, shipCheck = async () => false, sweep = null }) {
   const armed = new Map()
   const branches = new Map()
   return {
@@ -231,7 +231,7 @@ export function createAdvisor({ settings, primary, checkout, onboarded = async (
           (action.kind === "pr_retitle" && action.title.startsWith("[READY]")))
         // The two gates are independent: failing workflow settings never clear a ship note already decided.
         let ship = false, state = null
-        if (eligible) { try { ship = await onboarded() === true } catch {} }
+        if (eligible) { try { ship = await shipCheck() === true } catch {} }
         try { state = await settings() } catch {}
         if (state?.state !== "on") return ship ? SHIP_PR : null
         const agentMerge = state.agent_merge === true, cleanup = state.worktree_cleanup === true, notes = []

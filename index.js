@@ -577,7 +577,7 @@ export default {
       } catch { return false }
     }
     const primary = async () => (await gitWorkflow.inspect()).project ?? null
-    const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary,
+    const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
     const titles = await registerSessionTitles(ctx, { settings: sessionTitles, gitWorkflow })
     await registerOnboarding(ctx, { smart_router: { ...savingRouter, inspect: inspectRouter,
