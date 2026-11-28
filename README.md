@@ -59,7 +59,7 @@ reviewer to check it. With Smart Router on, that reviewer comes from a different
 AI company when possible, so the work isn’t just checked by its own author.
 
 - The effort matches the stakes. Money, passwords, or live users get the
-  strongest reviewer. Small, easy-to-undo changes get a light check.
+  strongest reviewer. Small, easy-to-undo changes get a light check, or none.
 - It happens on its own once your project is set up.
 - You only hear about what needs your decision.
 
@@ -97,7 +97,7 @@ Want a full check of your whole project? Ask anytime, even with it off:
 > /vibe-security-review
 
 - It finds problems and never changes your code.
-- Reports stay on your machine and are never committed.
+- Reports are saved privately and never committed.
 - A clean report helps, but it isn’t a guarantee.
 
 ## Title Sync
@@ -111,11 +111,11 @@ follows the work:
 | --- | --- |
 | `▰▱▱▱▱ CSV export` | The agent is planning. |
 | `▰▱▱▱▱ WAITING · CSV export` | The plan is ready for your OK. |
-| `▰▰▰▱▱ CSV export` | About half the work is done. |
+| `▰▰▰▱▱ CSV export` | About half the planned files have changed. |
 | `▰▰▰▰▱ WAITING · CSV export` | The pull request is ready for you to merge. |
 | `▰▰▰▰▰ CSV export` | Delivered and cleaned up. |
 
-- `WAITING` appears whenever the agent stops to ask you something.
+- `WAITING` appears whenever the agent stops and waits for you.
 - The bar keeps moving during long tasks.
 - Delete the bar from a title to stop updates for that chat.
 
@@ -123,9 +123,9 @@ follows the work:
 
 **Finished work tidies up after itself.**
 
-Each task gets its own working folder. Once its pull request is merged, that
-folder and its branch are removed for you. So are older finished folders you
-forgot about.
+Turn it on during setup. Each task gets its own working folder. Once its pull
+request is merged, that folder and its branch are removed for you. So are older
+finished folders you forgot about, unless they still hold files you might need.
 
 - Throwaway files, like downloaded packages and caches, are deleted.
 - Before the merge, your agent asks about anything else it finds: add it to the
@@ -225,8 +225,8 @@ Run it again anytime to change them.
 
 ## Settings and Privacy
 
-- Models are compared using public benchmark scores. Vibe Workflow downloads
-  them when needed and refreshes them in the background about weekly.
+- Smart Router and the Council compare models using public benchmark scores.
+  They download them when needed and refresh them in the background about weekly.
 - Your sign-ins stay where they are. Nothing is sent to the score service.
 - Your project’s choices live in `.vibe-workflow/settings.json`.
 
