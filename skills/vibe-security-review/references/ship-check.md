@@ -1,5 +1,11 @@
 # Ship check
 
+Before doing ship work on delivery, call `vibe_workflow_onboard` with
+`{"v":1,"op":"inspect","feature":"security_review"}`. When `ship_check` is `false`, the
+security review is off for this project: do no ship check and require no `Security`
+section, unless the user asked for a security review in this session. The tiers and rules
+below apply whenever the check runs.
+
 This check adds to the ordinary code review and never replaces it. Tier 0 skips
 only security work, not code review. Review the PR's merge-base to head after the
 last commit, plus staged, unstaged and untracked files about to be committed.
