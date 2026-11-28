@@ -25,8 +25,8 @@ test("procedure carries the process, roster and failure rules", async () => {
 
 test("the README says councils keep the scores fresh", async () => {
   const readme = await readFile(new URL("../../README.md", import.meta.url), "utf8")
-  const section = readme.slice(readme.indexOf("## Ask the council"), readme.indexOf("## Scores"))
-  assert.match(section.replace(/\s+/g, " "), /refresh(es)? them in the background about weekly/)
+  const notice = readme.split(/\n\s*\n|\n- /).find((part) => /\bcouncil\b/i.test(part) && /\bscores\b/i.test(part) && /\brefresh/i.test(part))
+  assert.match((notice ?? "").replace(/\s+/g, " "), /refresh(es)? them in the background about weekly/)
 })
 
 test("no council file hard-sets a seat", async () => {
