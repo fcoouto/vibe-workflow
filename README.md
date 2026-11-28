@@ -169,6 +169,8 @@ alongside them, and one request checks that each is ready.
 - **[Impeccable](https://github.com/pbakaus/impeccable)** polishes interfaces.
 - **[Caveman](https://github.com/JuliusBrussee/caveman)** keeps replies short.
 - **[RTK](https://github.com/rtk-ai/rtk)** trims noisy command output.
+- **[Trail of Bits skills](https://github.com/trailofbits/skills)** deepen
+  security reviews. They install when you turn on [Security Review](#security-review).
 
 ## Getting Started
 
