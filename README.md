@@ -24,7 +24,8 @@
   <a href="#security-review">Security</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
   <a href="#cleanup">Cleanup</a> &middot;
-  <a href="#project-layout">Layout</a>
+  <a href="#project-layout">Layout</a> &middot;
+  <a href="#works-with">Works with</a>
 </p>
 
 <p align="center">
@@ -141,19 +142,32 @@ file next to the ones most like it. Want a cleaner structure? Ask:
 
 ---
 
-## Getting Started
+## Works With
 
-Vibe Workflow works best alongside these OpenCode tools:
+**Your favorite OpenCode tools, set up in one request.**
 
-- [Superpowers](https://github.com/obra/superpowers) plans, builds, and reviews
-  changes. [Ponytail](https://github.com/DietrichGebert/ponytail) keeps them small.
-- [Graphify](https://docs.graphify.com) maps your code.
-  [Context7](https://github.com/upstash/context7) looks up current docs.
-- [Impeccable](https://github.com/pbakaus/impeccable) polishes interfaces.
-  [Caveman](https://github.com/JuliusBrussee/caveman) keeps replies short.
-  [RTK](https://github.com/rtk-ai/rtk) trims noisy output.
-- [Trail of Bits skills](https://skills.sh/trailofbits/skills/differential-review)
+Vibe Workflow doesn’t replace the plugins and skills you already use. It works
+alongside them, and one request checks that each is ready.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace to prepare my workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your OpenCode settings were backed up first. Trail of Bits shows Optional." />
+</p>
+
+<p align="center">
+  Nothing is installed until you choose.
+</p>
+
+- **[Superpowers](https://github.com/obra/superpowers)** plans, builds, and reviews changes.
+- **[Ponytail](https://github.com/DietrichGebert/ponytail)** keeps changes small.
+- **[Graphify](https://docs.graphify.com)** maps your codebase.
+- **[Context7](https://github.com/upstash/context7)** fetches current library docs.
+- **[Impeccable](https://github.com/pbakaus/impeccable)** polishes interfaces.
+- **[Caveman](https://github.com/JuliusBrussee/caveman)** keeps replies short.
+- **[RTK](https://github.com/rtk-ai/rtk)** trims noisy command output.
+- **[Trail of Bits skills](https://skills.sh/trailofbits/skills/differential-review)**
   deepen security reviews. They’re optional.
+
+## Getting Started
 
 **1. Install Vibe Workflow.** You’ll need OpenCode V2, Git, and Python 3.11 or
 later, on macOS or Linux.
@@ -166,8 +180,8 @@ opencode plugin add vibe-workflow
 
 > Use `vibe-prepare-my-workspace` to prepare my workspace.
 
-You’ll see which tools are ready and which need attention. You choose what to
-install. Your OpenCode settings are backed up before any change.
+It checks the [partner tools](#works-with), plus Git, the GitHub CLI, and
+Python. You choose what to install, and your OpenCode settings are backed up first.
 
 **3. Set up your project.** Open your project and ask:
 

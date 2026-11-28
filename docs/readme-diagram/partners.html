@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>Vibe Workflow: preparing your workspace</title>
+<style>
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin.woff2") format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin-ext.woff2") format("woff2"); unicode-range: U+0100-024F; }
+:root {
+  --ink: #0b1019; --panel: #121925; --line: #263042; --chip: #1a2230;
+  --text: #f1f4f8; --muted: #9eabbe; --faint: #5d6a7e; --amber: #f9b54c; --amber-ink: #2a1c05;
+  --green: #8fe3b0; --green-ink: #0d2a1a;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 800px; height: 436px; background: var(--ink); overflow: hidden; }
+body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+.frame { padding: 34px 40px 0; height: 100%; }
+
+.chat { display: flex; align-items: center; gap: 14px; height: 58px; padding: 0 20px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 10px 24px -12px rgb(0 0 0 / .7); }
+.chat svg { flex: none; color: var(--muted); }
+.ask { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.ask b { font-weight: 800; }
+
+.grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); column-gap: 32px; margin-top: 22px; }
+.row { display: flex; align-items: center; gap: 10px; height: 46px; border-bottom: 1px solid var(--line); }
+.name { font-size: 15px; font-weight: 800; letter-spacing: -.01em; width: 106px; flex: none; }
+.role { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); flex: 1; white-space: nowrap; }
+.status { font-size: 12px; font-weight: 800; letter-spacing: .02em; padding: 4px 9px; border-radius: 7px; flex: none;
+  background: transparent; color: var(--faint); border: 1px dashed var(--line); }
+.status.ready { background: var(--green); color: var(--green-ink); border: 1px solid var(--green); }
+.status.ask { background: var(--amber); color: var(--amber-ink); border: 1px solid var(--amber); }
+.status.optional { color: var(--muted); border: 1px solid var(--line); }
+
+.footer { display: flex; align-items: center; gap: 12px; margin-top: 22px; height: 44px; padding: 0 16px;
+  border-radius: 12px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; color: var(--muted); }
+.footer.ask { border-color: var(--amber); color: var(--text); background: rgb(249 181 76 / .08); }
+.footer.done { border-color: rgb(143 227 176 / .5); color: var(--text); background: rgb(143 227 176 / .07); }
+.footer .you { margin-left: auto; font-size: 12px; font-weight: 800; padding: 4px 9px; border-radius: 7px;
+  background: var(--amber); color: var(--amber-ink); }
+</style>
+<body>
+<main class="frame">
+  <div class="chat">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+    <span class="ask">Use <b>vibe-prepare-my-workspace</b> to prepare my workspace.</span>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="footer" id="footer"></div>
+</main>
+<script>
+// Partner, what it adds, and the status the check finds for it.
+const PARTNERS = [
+  ["Superpowers", "Plans, builds, reviews", "ready"],
+  ["Ponytail", "Keeps changes small", "update"],
+  ["Graphify", "Maps your codebase", "ready"],
+  ["Context7", "Fetches current docs", "ready"],
+  ["Impeccable", "Polishes interfaces", "ready"],
+  ["Caveman", "Keeps replies short", "ready"],
+  ["RTK", "Trims noisy output", "missing"],
+  ["Trail of Bits", "Deeper security reviews", "optional"],
+  ["Git & GitHub", "Handles pull requests", "ready"],
+  ["Python", "Runs Smart Router", "ready"],
+]
+// Each state: how many partners are checked, the footer, and whether the approved installs are done.
+const STATES = [
+  [0, ["", "Checking your workspace…"], false],
+  [4, ["", "Checking your workspace…"], false],
+  [8, ["", "Checking your workspace…"], false],
+  [10, ["ask", "Ponytail needs an update and RTK is missing. Install them?"], false],
+  [10, ["done", "All set. Your OpenCode settings were backed up first."], true],
+]
+const [checked, [tone, message], installed] = STATES[Number(location.hash.slice(1)) || 0]
+const LABEL = { ready: "Ready", update: "Update", missing: "Missing", optional: "Optional" }
+document.getElementById("grid").innerHTML = PARTNERS.map(([name, role, status], i) => {
+  const found = i < checked ? (installed && (status === "update" || status === "missing") ? "ready" : status) : null
+  const cls = !found ? "" : found === "ready" ? "ready" : found === "optional" ? "optional" : "ask"
+  // Column order: the grid fills left to right, so list the left column first, then the right.
+  return `<div class="row" style="grid-column:${i < 5 ? 1 : 2};grid-row:${(i % 5) + 1}"><span class="name">${name}</span>` +
+    `<span class="role">${role}</span><span class="status ${cls}">${found ? (found === "ready" && installed && status !== "ready" ? "Installed" : LABEL[found]) : "Checking"}</span></div>`
+}).join("")
+const footer = document.getElementById("footer")
+footer.className = `footer ${tone}`
+footer.innerHTML = `<span>${message}</span>${tone === "ask" ? '<span class="you">You choose</span>' : ""}`
+</script>
+</body>
+</html>
