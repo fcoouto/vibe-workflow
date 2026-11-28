@@ -32,13 +32,13 @@ export async function registerSkillCommand(ctx, { name, description, line }) {
   }))
 }
 
-const features = ["smart_router", "git_workflow", "session_titles"]
+const features = ["smart_router", "git_workflow", "session_titles", "security_review"]
 
-export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow) {
+export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, shipCheck) {
   await registerSkill(ctx, name)
   await ctx.tool.transform((editor) => editor.add({
     name: toolName,
-    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, or session titles. ` +
+    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, or security review. ` +
       `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
     input: {
       type: "object", additionalProperties: false, required: ["v", "op"],
@@ -59,7 +59,12 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       const { signal } = invocation, project = projects[feature]
       if (signal?.aborted) return output(blocked("project_settings_cancelled"))
       if (request.op === "inspect") {
-        if (!prefs || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
+        if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
+        if (feature === "security_review") {
+          const { state, reason, enabled } = await projects.security_review.inspect()
+          return output({ state, reason, enabled, ship_check: await shipCheck() })
+        }
+        if (!prefs) return output(blocked("invalid_request"))
         const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()
         return output({ state, reason, enabled, agent_merge, worktree_cleanup })
       }
@@ -71,6 +76,7 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
           const { reason } = await inspectGitWorkflow()
           return reason === "project_root_unavailable" ? { state: "setup_needed", reason } : prGuard()
         }
+        if (feature === "security_review") return securityGuard()
         return feature === "session_titles" ? titlesGuard() : checkSetup(signal, allowFetch)
       }
       const proposed = await project.preview(values)

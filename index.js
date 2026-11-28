@@ -9,6 +9,7 @@ import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { registerAdvice } from "./src/advice.js"
 import { createProjectSettings } from "./src/project.js"
+import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
@@ -561,8 +562,20 @@ export default {
     const saving = (feature) => createProjectSettings(directory, feature, { worktree: true })
     const savingRouter = saving("smart_router")
     const savingTitles = saving("session_titles")
-    const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect()]))
+    const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
+    const mainRouter = createProjectSettings(directory, "smart_router", { atProject: true })
+    const mainTitles = createProjectSettings(directory, "session_titles", { atProject: true })
+    const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
+      securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
+    const mainOnboarded = async () => (await Promise.all([mainRouter.inspect(), gitWorkflow.inspect(), mainTitles.inspect()]))
       .some(({ state }) => state === "on" || state === "off")
+    // Reads main's settings only, so an older task worktree never overrides a choice saved on main.
+    const shipCheck = async () => {
+      try {
+        const { state } = await securityReview.inspect()
+        return state === "not_onboarded" ? await mainOnboarded() : state === "on"
+      } catch { return false }
+    }
     const primary = async () => (await gitWorkflow.inspect()).project ?? null
     const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
@@ -584,11 +597,13 @@ export default {
         if (result.state === "saved") titles.preferenceSaved(result.enabled)
         return result
       },
-    } }, (signal, allowFetch) =>
+    }, security_review: { ...saving("security_review"), inspect: () => securityReview.inspect() } }, (signal, allowFetch) =>
       runRouter(null, { directory, stateDir: state, signal, operation: "check_setup", allowFetch }),
     () => advice.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "guard_unavailable" },
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
-    () => gitWorkflow.inspect())
+    () => gitWorkflow.inspect(),
+    () => checkSecurityPartners(),
+    shipCheck)
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerSkill(ctx, "vibe-pull-requests")
     await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], providers,

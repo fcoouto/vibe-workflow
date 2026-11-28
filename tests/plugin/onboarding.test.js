@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
 import { createProjectSettings } from "../../src/project.js"
+import { SECURITY_PARTNERS } from "../../src/security-partners.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -216,20 +217,22 @@ const inLinked = async (root) => {
   return nested
 }
 
-test("from a linked worktree all three features save only in the worktree", async (t) => {
+test("from a linked worktree all four features save only in the worktree", async (t) => {
   const { execute, path, root, assertCalls } = await fixture(t, async () => {}, inLinked)
   const own = join(root, "linked", ".vibe-workflow", "settings.json")
   for (const input of [{ feature: "smart_router", enabled: true },
     { feature: "git_workflow", enabled: true, agent_merge: false, worktree_cleanup: true },
-    { feature: "session_titles", enabled: true }]) {
+    { feature: "session_titles", enabled: true },
+    { feature: "security_review", enabled: true }]) {
     const preview = await execute({ op: "preview", ...input })
     assert.equal(preview.root, join(root, "linked"))
     assert.equal((await execute({ op: "apply", ...input, expected_snapshot: preview.snapshot })).state, "saved")
   }
   await assert.rejects(stat(path), { code: "ENOENT" })
   assert.deepEqual(JSON.parse(await readFile(own, "utf8")).features, [{ smart_router: { enabled: true } },
-    { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: true } }, { session_titles: { enabled: true } }])
-  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(3).fill(["../.vibe-workflow/settings.json"]))
+    { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: true } }, { session_titles: { enabled: true } },
+    { security_review: { enabled: true } }])
+  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(4).fill(["../.vibe-workflow/settings.json"]))
 })
 
 test("keeping every choice in the split case saves once and enables checkout-local titles", async (t) => {
@@ -519,12 +522,106 @@ test("session_titles never runs the Smart Router setup check", async (t) => {
   assert.equal((await calls()).length, 1, "the spy sees the Smart Router check")
 })
 
+const security = (execute, input) => execute({ feature: "security_review", ...input })
+const withHome = (t, home) => {
+  const saved = process.env.HOME
+  process.env.HOME = home
+  t.after(() => { process.env.HOME = saved })
+}
+
+test("security_review preview defaults on, writes nothing and reports partner readiness", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  withHome(t, home)
+  const { execute, path, tool } = await fixture(t)
+  assert.match(tool.get("vibe_workflow_onboard").description, /security review/)
+  const preview = await security(execute, { op: "preview" })
+  assert.deepEqual([preview.state, preview.enabled, preview.change], ["preview", true, "create"])
+  assert.ok(!("agent_merge" in preview))
+  assert.deepEqual(preview.readiness, { state: "setup_needed", reason: "partner_skills_missing", missing: [...SECURITY_PARTNERS] })
+  assert.deepEqual((await security(execute, { op: "preview", enabled: false })).readiness, { state: "off", reason: null })
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
+test("security_review readiness is ready once all four partner skills are installed", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  for (const name of SECURITY_PARTNERS) {
+    await mkdir(join(home, ".agents", "skills", name), { recursive: true })
+    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), "partner\n")
+  }
+  withHome(t, home)
+  const { execute } = await fixture(t)
+  assert.deepEqual((await security(execute, { op: "preview" })).readiness, { state: "ready", reason: null, missing: [] })
+})
+
+test("security_review apply saves only its entry after edit permission", async (t) => {
+  const { execute, write, path, assertCalls } = await fixture(t)
+  await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
+  const preview = await security(execute, { op: "preview" })
+  const saved = await security(execute, { op: "apply", enabled: true, expected_snapshot: preview.snapshot })
+  assert.deepEqual([saved.state, saved.enabled], ["saved", true])
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).features,
+    [{ smart_router: { enabled: false } }, { security_review: { enabled: true } }])
+  assert.deepEqual(assertCalls.map(({ action, resources }) => ({ action, resources })),
+    [{ action: "edit", resources: ["../.vibe-workflow/settings.json"] }])
+})
+
+test("security_review rejects git workflow booleans", async (t) => {
+  const { execute } = await fixture(t)
+  assert.equal((await security(execute, { op: "preview", agent_merge: true })).reason, "invalid_request")
+  assert.equal((await security(execute, { op: "preview", worktree_cleanup: true })).reason, "invalid_request")
+})
+
+test("security_review never runs the Smart Router setup check", async (t) => {
+  const { mkdtemp } = await import("node:fs/promises")
+  const bin = await mkdtemp(join(tmpdir(), "vibe-spy-")), log = join(bin, "calls")
+  t.after(() => rm(bin, { recursive: true }))
+  await writeFile(join(bin, "python3"), `#!/bin/sh\necho "$@" >> "${log}"\nexit 1\n`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  t.after(() => { process.env.PATH = path })
+  const { execute } = await fixture(t)
+  const calls = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean)
+  const preview = await security(execute, { op: "preview" })
+  await security(execute, { op: "apply", enabled: true, expected_snapshot: preview.snapshot })
+  assert.deepEqual(await calls(), [])
+})
+
+test("inspect for security_review returns the ship check and rejects other keys and features", async (t) => {
+  const { execute, write } = await fixture(t)
+  const inspect = (input) => execute({ op: "inspect", ...input })
+  const shipCheck = async () => (await inspect({ feature: "security_review" })).ship_check
+  assert.deepEqual(await inspect({ feature: "security_review" }),
+    { client: "opencode", state: "not_onboarded", reason: null, enabled: null, ship_check: false })
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }] })
+  assert.equal(await shipCheck(), true)
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }, { security_review: { enabled: false } }] })
+  assert.deepEqual([(await inspect({ feature: "security_review" })).state, await shipCheck()], ["off", false])
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }, { security_review: { enabled: true } }] })
+  assert.deepEqual(await inspect({ feature: "security_review" }),
+    { client: "opencode", state: "on", reason: null, enabled: true, ship_check: true })
+  assert.equal((await inspect({ feature: "security_review", enabled: true })).reason, "invalid_request")
+  assert.equal((await inspect({ feature: "smart_router" })).reason, "invalid_request")
+  assert.equal((await inspect({ feature: "session_titles" })).reason, "invalid_request")
+})
+
+test("security_review ship check reads the main checkout, not a worktree", async (t) => {
+  const { execute, write, root } = await fixture(t, async () => {}, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  await write({ version: 1, features: [{ security_review: { enabled: false } }] })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ security_review: { enabled: true } }] }))
+  assert.deepEqual(await execute({ feature: "security_review", op: "inspect" }),
+    { client: "opencode", state: "off", reason: null, enabled: false, ship_check: false })
+})
+
 test("only apply with enabled true lets the setup check fetch scores", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vibe-setup-argv-")))
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/security-partners.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     await mkdir(join(root, name, ".."), { recursive: true })
     await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name))
