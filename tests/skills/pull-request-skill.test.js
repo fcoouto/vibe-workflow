@@ -48,6 +48,17 @@ test("template has the six sections", async () => {
   assert.ok(text.indexOf("## Security") < text.indexOf("## Readiness"))
 })
 
+test("the Security section is required only when the security review is on", async () => {
+  const flat = (await read("references/procedure.md")).replace(/\s+/g, " ")
+  const readiness = flat.slice(flat.indexOf("## Readiness"), flat.indexOf("When worktree cleanup is on"))
+  for (const phrase of ['{"v":1,"op":"inspect","feature":"security_review"}', "`ship_check`", "`true`", "Security section"]) {
+    assert.ok(readiness.includes(phrase), phrase)
+  }
+  assert.match(readiness, /only when[^.]*ship_check[^.]*true/, "the section is required only when ship_check is true")
+  const template = await read("references/pull-request-template.md")
+  assert.match(template, /## Security\n\n[^\n]*when the security review is on/, "the template marks the section")
+})
+
 test("skill files never point to Superpowers or claim enforcement", async () => {
   for (const name of ["SKILL.md", "references/procedure.md", "references/pull-request-template.md",
     "references/worktree-cleanup.md"]) {

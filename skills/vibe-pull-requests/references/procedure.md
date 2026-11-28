@@ -39,9 +39,11 @@ since the evidence was gathered. Evidence is output observed on this head, never
 recollection and never a prefix. A rebase, conflict fix, base update or new commit
 makes affected evidence stale.
 
-The Security section must cover the current head, and no blocking finding from the
+Read `ship_check` from `vibe_workflow_onboard` with `{"v":1,"op":"inspect","feature":"security_review"}`.
+The Security section is required only when `ship_check` is `true`, which means the security review is on
+for this project. Then it must cover the current head, and no blocking finding from the
 vibe-security-review ship check may remain open. Add the section even when the
-project's own template wins.
+project's own template wins. When `ship_check` is `false`, omit the section.
 
 When worktree cleanup is on, the leftover files question is settled before `[READY]`:
 sort the worktree's leftover files as [worktree cleanup](worktree-cleanup.md) says under
