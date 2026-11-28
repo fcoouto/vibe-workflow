@@ -62,7 +62,7 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
         if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
         if (feature === "security_review") {
           const { state, reason, enabled } = await projects.security_review.inspect()
-          return output({ state, reason, enabled, ship_check: await shipCheck() })
+          return output({ state, reason, enabled: enabled ?? null, ship_check: await shipCheck() })
         }
         if (!prefs) return output(blocked("invalid_request"))
         const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()

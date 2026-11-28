@@ -616,6 +616,46 @@ test("security_review ship check reads the main checkout, not a worktree", async
     { client: "opencode", state: "off", reason: null, enabled: false, ship_check: false })
 })
 
+test("security_review ship check falls back to any legacy preference saved on main, on or off", async (t) => {
+  const { execute, write } = await fixture(t)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  const cases = [
+    [{ smart_router: { enabled: false } }, "not_onboarded", true],
+    [{ git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: false } }, "not_onboarded", true],
+    [{ git_workflow: { enabled: false, agent_merge: false, worktree_cleanup: false } }, "not_onboarded", true],
+    [{ session_titles: { enabled: true } }, "not_onboarded", true],
+    [{ session_titles: { enabled: false } }, "not_onboarded", true],
+  ]
+  for (const [feature, state, ship] of cases) {
+    await write({ version: 1, features: [feature] })
+    const result = await inspect()
+    assert.deepEqual([result.state, result.ship_check], [state, ship], JSON.stringify(feature))
+  }
+})
+
+test("security_review ship check fails closed when main settings are invalid or unreadable", async (t) => {
+  const { execute, path, root } = await fixture(t)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  await mkdir(join(root, ".vibe-workflow"), { recursive: true })
+  await writeFile(path, "{not json")
+  assert.deepEqual(await inspect(), { client: "opencode", state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false })
+  await rm(path)
+  await mkdir(path)
+  assert.deepEqual(await inspect(), { client: "opencode", state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false })
+})
+
+test("security_review ship check uses main's preference over a linked worktree's", async (t) => {
+  const { execute, write, root } = await fixture(t, async () => {}, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } }] }))
+  assert.equal((await inspect()).ship_check, false)
+  await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ security_review: { enabled: false } }] }))
+  assert.equal((await inspect()).ship_check, true)
+})
+
 test("only apply with enabled true lets the setup check fetch scores", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vibe-setup-argv-")))
   t.after(() => rm(root, { recursive: true }))
