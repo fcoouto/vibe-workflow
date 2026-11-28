@@ -476,6 +476,16 @@ test("the security review is applied with the answered value, and an unsaved OFF
     "the stop comes before any later feature is saved")
 })
 
+test("the closing status says when a worktree's security choice and its skills take effect", async (t) => {
+  const report = stepOf(await procedure(t), 11)
+  for (const phrase of ["When `root` differs from `project` and question 6 was answered, add after the Security review line:",
+    "**Security review: saved in this branch. Reminders follow main, so this choice takes effect once the branch is merged into main; until then main's choice applies, also to this branch's pull request.**",
+    "When step 10 installed skills, add: **The security skills are installed for your user now.**"]) {
+    assert.ok(report.includes(phrase), phrase)
+  }
+  assert.ok(report.includes("Security review: Off — no security reminders."), "the readiness line stays")
+})
+
 test("an OFF answer saved with its own request keeps the reminders off beside later features", async (t) => {
   const { execute, path } = await fixture(t)
   const preview = await security(execute, { op: "preview", enabled: false })
