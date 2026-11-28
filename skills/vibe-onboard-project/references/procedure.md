@@ -268,8 +268,13 @@ not a git repository, needs no move.
    `project_root_unavailable`, add before the last line:
    **Git workflow and cleanup take effect only after this branch is merged into main.**
    Smart Router and session titles apply in this worktree now and in the project after the merge.
-   When `root` differs from `project` and question 6 was answered, add after the Security review line:
+   The security review choice counts as saved only when step 8's `security_review` apply
+   returned `saved` or `unchanged` with `enabled` equal to the answer, or step 7 found
+   Nothing to change. When it is saved and `root` differs from `project`, add after the Security review line:
    **Security review: saved in this branch. Reminders follow main, so this choice takes effect once the branch is merged into main; until then main's choice applies, also to this branch's pull request.**
+   When it is not saved, the only Security review line is **Security review: not saved.**
+   followed by how to recover, for example **Security review: not saved. Run onboarding again.**;
+   add no readiness line and no timing line for it.
    When step 10 installed skills, add: **The security skills are installed for your user now.**
    Offer to open the pull request with `vibe-pull-requests`; do not merge unasked.
    Finish with one line: **Run onboarding again to change them.**
