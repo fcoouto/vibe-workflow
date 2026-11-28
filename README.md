@@ -174,27 +174,52 @@ alongside them, and one request checks that each is ready.
 
 ## Getting Started
 
-**1. Install Vibe Workflow.** You’ll need OpenCode V2, Git, and Python 3.11 or
-later, on macOS or Linux. Security Review also needs Node.js 22.20 or later.
+You’ll need Git and Python 3.11 or later, on macOS or Linux. Security Review
+also needs Node.js 22.20 or later.
+
+### 1. Install it in your client
+
+Open the steps for the coding client you use.
+
+<details open>
+<summary><strong>OpenCode</strong> (V2)</summary>
+
+<br />
 
 ```sh
 opencode plugin add vibe-workflow
 ```
 
-**2. Prepare your workspace.** In a chat, ask:
+- **Update:** `opencode plugin update vibe-workflow`
+- **Uninstall:** `opencode plugin remove vibe-workflow`
+- **Local copy:** add its folder to `plugins` in `opencode.jsonc`, for example
+  `"/absolute/path/to/vibe-workflow"`.
+
+[OpenCode documentation](https://opencode.ai/docs/)
+
+</details>
+
+Support for more coding clients is on the way. Each one gets its own steps here.
+
+### 2. Prepare your workspace
+
+In a chat, ask:
 
 > Use `vibe-prepare-my-workspace`.
 
 It checks the [partner tools](#works-with), plus Git, the GitHub CLI, and
 Python. You choose what to install, and your settings are backed up first.
 
-**3. Set up your project.** Open your project and ask:
+### 3. Set up your project
+
+Open your project and ask:
 
 > Use `vibe-onboard-project`.
 
 Answer up to six short questions: turn on Smart Router and Security Review,
 choose who merges pull requests, and turn on Cleanup and Title Sync. Your
 choices are saved in a small settings file you can review before merging.
+Run it again anytime to change them.
 
 ---
 
@@ -203,12 +228,7 @@ choices are saved in a small settings file you can review before merging.
 - Models are compared using public benchmark scores. Vibe Workflow downloads
   them when needed and refreshes them in the background about weekly.
 - Your sign-ins stay where they are. Nothing is sent to the score service.
-- To change a choice, run `vibe-onboard-project` again.
-- To update, run `opencode plugin update vibe-workflow`.
-- To uninstall, run `opencode plugin remove vibe-workflow`.
-
-**Using a local copy?** Add its folder to `plugins` in `opencode.jsonc`, for
-example `"/absolute/path/to/vibe-workflow"`. Remove the entry to uninstall.
+- Your project’s choices live in `.vibe-workflow/settings.json`.
 
 ## Support Development
 
@@ -224,5 +244,4 @@ me maintain it.
 
 [Get started](#getting-started) &middot;
 [Report a bug](https://github.com/fcoouto/vibe-workflow/issues) &middot;
-[Development guide](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md) &middot;
-[OpenCode documentation](https://opencode.ai/docs/)
+[Development guide](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md)
