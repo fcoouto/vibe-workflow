@@ -1,15 +1,37 @@
-# Vibe Workflow for OpenCode
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/logo.png" width="88" alt="Vibe Workflow logo" />
+</p>
 
-Pick the right model for each job, get a second opinion before big decisions,
-and always know which chat needs you.
+<h1 align="center">Vibe Workflow</h1>
 
-[Smart Router](#smart-router) ·
-[Ask the Council](#ask-the-council) ·
-[Security Review](#security-review) ·
-[Title Sync](#title-sync) ·
-[Cleanup](#cleanup) ·
-[Project Layout](#project-layout) ·
-[Get started](#getting-started)
+<p align="center">
+  <strong>The right model at every step, from plan to merge.</strong><br />
+  Model picks, second opinions, security checks, and live task progress for OpenCode.
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/vibe-workflow"><img src="https://img.shields.io/npm/v/vibe-workflow?style=flat-square&amp;color=f9b54c&amp;labelColor=0b1019" alt="npm version" /></a>
+  <a href="#getting-started"><img src="https://img.shields.io/badge/OpenCode-V2-f9b54c?style=flat-square&amp;labelColor=0b1019" alt="Requires OpenCode V2" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f9b54c?style=flat-square&amp;labelColor=0b1019" alt="MIT license" /></a>
+</p>
+
+<p align="center">
+  <a href="#getting-started">Get started</a> &middot;
+  <a href="#smart-router">Smart Router</a> &middot;
+  <a href="#ask-the-council">Council</a> &middot;
+  <a href="#security-review">Security</a> &middot;
+  <a href="#title-sync">Title Sync</a> &middot;
+  <a href="#cleanup">Cleanup</a> &middot;
+  <a href="#project-layout">Layout</a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/workflow.gif" width="800" alt="A chat titled “CSV export” moves through four stages. Plan: your agent drafts the plan, the Council can give a second opinion, and the title shows WAITING until you approve. Build: Smart Router and Project Layout guide the work as the progress bar fills. Review: Security Review runs, a pull request opens, and the title shows WAITING until you merge. Done: Cleanup tidies up and the bar is full." />
+</p>
+
+<p align="center">
+  One task, from plan to delivery. The <strong>amber</strong> moments are the ones that need you.
+</p>
 
 ## Smart Router
 
@@ -152,4 +174,13 @@ settings file you can review before merging.
 **Using a local copy?** Add its folder to `plugins` in `opencode.jsonc`, for
 example `"/absolute/path/to/vibe-workflow"`. Remove the entry to uninstall.
 
-[Development guide](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md)
+## License
+
+[MIT](LICENSE)
+
+---
+
+[Get started](#getting-started) &middot;
+[Report a bug](https://github.com/fcoouto/vibe-workflow/issues) &middot;
+[Development guide](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md) &middot;
+[OpenCode documentation](https://opencode.ai/docs/)

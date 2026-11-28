@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>Vibe Workflow: one task, start to finish</title>
+<style>
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin.woff2") format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin-ext.woff2") format("woff2"); unicode-range: U+0100-024F; }
+:root {
+  --ink: #0b1019; --panel: #121925; --line: #263042; --chip: #1a2230;
+  --text: #f1f4f8; --muted: #9eabbe; --faint: #5d6a7e; --amber: #f9b54c; --amber-ink: #2a1c05;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 800px; height: 362px; background: var(--ink); overflow: hidden; }
+body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+.frame { padding: 34px 40px 0; height: 100%; }
+
+/* The chat list row: what Title Sync shows */
+.chat { display: flex; align-items: center; gap: 14px; height: 58px; padding: 0 20px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 10px 24px -12px rgb(0 0 0 / .7); }
+.chat svg { flex: none; color: var(--muted); }
+.title { font: 600 19px/1 "Manrope", system-ui, sans-serif; letter-spacing: -.01em; white-space: nowrap; display: flex; align-items: center; gap: 12px; }
+.meter { display: flex; gap: 4px; }
+.meter i { width: 16px; height: 9px; border-radius: 3px; background: #2b3546; }
+.meter i.on { background: var(--text); }
+.waiting { font-weight: 800; font-size: 13px; letter-spacing: .06em; color: var(--amber-ink); background: var(--amber);
+  padding: 5px 9px; border-radius: 7px; display: none; }
+[data-wait] .waiting { display: inline-block; }
+.where { margin-left: auto; font-size: 13px; color: var(--muted); }
+
+/* The timeline */
+.track { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 40px; }
+.rail { position: absolute; left: 12.5%; right: 12.5%; top: 9px; height: 3px; background: var(--line); border-radius: 2px; }
+.rail b { position: absolute; inset: 0 auto 0 0; width: var(--fill); background: var(--text); border-radius: 2px; }
+.stage { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 8px; opacity: .42; }
+.stage.past, .stage.now { opacity: 1; }
+.dot { width: 21px; height: 21px; border-radius: 50%; background: var(--ink); border: 3px solid var(--line); position: relative; z-index: 1; }
+.past .dot { background: var(--text); border-color: var(--text); }
+.now .dot { border-color: var(--text); box-shadow: 0 0 0 6px rgb(241 244 248 / .12); }
+.now.you .dot { border-color: var(--amber); background: var(--amber); box-shadow: 0 0 0 6px rgb(249 181 76 / .18); }
+h2 { font-size: 21px; font-weight: 800; letter-spacing: -.02em; margin-top: 14px; }
+p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; min-height: 38px; }
+.chips { display: flex; flex-direction: column; align-items: center; gap: 7px; margin-top: 14px; }
+.chip { font-size: 13px; font-weight: 700; padding: 6px 11px; border-radius: 8px; background: var(--chip); border: 1px solid var(--line); white-space: nowrap; }
+.you-chip { color: var(--faint); background: transparent; border: 1.5px dashed var(--line); }
+.now.you .you-chip { color: var(--amber-ink); background: var(--amber); border: 1.5px solid var(--amber); }
+.past .you-chip { color: var(--muted); border-style: solid; }
+</style>
+<body>
+<main class="frame" id="frame">
+  <div class="chat" role="img" aria-label="A chat in your OpenCode list">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+    <div class="title"><span class="meter" id="meter"></span><span class="waiting">WAITING</span><span>CSV export</span></div>
+    <span class="where">Title Sync</span>
+  </div>
+
+  <div class="track">
+    <div class="rail"><b></b></div>
+    <section class="stage">
+      <span class="dot"></span><h2>Plan</h2>
+      <p>Your agent drafts the plan.</p>
+      <div class="chips"><span class="chip">Ask the Council</span><span class="chip you-chip">You approve it</span></div>
+    </section>
+    <section class="stage">
+      <span class="dot"></span><h2>Build</h2>
+      <p>Agents write the code.</p>
+      <div class="chips"><span class="chip">Smart Router</span><span class="chip">Project Layout</span></div>
+    </section>
+    <section class="stage">
+      <span class="dot"></span><h2>Review</h2>
+      <p>Checks pass, and a pull request opens.</p>
+      <div class="chips"><span class="chip">Security Review</span><span class="chip you-chip">You merge it</span></div>
+    </section>
+    <section class="stage">
+      <span class="dot"></span><h2>Done</h2>
+      <p>Delivered, and the leftovers are tidied away.</p>
+      <div class="chips"><span class="chip">Cleanup</span></div>
+    </section>
+  </div>
+</main>
+<script>
+// Each state: active stage, filled meter cells, whether the task waits on you, and the status line.
+const STATES = [
+  [0, 1, false, "Planning"], [0, 1, true, "Needs your OK"],
+  [1, 2, false, "Building"], [1, 3, false, "Halfway"],
+  [2, 4, false, "Checking"], [2, 4, true, "Ready to merge"],
+  [3, 5, false, "Delivered"],
+]
+const [stage, cells, wait, where] = STATES[Number(location.hash.slice(1)) || 0]
+document.getElementById("meter").innerHTML = Array.from({ length: 5 }, (_, i) => `<i class="${i < cells ? "on" : ""}"></i>`).join("")
+if (wait) document.querySelector(".chat").dataset.wait = ""
+document.querySelector(".rail b").style.setProperty("--fill", `${(Math.min(stage, 3) / 3) * 100}%`)
+document.querySelectorAll(".stage").forEach((el, i) => {
+  el.classList.toggle("past", i < stage || stage === 3)
+  el.classList.toggle("now", i === stage && stage !== 3)
+  el.classList.toggle("you", i === stage && wait)
+})
+</script>
+</body>
+</html>
