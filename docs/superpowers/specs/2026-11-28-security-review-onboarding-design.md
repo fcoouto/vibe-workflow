@@ -145,9 +145,9 @@ means no ship-check reminders and no install. This replaces the "optional partne
   come from them. (Builder check; my call.)
 - If Node is missing or older than 22.20, or a command fails, it reports the failure and moves
   on; nothing is retried another way.
-- After the install, the agent previews `security_review` again and reports step 10's line
+- After the install, the agent previews `security_review` again and reports step 11's line
   from that fresh readiness, never from the one apply returned. (Builder check; my call.)
-- Step 10 gains readiness lines:
+- Step 11 gains readiness lines:
   - off: Security review: Off — no security reminders.
   - ready: Security review: On · Ready — four Trail of Bits skills installed.
   - setup_needed: Security review: On · Setup needed — missing: <names>.
