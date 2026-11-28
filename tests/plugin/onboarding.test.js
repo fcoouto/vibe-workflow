@@ -468,10 +468,14 @@ test("the security review is applied with the answered value, and an unsaved OFF
   assert.equal(apply.split('"feature":"security_review"').length, 3, "one request per answer")
   for (const phrase of ["apply with the answered boolean and the fresh snapshot, never a fixed value",
     "saved only when the result's `state` is `saved` or `unchanged` and its `enabled` equals the answer",
-    "If an OFF answer was not saved that way, for any reason, and `previous_enabled` was not already `false`",
-    "apply no other feature in this run",
-    "**Security review: not saved, so nothing after it was saved. Run onboarding again to finish.**",
+    "If an OFF answer was not saved that way, for any reason, preview `security_review` again, with no `enabled`, before any other feature is applied",
+    "Continue only when that fresh preview's `previous_enabled` is `false`",
+    "Otherwise apply no other feature in this run",
+    "**Security review: not saved. Nothing after it was saved. Run onboarding again to finish.**",
     "Never undo what is already saved"]) assert.ok(apply.includes(phrase), phrase)
+  assert.doesNotMatch(apply, /was not already `false`/, "a value read before the failed apply never allows a later save")
+  assert.ok(apply.indexOf("that fresh preview's `previous_enabled` is `false`") < apply.indexOf("Next preview Smart Router again"),
+    "the fresh check comes before any later feature is saved")
   assert.ok(apply.indexOf("apply no other feature in this run") < apply.indexOf("Next preview Smart Router again"),
     "the stop comes before any later feature is saved")
 })

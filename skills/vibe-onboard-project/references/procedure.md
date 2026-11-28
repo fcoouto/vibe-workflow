@@ -177,10 +177,12 @@ not a git repository, needs no move.
    For Leave it off or Turn it off:
    `{"v":1,"op":"apply","feature":"security_review","enabled":false,"expected_snapshot":"<snapshot>"}`.
    The choice is saved only when the result's `state` is `saved` or `unchanged` and its
-   `enabled` equals the answer. If an OFF answer was not saved that way, for any reason, and
-   `previous_enabled` was not already `false`, apply no other feature in this run: another
-   feature saved without this choice turns the security reminders on once merged. Report
-   **Security review: not saved, so nothing after it was saved. Run onboarding again to finish.**
+   `enabled` equals the answer. If an OFF answer was not saved that way, for any reason,
+   preview `security_review` again, with no `enabled`, before any other feature is applied.
+   Continue only when that fresh preview's `previous_enabled` is `false`: OFF is still the
+   saved choice. Otherwise apply no other feature in this run: another feature saved
+   without this choice turns the security reminders on once merged. Report
+   **Security review: not saved. Nothing after it was saved. Run onboarding again to finish.**
    Never undo what is already saved.
    Next preview Smart Router again with the answered `enabled` and compare its
    `previous_enabled` with the value used for question 1, including `null`. If it changed,
