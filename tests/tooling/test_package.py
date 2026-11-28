@@ -183,6 +183,10 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
         self.assertNotIn("private", package)
         self.assertEqual(package["publishConfig"], {"access": "public", "registry": "https://registry.npmjs.org/"})
         self.assertEqual(package["repository"]["url"], "git+https://github.com/fcoouto/vibe-workflow.git")
+        # The pack test runs on a clean export; this keeps the checkout's own list from naming anything more.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from manifest import FILES
+        self.assertEqual(package["files"], [name for name in FILES if name != "package.json"])
 
     def test_validator_rejects_legacy_files_and_imports_in_export(self):
         output = self.root / "export"

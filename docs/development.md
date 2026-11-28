@@ -89,17 +89,20 @@ removing old product instructions does not waive its completion gates.
 The package is public on npmjs.com as `vibe-workflow`. `package.json` `files` lists every shipped file
 exactly, so local notes or caches inside a shipped folder never reach the archive.
 
-1. On `main` after the release pull request merges, with a clean checkout, set the version in
-   `package.json` and run every check above.
-2. Pack once and preview that exact archive:
+1. Set the version in `package.json` in the release pull request, so the reviewed commit is the
+   one published. After it merges, check out that commit cleanly and run every check above.
+2. Pack once, check that the archive holds exactly the manifest's files, and preview it:
 
    ```sh
-   mkdir -p build/npm
+   mkdir -p build/npm && rm -rf build/npm/package
    archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
+   tar -xzf "$archive" -C build/npm
+   python3 -B scripts/validate.py --root build/npm/package
    npm publish "$archive" --dry-run
    ```
 
-3. Sign in with `npm login`, then publish the same archive: `npm publish "$archive"`.
+3. Sign in with `npm login --registry=https://registry.npmjs.org/`, then publish the same
+   archive: `npm publish "$archive"`.
 
 A dry run does not check that you may publish the name. A published version can never be reused.
 
