@@ -73,7 +73,7 @@ the installed OpenCode differs from the recorded version, so the suite turns red
 OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
-There is no linter, type checker, package manager, CI or release process here.
+There is no linter, type checker, package manager or CI here. The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
 Nontrivial changes require independent behavior/security review before acceptance.
@@ -83,6 +83,25 @@ Nontrivial changes require independent behavior/security review before acceptanc
 The extraction plan and design retain the task's explicit local-only delivery
 and authorization. Its original workflow policy remains pinned for that task;
 removing old product instructions does not waive its completion gates.
+
+## Release to npm
+
+The package is public on npmjs.com as `vibe-workflow`. `package.json` `files` lists every shipped file
+exactly, so local notes or caches inside a shipped folder never reach the archive.
+
+1. On `main` after the release pull request merges, with a clean checkout, set the version in
+   `package.json` and run every check above.
+2. Pack once and preview that exact archive:
+
+   ```sh
+   mkdir -p build/npm
+   archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
+   npm publish "$archive" --dry-run
+   ```
+
+3. Sign in with `npm login`, then publish the same archive: `npm publish "$archive"`.
+
+A dry run does not check that you may publish the name. A published version can never be reused.
 
 ## The pull request hook: what is known
 
