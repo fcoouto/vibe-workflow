@@ -30,7 +30,6 @@ body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text
   background: transparent; color: var(--faint); border: 1px dashed var(--line); }
 .status.ready { background: var(--green); color: var(--green-ink); border: 1px solid var(--green); }
 .status.ask { background: var(--amber); color: var(--amber-ink); border: 1px solid var(--amber); }
-.status.optional { color: var(--muted); border: 1px solid var(--line); }
 
 .footer { display: flex; align-items: center; gap: 12px; margin-top: 22px; height: 44px; padding: 0 16px;
   border-radius: 12px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; color: var(--muted); }
@@ -58,8 +57,8 @@ const PARTNERS = [
   ["Impeccable", "Polishes interfaces", "ready"],
   ["Caveman", "Keeps replies short", "ready"],
   ["RTK", "Trims noisy output", "missing"],
-  ["Trail of Bits", "Deeper security reviews", "optional"],
-  ["Git & GitHub", "Handles pull requests", "ready"],
+  ["Git", "Branches and history", "ready"],
+  ["GitHub CLI", "Handles pull requests", "ready"],
   ["Python", "Runs Smart Router", "ready"],
 ]
 // Each state: how many partners are checked, the footer, and whether the approved installs are done.
@@ -71,10 +70,10 @@ const STATES = [
   [10, ["done", "All set. Your settings were backed up first."], true],
 ]
 const [checked, [tone, message], installed] = STATES[Number(location.hash.slice(1)) || 0]
-const LABEL = { ready: "Ready", update: "Update", missing: "Missing", optional: "Optional" }
+const LABEL = { ready: "Ready", update: "Update", missing: "Missing" }
 document.getElementById("grid").innerHTML = PARTNERS.map(([name, role, status], i) => {
   const found = i < checked ? (installed && (status === "update" || status === "missing") ? "ready" : status) : null
-  const cls = !found ? "" : found === "ready" ? "ready" : found === "optional" ? "optional" : "ask"
+  const cls = !found ? "" : found === "ready" ? "ready" : "ask"
   // Column order: the grid fills left to right, so list the left column first, then the right.
   return `<div class="row" style="grid-column:${i < 5 ? 1 : 2};grid-row:${(i % 5) + 1}"><span class="name">${name}</span>` +
     `<span class="role">${role}</span><span class="status ${cls}">${found ? (found === "ready" && installed && status !== "ready" ? "Installed" : LABEL[found]) : "Checking"}</span></div>`

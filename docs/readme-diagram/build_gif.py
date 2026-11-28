@@ -48,8 +48,12 @@ def build(name):
                               "-composite"]
                 subprocess.run(blend + [tween], check=True)
                 args += ["-delay", "5", str(tween)]
+        # One palette built from every frame keeps the dark panels true to the design instead of drifting per frame.
+        palette = tmp / "palette.png"
+        sources = sorted(str(path) for path in tmp.rglob("*.png"))
+        subprocess.run(["magick", *sources, "-append", "+dither", "-colors", "255", "-unique-colors", palette], check=True)
         flat = tmp / "flat.gif"
-        subprocess.run(args + ["-loop", "0", "-layers", "Optimize", str(flat)], check=True)
+        subprocess.run(args + ["+dither", "-remap", str(palette), "-loop", "0", "-layers", "Optimize", str(flat)], check=True)
         mask = tmp / "mask.png"
         subprocess.run(["magick", "-size", f"{W}x{height}", "xc:black", "-fill", "white",
                         "-draw", f"roundrectangle 0,0 {W - 1},{height - 1} 36,36", mask], check=True)

@@ -87,7 +87,10 @@ Before work is delivered, your agent checks it for security problems. A text
 change gets a quick note. A change to sign-in, passwords, or dependencies gets
 its own reviewer. The result appears in the pull request.
 
-Want a full check of your whole project? Ask:
+Turn it on during setup. It brings four security skills from
+[Trail of Bits](https://github.com/trailofbits/skills), installed once for you.
+
+Want a full check of your whole project? Ask anytime:
 
 > /vibe-security-review
 
@@ -150,7 +153,7 @@ Vibe Workflow doesn’t replace the plugins and skills you already use. It works
 alongside them, and one request checks that each is ready.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first. Trail of Bits shows Optional." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first." />
 </p>
 
 <p align="center">
@@ -164,8 +167,6 @@ alongside them, and one request checks that each is ready.
 - **[Impeccable](https://github.com/pbakaus/impeccable)** polishes interfaces.
 - **[Caveman](https://github.com/JuliusBrussee/caveman)** keeps replies short.
 - **[RTK](https://github.com/rtk-ai/rtk)** trims noisy command output.
-- **[Trail of Bits skills](https://skills.sh/trailofbits/skills/differential-review)**
-  deepen security reviews. They’re optional.
 
 ## Getting Started
 
@@ -187,8 +188,8 @@ Python. You choose what to install, and your settings are backed up first.
 
 > Use `vibe-onboard-project`.
 
-Answer a few short questions: turn on Smart Router, choose who merges pull
-requests, and turn on Cleanup and Title Sync. Your choices are saved in a small
+Answer up to six short questions: turn on Smart Router and Security Review,
+choose who merges pull requests, and turn on Cleanup and Title Sync. Your choices are saved in a small
 settings file you can review before merging.
 
 ---
