@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SHOT = shutil.which("impeccable") or str(Path.home() / ".config/opencode/skills/impeccable/scripts/impeccable")
 HOLD = [130, 190, 110, 130, 130, 190, 260]  # centiseconds per step; WAITING steps linger
-W, H = 1600, 724
+W, H = 1600, 804
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)

@@ -10,14 +10,16 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/vibe-workflow"><img src="https://img.shields.io/npm/v/vibe-workflow?style=flat-square&amp;color=f9b54c&amp;labelColor=0b1019" alt="npm version" /></a>
-  <a href="#getting-started"><img src="https://img.shields.io/badge/OpenCode-V2-f9b54c?style=flat-square&amp;labelColor=0b1019" alt="Requires OpenCode V2" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f9b54c?style=flat-square&amp;labelColor=0b1019" alt="MIT license" /></a>
+  <a href="https://www.npmjs.com/package/vibe-workflow"><img src="https://img.shields.io/npm/v/vibe-workflow?style=flat-square&amp;color=b9efcb&amp;labelColor=27352d" alt="npm version" /></a>
+  <a href="#getting-started"><img src="https://img.shields.io/badge/OpenCode-V2-b9efcb?style=flat-square&amp;labelColor=27352d" alt="Requires OpenCode V2" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b9efcb?style=flat-square&amp;labelColor=27352d" alt="MIT license" /></a>
+  <a href="#support-development"><img src="https://img.shields.io/badge/Tip%20jar-b9efcb?style=flat-square&amp;logo=githubsponsors&amp;logoColor=27352d" alt="Tip jar" /></a>
 </p>
 
 <p align="center">
   <a href="#getting-started">Get started</a> &middot;
   <a href="#smart-router">Smart Router</a> &middot;
+  <a href="#independent-reviews">Reviews</a> &middot;
   <a href="#ask-the-council">Council</a> &middot;
   <a href="#security-review">Security</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
@@ -26,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/workflow.gif" width="800" alt="A chat titled “CSV export” moves through four stages. Plan: your agent drafts the plan, the Council can give a second opinion, and the title shows WAITING until you approve. Build: Smart Router and Project Layout guide the work as the progress bar fills. Review: Security Review runs, a pull request opens, and the title shows WAITING until you merge. Done: Cleanup tidies up and the bar is full." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/workflow.gif" width="800" alt="A chat titled “CSV export” moves through four stages. Plan: your agent drafts the plan, an independent reviewer checks it, the Council can give a second opinion, and the title shows WAITING until you approve. Build: Smart Router and Project Layout guide the work as the progress bar fills. Review: an independent reviewer and Security Review check the work, a pull request opens, and the title shows WAITING until you merge. Done: Cleanup tidies up and the bar is full." />
 </p>
 
 <p align="center">
@@ -45,6 +47,19 @@ Claude, ChatGPT, or OpenCode Go plan you already have.
 
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
+
+## Independent Reviews
+
+**A fresh pair of eyes on the steps that matter.**
+
+When a design, a plan, or a risky change is ready, your agent asks a fresh
+reviewer to check it. With Smart Router on, that reviewer comes from a different
+AI company when possible, so the work isn’t just checked by its own author.
+
+- The effort matches the stakes. Money, passwords, or live users get the
+  strongest reviewer. Small, easy-to-undo changes get a light check.
+- It happens on its own once your project is set up.
+- You only hear about what needs your decision.
 
 ## Ask the Council
 
@@ -173,6 +188,12 @@ settings file you can review before merging.
 
 **Using a local copy?** Add its folder to `plugins` in `opencode.jsonc`, for
 example `"/absolute/path/to/vibe-workflow"`. Remove the entry to uninstall.
+
+## Support development
+
+Vibe Workflow is free and always will be. If it’s saved you some time, you can
+[leave a one-time tip](https://buy.stripe.com/aFa6oJ4KwdFX6D0892fYY01) to help
+me maintain it.
 
 ## License
 
