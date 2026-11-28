@@ -77,9 +77,13 @@ means no ship-check reminders and no install. This replaces the "optional partne
   `src/project.js` with the key `enabled`, like `session_titles`.
 - `index.js` creates its project settings the same way as `session_titles` and adds it to
   `onboarded()`.
-- Effective state for the ship-check gate: saved `true` → on; saved `false` → off; not saved
-  in an onboarded project → on (keeps today's behavior for projects onboarded before this
-  change, call 3); not onboarded → off.
+- Effective state for the ship-check gate, all read from the main checkout: saved `true` → on;
+  saved `false` → off; not saved while the main checkout has another feature saved → on
+  (keeps today's behavior for projects onboarded before this change, call 3); otherwise, or
+  when the settings cannot be read → off. Choices made in a task worktree apply once merged,
+  like the git workflow's. (Plan review; my call.)
+- The onboarding tool's `inspect` op accepts `security_review` and returns that effective state
+  as `ship_check`, so the pull request procedure and the hooks decide the same way.
 - The gate reads the main checkout's settings, the way `git_workflow`'s `inspect` does, not
   the current worktree's, so an older task worktree never overrides an OFF saved on main.
   (Builder check; my call.)
@@ -125,9 +129,9 @@ means no ship-check reminders and no install. This replaces the "optional partne
 - The opening line says "Up to six short questions."
 - A step after session titles previews `security_review`, asks question 6 (also when git
   guidance is off or skipped), and joins step 7's change detection and Saving line.
-- Apply order: `security_review` is applied right after Smart Router, before git workflow and
+- Apply order: `security_review` is applied first, before Smart Router, git workflow and
   session titles, so an OFF answer is saved before anything that would make the project count
-  as onboarded with the legacy fallback. (Builder check; my call.)
+  as onboarded with the legacy fallback. (Builder check and plan review; my call.)
 - Install: when the effective answer is ON (saved now, or already saved and kept) and
   readiness is `setup_needed`, the agent installs each missing or untrusted skill, one command
   per skill. This runs even when step 7 found "Nothing to change", so "Keep it on" repairs a
