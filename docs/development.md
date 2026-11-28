@@ -827,8 +827,13 @@ Onboarding question 6 offers security review on (recommended) or off. On include
 the four Trail of Bits skills; off installs nothing and does not uninstall them.
 For each missing or untrusted skill, the agent runs from the user's home directory:
 `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
-Node 22.20 or later is required. Readiness checks for a regular `SKILL.md` within
-the resolved `~/.agents/skills/` or `~/.config/opencode/skills/` roots. The CLI
+Node 22.20 or later is required. The install runs only after an explicit ON in that run
+that is saved and shown as `previous_enabled` `true` by a fresh preview, and only from an
+absolute home folder outside the project's main checkout and worktrees. An OFF answer that
+could not be saved stops the later feature saves, because another saved feature without it
+would turn the reminders on. Readiness counts a skill only when a readable `SKILL.md`
+within the resolved `~/.agents/skills/` or `~/.config/opencode/skills/` roots declares
+that skill's name in its frontmatter; a relative home reports every skill missing. The CLI
 installs the shared copy under `~/.agents/skills/<name>/`. Question 6, its install
 step, readiness and the new gate have not been observed live.
 
@@ -837,7 +842,10 @@ and gated on effective security review state in the main checkout, regardless of
 workflow: explicitly on enables them, explicitly off disables them, and an older
 onboarded project without this setting retains them. Unreadable settings and new
 projects without a saved feature leave them off. Worktree choices apply after merge.
-The PR `Security` section is required only while security review is on:
+The tool's `inspect` and both hooks share one gate, decided from a single read of main's
+settings file. The `vibe-security-review` skill reads the same `ship_check` before any
+delivery ship work. The PR `Security` section is required only while security review is
+on; off omits the bundled template's section and keeps a project template's own:
 
 - `SHIP_NOTES["requesting-code-review"]`: when that skill loads. Classify before the code
   reviewer is dispatched.
