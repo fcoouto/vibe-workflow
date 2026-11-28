@@ -10,7 +10,7 @@
   --text: #f1f4f8; --muted: #9eabbe; --faint: #5d6a7e; --amber: #f9b54c; --amber-ink: #2a1c05;
 }
 * { box-sizing: border-box; margin: 0; }
-html, body { width: 800px; height: 402px; background: var(--ink); overflow: hidden; }
+html, body { width: 800px; height: 418px; background: var(--ink); overflow: hidden; }
 body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
 .frame { padding: 34px 40px 0; height: 100%; }
 
@@ -45,6 +45,7 @@ p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; m
 .you-chip { color: var(--faint); background: transparent; border: 1.5px dashed var(--line); }
 .now.you .you-chip { color: var(--amber-ink); background: var(--amber); border: 1.5px solid var(--amber); }
 .past .you-chip { color: var(--muted); border-style: solid; }
+.alt { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-top: -1px; }
 </style>
 <body>
 <main class="frame" id="frame">
@@ -69,7 +70,7 @@ p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; m
     <section class="stage">
       <span class="dot"></span><h2>Review</h2>
       <p>Checks pass, and a pull request opens.</p>
-      <div class="chips"><span class="chip">Independent Review</span><span class="chip">Security Review</span><span class="chip you-chip">You merge it</span></div>
+      <div class="chips"><span class="chip">Independent Review</span><span class="chip">Security Review</span><span class="chip you-chip">You merge it</span><span class="alt">or let agents merge it</span></div>
     </section>
     <section class="stage">
       <span class="dot"></span><h2>Done</h2>

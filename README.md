@@ -28,11 +28,12 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/workflow.gif" width="800" alt="A chat titled “CSV export” moves through four stages. Plan: your agent drafts the plan, an independent reviewer checks it, the Council can give a second opinion, and the title shows WAITING until you approve. Build: Smart Router and Project Layout guide the work as the progress bar fills. Review: an independent reviewer and Security Review check the work, a pull request opens, and the title shows WAITING until you merge. Done: Cleanup tidies up and the bar is full." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/workflow.gif" width="800" alt="A chat titled “CSV export” moves through four stages. Plan: your agent drafts the plan, an independent reviewer checks it, the Council can give a second opinion, and the title shows WAITING until you approve. Build: Smart Router and Project Layout guide the work as the progress bar fills. Review: an independent reviewer and Security Review check the work, a pull request opens, and the title shows WAITING until you merge, unless you let agents merge it. Done: Cleanup tidies up and the bar is full." />
 </p>
 
 <p align="center">
-  One task, from plan to delivery. The <strong>amber</strong> moments are the ones that need you.
+  One task, from plan to delivery. The <strong>amber</strong> moments need you.<br />
+  You always approve the plan. Merging can be left to your agents.
 </p>
 
 ## Smart Router
