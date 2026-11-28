@@ -33,8 +33,8 @@ In the project's OpenCode chat, ask:
 OpenCode asks whether to use Smart Router, who merges `[READY]` pull requests,
 and whether to clean up a task's worktree and local branch after a merge. If
 GitHub's auto-delete of merged branches is off, it also offers to turn it on.
-Last, it asks whether to show a five-step meter in the session title, with
-`WAITING` while the chat needs you. This is opt-in and off by default.
+It asks whether to show a five-step meter in the session title, with
+`WAITING` while the chat needs you (off by default), and whether to enable security review.
 OpenCode says what it will save, then saves your answers; your client's own edit
 permission still applies. The choices live in `.vibe-workflow/settings.json`,
 always saved in a worktree: from the main checkout, OpenCode creates one and
@@ -90,7 +90,7 @@ work happens, and is committed with it. The coordinator never votes; you decide.
 
 ## Security review
 
-In an onboarded project, agents run a ship check before delivering work: a
+With security review on, agents run a ship check before delivering work: a
 security check sized to what the change touches. A prose-only change with no
 security effect gets one line; a change to sign-in, secrets or dependencies gets
 its own read-only reviewer. The result goes in the pull request's `Security`
@@ -100,8 +100,8 @@ code is safe.
 For a full review of a project, onboarded or not, run `/vibe-security-review` or
 ask: **“Use `vibe-security-review` to review this project.”** It reports findings
 and fixes nothing. Reports are saved in `.vibe-workflow/security-reports/` of the
-main checkout and are never committed. `vibe-prepare-my-workspace` offers four
-optional Trail of Bits skills it can use: `differential-review`, `sharp-edges`,
+main checkout and are never committed. Choosing security review on during onboarding
+installs four user-scope Trail of Bits skills: `differential-review`, `sharp-edges`,
 `agentic-actions-auditor` and `supply-chain-risk-auditor`.
 
 ## Scores

@@ -62,12 +62,13 @@ test("case 1 fires with a fix for each missing piece", async () => {
   assert.doesNotMatch(fill, /gh pr edit --title/)
 })
 
-test("onboarded PR ship guidance is independent of git workflow", async () => {
-  const onboarded = async () => true
+test("PR ship guidance follows shipCheck and is independent of git workflow", async () => {
+  const shipCheck = async () => true
   const command = 'gh pr create --draft --title "[BLOCKED] x"'
   const existing = await advisor().advise(command)
-  assert.equal(await advisor(on, { onboarded }).advise(command), `${existing}\n${SHIP_PR}`)
-  const { advise } = advisor({ state: "off" }, { onboarded })
+  assert.equal(await advisor(on, { shipCheck }).advise(command), `${existing}\n${SHIP_PR}`)
+  assert.equal(await advisor(on, { shipCheck: async () => false }).advise(command), existing)
+  const { advise } = advisor({ state: "off" }, { shipCheck })
   for (const cmd of ["gh pr create", "gh pr ready 3", 'gh pr edit 3 --title "[READY] x"']) {
     assert.equal(await advise(cmd), SHIP_PR)
   }
@@ -75,22 +76,23 @@ test("onboarded PR ship guidance is independent of git workflow", async () => {
   assert.equal(await advise("gh pr create", "ses_a", { ok: false }), null)
   assert.equal(await advisor({ state: "off" }).advise(command), null)
   const throwing = async () => { throw new Error("boom") }
-  assert.equal(await advisor(on, { onboarded: throwing }).advise(command), existing)
-  assert.equal(await advisor({ state: "off" }, { onboarded: throwing }).advise(command), null)
+  assert.equal(await advisor(on, { shipCheck: throwing }).advise(command), existing)
+  assert.equal(await advisor({ state: "off" }, { shipCheck: throwing }).advise(command), null)
   assert.equal(await advise("gh pr create && gh pr ready 3"), SHIP_PR)
+  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).advise(command), null)
 })
 
 test("help and dry-run forms get no ship note, with the git workflow off or on", async () => {
   let asked = 0
-  const onboarded = async () => { asked++; return true }
+  const shipCheck = async () => { asked++; return true }
   const previews = ["gh pr create --help", "gh pr create -h", "gh pr create --draft --dry-run", 'gh pr create --title "[BLOCKED] x" --dry-run',
     "gh pr ready --help", "gh pr ready 3 -h", "gh pr ready 3 --dry-run", "rtk gh pr create --help"]
-  const off = advisor({ state: "off" }, { onboarded })
+  const off = advisor({ state: "off" }, { shipCheck })
   for (const command of previews) assert.equal(await off.advise(command), null, command)
   assert.equal(await off.advise('gh pr edit 3 --title "[BLOCKED] x"'), null)
-  assert.equal(asked, 0, "the onboarding state is not read for a command that cannot get the note")
+  assert.equal(asked, 0, "the security review state is not read for a command that cannot get the note")
   for (const command of previews) {
-    assert.equal(await advisor(on, { onboarded }).advise(command), await advisor().advise(command), command)
+    assert.equal(await advisor(on, { shipCheck }).advise(command), await advisor().advise(command), command)
   }
   // A quoted flag is text, not a flag, and a real command beside a preview still gets one note.
   assert.equal(await off.advise('gh pr create --title "--help"'), SHIP_PR)
@@ -100,8 +102,8 @@ test("help and dry-run forms get no ship note, with the git workflow off or on",
 })
 
 test("a help or dry-run word counts only as an option, never as another option's value", async () => {
-  const onboarded = async () => true
-  const off = () => advisor({ state: "off" }, { onboarded })
+  const shipCheck = async () => true
+  const off = () => advisor({ state: "off" }, { shipCheck })
   // The value of a value-taking option is data: the pull request is really created.
   const values = ["--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H", "--repo", "-R",
     "--label", "-l", "--assignee", "-a", "--reviewer", "-r", "--milestone", "-m", "--project", "-p", "--template", "-T"]
@@ -124,25 +126,25 @@ test("a help or dry-run word counts only as an option, never as another option's
   for (const command of ["gh pr create --title --help", 'gh pr create "--help"', "gh pr create --draft --dry-run"]) {
     const existing = await advisor().advise(command)
     assert.match(existing, /open pull requests as \[BLOCKED\] drafts/, command)
-    const both = await advisor(on, { onboarded }).advise(command)
+    const both = await advisor(on, { shipCheck }).advise(command)
     assert.equal(both, command === "gh pr create --title --help" ? `${existing}\n${SHIP_PR}` : existing, command)
   }
 })
 
-test("the ship note needs an onboarding answer of exactly true, and survives failing workflow settings", async () => {
+test("the ship note needs a shipCheck answer of exactly true, and survives failing workflow settings", async () => {
   const command = 'gh pr create --draft --title "[BLOCKED] x"'
   const existing = await advisor().advise(command)
   for (const answer of ["true", 1, {}, [], null, undefined, false]) {
-    const onboarded = async () => answer
-    assert.equal(await advisor({ state: "off" }, { onboarded }).advise(command), null, JSON.stringify(answer))
-    assert.equal(await advisor(on, { onboarded }).advise(command), existing, JSON.stringify(answer))
+    const shipCheck = async () => answer
+    assert.equal(await advisor({ state: "off" }, { shipCheck }).advise(command), null, JSON.stringify(answer))
+    assert.equal(await advisor(on, { shipCheck }).advise(command), existing, JSON.stringify(answer))
   }
-  const onboarded = async () => true
-  assert.equal(await advisor(new Error("boom"), { onboarded }).advise(command), SHIP_PR)
-  assert.equal(await advisor(new Error("boom"), { onboarded }).advise("gh pr merge 3"), null)
+  const shipCheck = async () => true
+  assert.equal(await advisor(new Error("boom"), { shipCheck }).advise(command), SHIP_PR)
+  assert.equal(await advisor(new Error("boom"), { shipCheck }).advise("gh pr merge 3"), null)
   assert.equal(await advisor(new Error("boom")).advise(command), null)
   for (const settings of [null, { state: "blocked", reason: "project_settings_invalid" }]) {
-    assert.equal(await advisor(settings, { onboarded }).advise(command), SHIP_PR)
+    assert.equal(await advisor(settings, { shipCheck }).advise(command), SHIP_PR)
   }
 })
 

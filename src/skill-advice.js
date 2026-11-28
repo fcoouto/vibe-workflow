@@ -39,7 +39,7 @@ const SHIP_NOTES = {
     "check covers the current head and its Security section is in the body; run it if not. " + OVERRIDE,
 }
 
-export function createSkillAdvisor({ settings, onboarded = async () => false, sweep = null }) {
+export function createSkillAdvisor({ settings, onboarded = async () => false, shipCheck = async () => false, sweep = null }) {
   return {
     async skillNote(skill) {
       if (typeof skill !== "string") return null
@@ -58,7 +58,7 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sw
         }
       } catch {}
       try {
-        if (Object.hasOwn(SHIP_NOTES, key) && await onboarded() === true) ship = SHIP_NOTES[key]
+        if (Object.hasOwn(SHIP_NOTES, key) && await shipCheck() === true) ship = SHIP_NOTES[key]
       } catch {}
       return [note, ship].filter(Boolean).join("\n") || null
     },

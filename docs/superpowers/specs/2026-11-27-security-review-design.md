@@ -3,6 +3,9 @@
 Date: 27 November 2026. Status: approved by the user and implemented. Council review
 of the build rulings: `docs/vibe-workflow/council-sessions/2026-11-27_security-review-rulings/result.md`.
 
+Decision D2 and the Prepare Workspace listing are superseded by
+`docs/superpowers/specs/2026-11-28-security-review-onboarding-design.md`.
+
 ## Intent
 
 The user wants confidence that code is safe to ship whenever a feature is

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import fsp, { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
 import { createProjectSettings } from "../../src/project.js"
+import { SECURITY_PARTNERS } from "../../src/security-partners.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -216,20 +218,22 @@ const inLinked = async (root) => {
   return nested
 }
 
-test("from a linked worktree all three features save only in the worktree", async (t) => {
+test("from a linked worktree all four features save only in the worktree", async (t) => {
   const { execute, path, root, assertCalls } = await fixture(t, async () => {}, inLinked)
   const own = join(root, "linked", ".vibe-workflow", "settings.json")
   for (const input of [{ feature: "smart_router", enabled: true },
     { feature: "git_workflow", enabled: true, agent_merge: false, worktree_cleanup: true },
-    { feature: "session_titles", enabled: true }]) {
+    { feature: "session_titles", enabled: true },
+    { feature: "security_review", enabled: true }]) {
     const preview = await execute({ op: "preview", ...input })
     assert.equal(preview.root, join(root, "linked"))
     assert.equal((await execute({ op: "apply", ...input, expected_snapshot: preview.snapshot })).state, "saved")
   }
   await assert.rejects(stat(path), { code: "ENOENT" })
   assert.deepEqual(JSON.parse(await readFile(own, "utf8")).features, [{ smart_router: { enabled: true } },
-    { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: true } }, { session_titles: { enabled: true } }])
-  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(3).fill(["../.vibe-workflow/settings.json"]))
+    { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: true } }, { session_titles: { enabled: true } },
+    { security_review: { enabled: true } }])
+  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(4).fill(["../.vibe-workflow/settings.json"]))
 })
 
 test("keeping every choice in the split case saves once and enables checkout-local titles", async (t) => {
@@ -318,7 +322,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
   const questions = text.split(/^### \d+\. /m).slice(1).map((block) => block.split(/^## /m)[0])
-  assert.equal(questions.length, 5)
+  assert.equal(questions.length, 6)
   for (const block of questions) {
     const field = (name) => block.match(new RegExp(`^- ${name}: (.+)$`, "m"))?.[1]
     assert.ok(field("Header") && field("Header").length <= 30, field("Header"))
@@ -336,7 +340,10 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     assert.match(groups[0][0][1], /\((Recommended)\)$/, field("Header"))
     for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
   }
-  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 3)
+  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 4)
+  assert.equal(questions[5].match(/^- Header: (.+)$/m)[1], "Security review")
+  assert.equal(questions[5].match(/^- Question: (.+)$/m)[1], "Check security before work ships in this project?")
+  assert.match(questions[5].match(/^- Context: (.+)$/m)[1], /installs four Trail of Bits security skills/)
   assert.equal(questions[3].match(/^- Header: (.+)$/m)[1], "GitHub branch cleanup")
   assert.match(questions[1], /Turn off git guidance — No PR reminders, and no cleanup\./)
   for (const [index, phrase] of [[1, "Reminders are not available in this OpenCode, so this is guidance only."],
@@ -355,7 +362,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     "For `false`, that gives Leave titles alone (Current) first and Show progress (Recommended) second.",
     "Use each Header, Question and choice label exactly as written, apart from the markers and the saved choice's place.",
     "If blocked, explain the fixed reason and stop. Otherwise, before question 1, write the opening line",
-    "**Project: <project>. Client: <client>. Up to five short questions.**",
+    "**Project: <project>. Client: <client>. Up to six short questions.**",
     "never import or run the plugin's files outside the tool, and never write the settings file yourself",
     "\"feature\":\"git_workflow\",\"enabled\":true,\"agent_merge\":false,\"worktree_cleanup\":false",
     "\"feature\":\"session_titles\",\"enabled\":true"]) {
@@ -386,7 +393,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
 test("the procedure fixes the flow: up-front count, one report format, recovery and how to change later", async (t) => {
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
-  for (const phrase of ["Up to five short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
+  for (const phrase of ["Up to six short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
     "Session titles: Off — titles are left alone.",
     "Session titles: On — updated at the end of each turn.",
     "Session titles: On · Setup needed — this OpenCode does not deliver session events.",
@@ -410,6 +417,113 @@ test("the procedure fixes the flow: up-front count, one report format, recovery 
     "must run from the main checkout", "run onboarding from the main checkout"]) {
     assert.ok(!flat.includes(phrase), phrase)
   }
+})
+
+// One numbered step of the procedure, as a single line of text.
+const stepOf = (text, number) => text.match(new RegExp(`^${number}\\. .*(?:\\n(?!\\d+\\. ).*)*`, "m"))?.[0].replace(/\s+/g, " ")
+const procedure = async (t) => {
+  const { skills } = await fixture(t)
+  return readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
+}
+const INSTALL = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y"
+
+test("security review onboarding pins install safeguards and readiness", async (t) => {
+  const text = await procedure(t)
+  const flat = text.replace(/\s+/g, " ")
+  for (const phrase of ['"feature":"security_review"', "Security review: not saved.", "Apply security review first",
+    "Nothing to change", "Security review: Off — no security reminders.",
+    "Security review: On · Ready — four Trail of Bits skills installed.",
+    "Security review: On · Setup needed — missing: <names>.",
+    "Security review: On · Setup needed — the home folder is inside this project."]) assert.ok(flat.includes(phrase), phrase)
+  assert.match(flat, /except for question 6's install step 10/)
+  assert.doesNotMatch(text, /Do not install anything,|Security review applies it first/)
+})
+
+test("the install step pins the whole command, a home outside the project and an explicit saved ON", async (t) => {
+  const text = await procedure(t)
+  const install = stepOf(text, 10)
+  assert.match(install, /^10\. Install: /)
+  // The whole command, upstream included, inside the install step and nowhere else in the procedure.
+  assert.ok(install.includes(`\`${INSTALL}\``), "complete install command")
+  assert.equal(text.split("npx").length, 2)
+  assert.equal(text.split("trailofbits").length, 2)
+  for (const phrase of ["only when all of these hold in this run",
+    "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
+    "returned `saved` or `unchanged` with `enabled` `true`", "a fresh `security_review` preview, with no `enabled`,",
+    "`previous_enabled` is `true`", "A proposed `enabled` is not a saved choice",
+    "print the original value with `printf '%s' \"$HOME\"`", "It must be an absolute path before any `cd`",
+    "**Security review: On · Setup needed — the home folder could not be confirmed.**",
+    "Only then resolve it with `cd \"$HOME\" && pwd -P`", "from the project, with `git worktree list --porcelain`",
+    "must not be the preview's `project`, its `root` or any listed worktree, or inside one of them",
+    "**Security review: On · Setup needed — the home folder is inside this project.**",
+    "once per name in `missing`, from that home folder", "Run even after Nothing to change",
+    "never when the answer was OFF, an apply failed, or the user cancelled", "22.20", "not retried another way",
+    "preview again"]) assert.ok(install.includes(phrase), phrase)
+  assert.equal(install.split("run no command and report, in step 11,").length, 3, "each home check skips the command")
+  assert.ok(install.indexOf("printf '%s'") < install.indexOf('cd "$HOME"'), "the original value is checked before it is resolved")
+  assert.doesNotMatch(install, /cd ~/)
+  assert.ok(stepOf(text, 11).includes("Security review: On · Setup needed — the home folder could not be confirmed."))
+})
+
+test("the security review is applied with the answered value, and an unsaved OFF stops later saves", async (t) => {
+  const apply = stepOf(await procedure(t), 8)
+  const request = (enabled) => `\`{"v":1,"op":"apply","feature":"security_review","enabled":${enabled},"expected_snapshot":"<snapshot>"}\``
+  for (const [labels, enabled] of [["For Turn it on or Keep it on:", true], ["For Leave it off or Turn it off:", false]]) {
+    assert.ok(apply.includes(`${labels} ${request(enabled)}`), `${labels} ${enabled}`)
+  }
+  assert.equal(apply.split('"feature":"security_review"').length, 3, "one request per answer")
+  for (const phrase of ["apply with the answered boolean and the fresh snapshot, never a fixed value",
+    "saved only when the result's `state` is `saved` or `unchanged` and its `enabled` equals the answer",
+    "If an OFF answer was not saved that way, for any reason, preview `security_review` again, with no `enabled`, before any other feature is applied",
+    "Continue only when that fresh preview's `previous_enabled` is `false`",
+    "Otherwise apply no other feature in this run",
+    "**Security review: not saved. Nothing after it was saved. Run onboarding again to finish.**",
+    "Never undo what is already saved"]) assert.ok(apply.includes(phrase), phrase)
+  assert.doesNotMatch(apply, /was not already `false`/, "a value read before the failed apply never allows a later save")
+  assert.ok(apply.indexOf("that fresh preview's `previous_enabled` is `false`") < apply.indexOf("Next preview Smart Router again"),
+    "the fresh check comes before any later feature is saved")
+  assert.ok(apply.indexOf("apply no other feature in this run") < apply.indexOf("Next preview Smart Router again"),
+    "the stop comes before any later feature is saved")
+})
+
+test("the closing status says when a worktree's security choice and its skills take effect", async (t) => {
+  const report = stepOf(await procedure(t), 11)
+  for (const phrase of ["The security review choice counts as saved only when step 8's `security_review` apply returned `saved` or `unchanged` with `enabled` equal to the answer, or step 7 found Nothing to change.",
+    "When it is saved and `root` differs from `project`, add after the Security review line:",
+    "When it is not saved, the only Security review line is **Security review: not saved.** followed by how to recover, for example **Security review: not saved. Run onboarding again.**",
+    "add no readiness line and no timing line for it",
+    "**Security review: saved in this branch. Reminders follow main, so this choice takes effect once the branch is merged into main; until then main's choice applies, also to this branch's pull request.**",
+    "When step 10 installed skills, add: **The security skills are installed for your user now.**"]) {
+    assert.ok(report.includes(phrase), phrase)
+  }
+  assert.ok(report.includes("Security review: Off — no security reminders."), "the readiness line stays")
+  assert.doesNotMatch(report, /question 6 was answered/, "an answer alone is not a saved choice")
+})
+
+test("an OFF answer saved with its own request keeps the reminders off beside later features", async (t) => {
+  const { execute, path } = await fixture(t)
+  const preview = await security(execute, { op: "preview", enabled: false })
+  const saved = await security(execute, { op: "apply", enabled: false, expected_snapshot: preview.snapshot })
+  assert.deepEqual([saved.state, saved.enabled], ["saved", false])
+  const router = await execute({ op: "preview", enabled: true })
+  assert.equal((await execute({ op: "apply", enabled: true, expected_snapshot: router.snapshot })).state, "saved")
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).features,
+    [{ security_review: { enabled: false } }, { smart_router: { enabled: true } }])
+  const inspected = await security(execute, { op: "inspect" })
+  assert.deepEqual([inspected.state, inspected.ship_check], ["off", false])
+  assert.equal((await security(execute, { op: "preview" })).previous_enabled, false)
+})
+
+test("a preview proposes ON without a saved choice; only previous_enabled shows what is saved", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  withHome(t, home)
+  const { execute, write } = await fixture(t)
+  await write({ version: 1, features: [{ security_review: { enabled: true } }] })
+  assert.equal((await security(execute, { op: "preview" })).previous_enabled, true)
+  await write({ version: 1, features: [] })
+  const lost = await security(execute, { op: "preview" })
+  assert.deepEqual([lost.previous_enabled, lost.enabled, lost.readiness.state], [null, true, "setup_needed"])
 })
 
 test("the old feature name is not accepted by the tool, only by stored settings", async (t) => {
@@ -519,12 +633,192 @@ test("session_titles never runs the Smart Router setup check", async (t) => {
   assert.equal((await calls()).length, 1, "the spy sees the Smart Router check")
 })
 
+const security = (execute, input) => execute({ feature: "security_review", ...input })
+const withHome = (t, home) => {
+  const saved = process.env.HOME
+  process.env.HOME = home
+  t.after(() => { process.env.HOME = saved })
+}
+
+test("security_review preview defaults on, writes nothing and reports partner readiness", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  withHome(t, home)
+  const { execute, path, tool } = await fixture(t)
+  assert.match(tool.get("vibe_workflow_onboard").description, /security review/)
+  const preview = await security(execute, { op: "preview" })
+  assert.deepEqual([preview.state, preview.enabled, preview.change], ["preview", true, "create"])
+  assert.ok(!("agent_merge" in preview))
+  assert.deepEqual(preview.readiness, { state: "setup_needed", reason: "partner_skills_missing", missing: [...SECURITY_PARTNERS] })
+  assert.deepEqual((await security(execute, { op: "preview", enabled: false })).readiness, { state: "off", reason: null })
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
+test("security_review readiness is ready once all four partner skills are installed", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  for (const name of SECURITY_PARTNERS) {
+    await mkdir(join(home, ".agents", "skills", name), { recursive: true })
+    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`)
+  }
+  withHome(t, home)
+  const { execute } = await fixture(t)
+  assert.deepEqual((await security(execute, { op: "preview" })).readiness, { state: "ready", reason: null, missing: [] })
+})
+
+test("security_review apply saves only its entry after edit permission", async (t) => {
+  const { execute, write, path, assertCalls } = await fixture(t)
+  await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
+  const preview = await security(execute, { op: "preview" })
+  const saved = await security(execute, { op: "apply", enabled: true, expected_snapshot: preview.snapshot })
+  assert.deepEqual([saved.state, saved.enabled], ["saved", true])
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).features,
+    [{ smart_router: { enabled: false } }, { security_review: { enabled: true } }])
+  assert.deepEqual(assertCalls.map(({ action, resources }) => ({ action, resources })),
+    [{ action: "edit", resources: ["../.vibe-workflow/settings.json"] }])
+})
+
+test("security_review rejects git workflow booleans", async (t) => {
+  const { execute } = await fixture(t)
+  assert.equal((await security(execute, { op: "preview", agent_merge: true })).reason, "invalid_request")
+  assert.equal((await security(execute, { op: "preview", worktree_cleanup: true })).reason, "invalid_request")
+})
+
+test("security_review never runs the Smart Router setup check", async (t) => {
+  const { mkdtemp } = await import("node:fs/promises")
+  const bin = await mkdtemp(join(tmpdir(), "vibe-spy-")), log = join(bin, "calls")
+  t.after(() => rm(bin, { recursive: true }))
+  await writeFile(join(bin, "python3"), `#!/bin/sh\necho "$@" >> "${log}"\nexit 1\n`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  t.after(() => { process.env.PATH = path })
+  const { execute } = await fixture(t)
+  const calls = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean)
+  const preview = await security(execute, { op: "preview" })
+  await security(execute, { op: "apply", enabled: true, expected_snapshot: preview.snapshot })
+  assert.deepEqual(await calls(), [])
+})
+
+test("inspect for security_review returns the ship check and rejects other keys and features", async (t) => {
+  const { execute, write } = await fixture(t)
+  const inspect = (input) => execute({ op: "inspect", ...input })
+  const shipCheck = async () => (await inspect({ feature: "security_review" })).ship_check
+  assert.deepEqual(await inspect({ feature: "security_review" }),
+    { client: "opencode", state: "not_onboarded", reason: null, enabled: null, ship_check: false })
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }] })
+  assert.equal(await shipCheck(), true)
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }, { security_review: { enabled: false } }] })
+  assert.deepEqual([(await inspect({ feature: "security_review" })).state, await shipCheck()], ["off", false])
+  await write({ version: 1, features: [{ smart_router: { enabled: true } }, { security_review: { enabled: true } }] })
+  assert.deepEqual(await inspect({ feature: "security_review" }),
+    { client: "opencode", state: "on", reason: null, enabled: true, ship_check: true })
+  assert.equal((await inspect({ feature: "security_review", enabled: true })).reason, "invalid_request")
+  assert.equal((await inspect({ feature: "smart_router" })).reason, "invalid_request")
+  assert.equal((await inspect({ feature: "session_titles" })).reason, "invalid_request")
+})
+
+test("security_review ship check reads the main checkout, not a worktree", async (t) => {
+  const { execute, write, root } = await fixture(t, async () => {}, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  await write({ version: 1, features: [{ security_review: { enabled: false } }] })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ security_review: { enabled: true } }] }))
+  assert.deepEqual(await execute({ feature: "security_review", op: "inspect" }),
+    { client: "opencode", state: "off", reason: null, enabled: false, ship_check: false })
+})
+
+test("security_review ship check falls back to any legacy preference saved on main, on or off", async (t) => {
+  const { execute, write } = await fixture(t)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  const cases = [
+    [{ smart_router: { enabled: false } }, "not_onboarded", true],
+    [{ git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: false } }, "not_onboarded", true],
+    [{ git_workflow: { enabled: false, agent_merge: false, worktree_cleanup: false } }, "not_onboarded", true],
+    [{ session_titles: { enabled: true } }, "not_onboarded", true],
+    [{ session_titles: { enabled: false } }, "not_onboarded", true],
+  ]
+  for (const [feature, state, ship] of cases) {
+    await write({ version: 1, features: [feature] })
+    const result = await inspect()
+    assert.deepEqual([result.state, result.ship_check], [state, ship], JSON.stringify(feature))
+  }
+})
+
+test("security_review ship check fails closed when main settings are invalid or unreadable", async (t) => {
+  const { execute, path, root } = await fixture(t)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  await mkdir(join(root, ".vibe-workflow"), { recursive: true })
+  await writeFile(path, "{not json")
+  assert.deepEqual(await inspect(), { client: "opencode", state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false })
+  await rm(path)
+  await mkdir(path)
+  assert.deepEqual(await inspect(), { client: "opencode", state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false })
+})
+
+test("security_review ship check uses main's preference over a linked worktree's", async (t) => {
+  const { execute, write, root } = await fixture(t, async () => {}, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  const inspect = () => execute({ op: "inspect", feature: "security_review" })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } }] }))
+  assert.equal((await inspect()).ship_check, false)
+  await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
+  await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ security_review: { enabled: false } }] }))
+  assert.equal((await inspect()).ship_check, true)
+})
+
+// Rewrites `path` just before it is read a second time, so a decision built from two reads would mix two versions.
+function changeBeforeSecondRead(t, path, next) {
+  const real = fsp.lstat
+  let reads = 0
+  fsp.lstat = async (target, ...rest) => {
+    if (target === path && ++reads === 2) await writeFile(path, JSON.stringify(next))
+    return real(target, ...rest)
+  }
+  syncBuiltinESMExports()
+  const restore = () => { fsp.lstat = real; syncBuiltinESMExports() }
+  t.after(restore)
+  return { restore, reads: () => reads }
+}
+
+test("security_review inspect decides from one read of main's settings, even when the file changes", async (t) => {
+  const { execute, write, path } = await fixture(t)
+  const router = { smart_router: { enabled: true } }
+  const off = { version: 1, features: [router, { security_review: { enabled: false } }] }
+  const on = { version: 1, features: [router, { security_review: { enabled: true } }] }
+  const legacy = { version: 1, features: [router] }
+  for (const [first, second, expected] of [
+    [off, on, { state: "off", enabled: false, ship_check: false }],
+    [on, off, { state: "on", enabled: true, ship_check: true }],
+    [legacy, off, { state: "not_onboarded", enabled: null, ship_check: true }],
+    [{ version: 1, features: [] }, legacy, { state: "not_onboarded", enabled: null, ship_check: false }],
+  ]) {
+    await write(first)
+    const change = changeBeforeSecondRead(t, path, second)
+    const result = await execute({ op: "inspect", feature: "security_review" })
+    change.restore()
+    assert.deepEqual(result, { client: "opencode", reason: null, ...expected }, JSON.stringify(first))
+    assert.equal(change.reads(), 1, "main's settings file is read once")
+  }
+})
+
+test("a legacy feature counts for the ship check only when its saved entry is valid", async (t) => {
+  const { execute, write } = await fixture(t)
+  const shipCheck = async () => (await execute({ op: "inspect", feature: "security_review" })).ship_check
+  await write({ version: 1, features: [{ smart_router: { enabled: "yes" } }, { pull_requests: { enabled: true } }] })
+  assert.equal(await shipCheck(), false)
+  await write({ version: 1, features: [{ smart_router: { enabled: "yes" } }, { session_titles: { enabled: false } }] })
+  assert.equal(await shipCheck(), true)
+  await write({ version: 1, features: [{ git_workflow: { enabled: true, agent_merge: "no" } }] })
+  assert.equal(await shipCheck(), false)
+})
+
 test("only apply with enabled true lets the setup check fetch scores", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vibe-setup-argv-")))
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/security-partners.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     await mkdir(join(root, name, ".."), { recursive: true })
     await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name))

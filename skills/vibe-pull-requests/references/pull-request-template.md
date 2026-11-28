@@ -23,6 +23,8 @@ apply; never invent values.
 
 ## Security
 
+[Applies when the security review is on for this project; omit the section otherwise.]
+
 [head commit; tier and reason; what was checked; findings with severity and status, or "None substantiated"; limits. Follow the vibe-security-review skill.]
 
 ## Readiness

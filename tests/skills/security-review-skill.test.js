@@ -18,6 +18,22 @@ test("skill frontmatter matches the registration pattern and links every referen
   assert.match(text, /^---\nname: vibe-security-review\ndescription: [^\n]+\n---\n[\s\S]+/)
   for (const ref of ["ship-check.md", "full-review.md", "reviewer-brief.md", "report-storage.md"]) assert.ok(text.includes(`references/${ref}`), ref)
 })
+test("the delivery entry point checks the project's choice before any ship work", async () => {
+  const skill = await flat("SKILL.md"), ship = await flat("references/ship-check.md")
+  const inspect = '`{"v":1,"op":"inspect","feature":"security_review"}`'
+  for (const [name, text] of [["SKILL.md", skill], ["ship-check.md", ship]]) {
+    hasAll(text, [`\`vibe_workflow_onboard\` with ${inspect}`, "When `ship_check` is `false`, the security review is off for this project:",
+      "do no ship check and require no `Security` section, unless the user asked for a security review in this session"])
+    assert.doesNotMatch(text, /ship_check` is `true`/, `${name}: one condition, stated once`)
+  }
+  assert.ok(skill.indexOf(inspect) < skill.indexOf("references/ship-check.md"), "SKILL.md: the check comes before the ship check link")
+  assert.ok(ship.indexOf(inspect) < ship.indexOf("Tier 0"), "ship-check.md: the check comes before the tiers")
+  const description = (await read("SKILL.md")).match(/^description: ([^\n]+)$/m)[1]
+  assert.match(description, /about to be delivered[^.]* in a project that has the security review on/)
+  assert.match(description, /or when the user asks for a security review/)
+  hasAll(skill, ["A review the user asks for, also through `/vibe-security-review`, needs no such check.",
+    "For a user-requested project review, read [full review](references/full-review.md)."])
+})
 test("ship check carries the tiers, rules and PR section", async () => {
   const text = await read("references/ship-check.md")
   hasAll(text, ["Tier 0", "Tier 1", "Tier 2", "Tier 3", "merge-base", "untracked", "never replaces",
