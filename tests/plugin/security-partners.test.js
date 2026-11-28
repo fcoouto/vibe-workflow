@@ -80,14 +80,56 @@ test("an empty, unreadable or misnamed SKILL.md does not count", async (t) => {
   assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges"]), "unreadable")
 })
 
+// Readiness of a home whose sharp-edges document is `document`, the other three skills being valid.
+async function withDocument(t, document) {
+  const home = await tempDir(t)
+  await installAll(home, SHARED, ["sharp-edges"])
+  await install(home, SHARED, "sharp-edges", document)
+  return checkSecurityPartners({ home })
+}
+const READY = { state: "ready", reason: null, missing: [] }
+
 test("a quoted name, a later name line or Windows line endings still identify the skill", async (t) => {
   for (const document of ['---\nname: "sharp-edges"\n---\n', "---\nname: 'sharp-edges'\n---\n",
     "---\ndescription: x\nname:   sharp-edges  \n---\n", "---\r\nname: sharp-edges\r\n---\r\n"]) {
-    const home = await tempDir(t)
-    await installAll(home, SHARED, ["sharp-edges"])
-    await install(home, SHARED, "sharp-edges", document)
-    assert.deepEqual(await checkSecurityPartners({ home }), { state: "ready", reason: null, missing: [] }, document)
+    assert.deepEqual(await withDocument(t, document), READY, document)
   }
+})
+
+test("an inline comment after the name is not part of it, unless it is inside quotes", async (t) => {
+  for (const document of ["---\nname: sharp-edges # the skill\n---\n", "---\nname: sharp-edges\t#x\n---\n",
+    '---\nname: "sharp-edges" # the skill\n---\n', "---\nname: sharp-edges\nmetadata:\n  name: other\n---\n"]) {
+    assert.deepEqual(await withDocument(t, document), READY, document)
+  }
+  for (const document of ['---\nname: "sharp-edges # the skill"\n---\n', "---\nname: sharp-edges#the-skill\n---\n",
+    "---\nname: # sharp-edges\n---\n", '---\nname: "sharp-edges" trailing\n---\n', '---\nname: "sharp-edges\n---\n',
+    "---\nmetadata:\n  name: sharp-edges\n---\n"]) {
+    assert.deepEqual(await withDocument(t, document), missingOf(["sharp-edges"]), document)
+  }
+})
+
+test("more than one top-level name in the frontmatter does not count", async (t) => {
+  for (const document of ["---\nname: sharp-edges\nname: dr-target\n---\n", "---\nname: dr-target\nname: sharp-edges\n---\n",
+    "---\nname: sharp-edges\ndescription: x\nname: sharp-edges\n---\n", '---\n"name": dr-target\nname: sharp-edges\n---\n',
+    "---\nname: sharp-edges\nname : dr-target\n---\n"]) {
+    assert.deepEqual(await withDocument(t, document), missingOf(["sharp-edges"]), document)
+  }
+})
+
+test("only the first 8 KiB are read: a large body counts, a header that closes later does not", async (t) => {
+  const header = "---\nname: sharp-edges\ndescription: Fixture.\n---\n"
+  assert.deepEqual(await withDocument(t, header + "body\n".repeat(400000)), READY, "a short header with a 2 MB body")
+  const fill = (length) => "x".repeat(length)
+  const late = `---\nname: sharp-edges\ndescription: ${fill(8192)}\n---\n`
+  assert.deepEqual(await withDocument(t, late), missingOf(["sharp-edges"]), "the header closes after 8 KiB")
+  // The 8 KiB end on what looks like the closing line, but the line goes on and the header closes later.
+  const start = "---\nname: sharp-edges\ndescription: "
+  const cut = `${start}${fill(8192 - start.length - 4)}\n---`
+  assert.equal(Buffer.byteLength(cut), 8192)
+  assert.deepEqual(await withDocument(t, `${cut}more\n---\n`), missingOf(["sharp-edges"]), "a cut delimiter line")
+  const fits = `${start}${fill(8192 - start.length - 5)}\n---\n`
+  assert.equal(Buffer.byteLength(fits), 8192)
+  assert.deepEqual(await withDocument(t, `${fits}body\n`), READY, "a header that closes exactly at 8 KiB")
 })
 
 test("a home that is not an absolute path reports every skill missing", async (t) => {
