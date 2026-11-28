@@ -160,7 +160,7 @@ not a git repository, needs no move.
    If every preview says `change: "none"` and no GitHub change is pending, say
    **Nothing to change.** and keep the saved choices. If Git workflow readiness
    has reason `project_root_unavailable`, report its saved-local status from
-   step 10. Then stop, except for question 6's install step: run it and report
+   step 11. Then stop, except for question 6's install step 10: run it and report
    security review readiness before stopping.
    A yes to question 4 counts as a change, so it is never swallowed by that stop.
    Otherwise say what will be saved, in one plain line per change and not as a
@@ -206,15 +206,15 @@ not a git repository, needs no move.
    back with the same `gh repo view` call and report one line: `GitHub auto-delete: turned on.`,
    or `GitHub auto-delete: not changed.` with the reported reason, or that it could not be
    verified. Never claim the change without the read-back.
-   Install: When the effective answer is ON, saved now or saved and kept, take a fresh
+10. Install: When the effective answer is ON, saved now or saved and kept, take a fresh
    `security_review` preview. If readiness is `setup_needed`, run the following command
    once per name in `missing`, from the user's home directory:
    `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
    Run even after Nothing to change; never when the answer was OFF, an apply failed, or
    the user cancelled. If Node is missing or older than 22.20, or a command fails, report
    the failure; it is not retried another way. After installation, preview again and use
-   that fresh readiness for step 10.
-10. Report actual readiness, one line per feature, in the form
+   that fresh readiness for step 11.
+11. Report actual readiness, one line per feature, in the form
    **<Feature>: <state> — <detail>.** Use these lines, exactly:
    - Smart Router, `off`: Smart Router: Off — existing model selection.
    - Smart Router, `ready`: Smart Router: On · Scores loaded — route eligibility is checked when work is delegated.

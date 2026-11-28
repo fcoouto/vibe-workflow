@@ -426,7 +426,8 @@ test("security review onboarding pins install safeguards and readiness", async (
     "skills@1.9.1", "DISABLE_TELEMETRY=1", "-g -a opencode -y", "home directory", "Nothing to change", "22.20",
     "Security review: Off — no security reminders.", "Security review: On · Ready — four Trail of Bits skills installed.",
     "Security review: On · Setup needed — missing: <names>."]) assert.ok(flat.includes(phrase), phrase)
-  const install = text.match(/^\s*Install:.*(?:\n(?!\s*\n).*)*/m)?.[0].replace(/\s+/g, " ")
+  assert.match(flat, /except for question 6's install step 10/)
+  const install = text.match(/^10\. Install:.*(?:\n(?!\d+\. ).*)*/m)?.[0].replace(/\s+/g, " ")
   assert.ok(install)
   for (const phrase of ["never when the answer was OFF", "an apply failed", "cancelled", "once per name in", "not retried", "preview again"])
     assert.ok(install.includes(phrase), phrase)
