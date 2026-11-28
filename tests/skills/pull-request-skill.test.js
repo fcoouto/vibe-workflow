@@ -55,6 +55,9 @@ test("the Security section is required only when the security review is on", asy
     assert.ok(readiness.includes(phrase), phrase)
   }
   assert.match(readiness, /only when[^.]*ship_check[^.]*true/, "the section is required only when ship_check is true")
+  for (const phrase of ["When `ship_check` is `false`, omit the `Security` section of the bundled template.",
+    "Keep any section the project's own template requires, `Security` included."]) assert.ok(readiness.includes(phrase), phrase)
+  assert.doesNotMatch(readiness, /`false`, omit the section\./, "off never removes a project template's own section")
   const template = await read("references/pull-request-template.md")
   assert.match(template, /## Security\n\n[^\n]*when the security review is on/, "the template marks the section")
 })
