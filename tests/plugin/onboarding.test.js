@@ -419,20 +419,87 @@ test("the procedure fixes the flow: up-front count, one report format, recovery 
   }
 })
 
-test("security review onboarding pins install safeguards and readiness", async (t) => {
+// One numbered step of the procedure, as a single line of text.
+const stepOf = (text, number) => text.match(new RegExp(`^${number}\\. .*(?:\\n(?!\\d+\\. ).*)*`, "m"))?.[0].replace(/\s+/g, " ")
+const procedure = async (t) => {
   const { skills } = await fixture(t)
-  const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
+  return readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
+}
+const INSTALL = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y"
+
+test("security review onboarding pins install safeguards and readiness", async (t) => {
+  const text = await procedure(t)
   const flat = text.replace(/\s+/g, " ")
-  for (const phrase of ['"feature":"security_review"', "Security review: not saved.", "applies it first",
-    "skills@1.9.1", "DISABLE_TELEMETRY=1", "-g -a opencode -y", "home directory", "Nothing to change", "22.20",
-    "Security review: Off — no security reminders.", "Security review: On · Ready — four Trail of Bits skills installed.",
-    "Security review: On · Setup needed — missing: <names>."]) assert.ok(flat.includes(phrase), phrase)
+  for (const phrase of ['"feature":"security_review"', "Security review: not saved.", "Apply security review first",
+    "Nothing to change", "Security review: Off — no security reminders.",
+    "Security review: On · Ready — four Trail of Bits skills installed.",
+    "Security review: On · Setup needed — missing: <names>.",
+    "Security review: On · Setup needed — the home folder is inside this project."]) assert.ok(flat.includes(phrase), phrase)
   assert.match(flat, /except for question 6's install step 10/)
-  const install = text.match(/^10\. Install:.*(?:\n(?!\d+\. ).*)*/m)?.[0].replace(/\s+/g, " ")
-  assert.ok(install)
-  for (const phrase of ["never when the answer was OFF", "an apply failed", "cancelled", "once per name in", "not retried", "preview again"])
-    assert.ok(install.includes(phrase), phrase)
-  assert.doesNotMatch(text, /Do not install anything,/)
+  assert.doesNotMatch(text, /Do not install anything,|Security review applies it first/)
+})
+
+test("the install step pins the whole command, a home outside the project and an explicit saved ON", async (t) => {
+  const text = await procedure(t)
+  const install = stepOf(text, 10)
+  assert.match(install, /^10\. Install: /)
+  // The whole command, upstream included, inside the install step and nowhere else in the procedure.
+  assert.ok(install.includes(`\`${INSTALL}\``), "complete install command")
+  assert.equal(text.split("npx").length, 2)
+  assert.equal(text.split("trailofbits").length, 2)
+  for (const phrase of ["only when all of these hold in this run",
+    "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
+    "returned `saved` or `unchanged` with `enabled` `true`", "a fresh `security_review` preview, with no `enabled`,",
+    "`previous_enabled` is `true`", "A proposed `enabled` is not a saved choice",
+    "`cd ~ && pwd -P`", "`git worktree list --porcelain`", "an absolute path",
+    "the preview's `project`, its `root` or any listed worktree", "run no command",
+    "Security review: On · Setup needed — the home folder is inside this project.",
+    "once per name in `missing`, from that home folder", "Run even after Nothing to change",
+    "never when the answer was OFF, an apply failed, or the user cancelled", "22.20", "not retried another way",
+    "preview again"]) assert.ok(install.includes(phrase), phrase)
+})
+
+test("the security review is applied with the answered value, and an unsaved OFF stops later saves", async (t) => {
+  const apply = stepOf(await procedure(t), 8)
+  const request = (enabled) => `\`{"v":1,"op":"apply","feature":"security_review","enabled":${enabled},"expected_snapshot":"<snapshot>"}\``
+  for (const [labels, enabled] of [["For Turn it on or Keep it on:", true], ["For Leave it off or Turn it off:", false]]) {
+    assert.ok(apply.includes(`${labels} ${request(enabled)}`), `${labels} ${enabled}`)
+  }
+  assert.equal(apply.split('"feature":"security_review"').length, 3, "one request per answer")
+  for (const phrase of ["apply with the answered boolean and the fresh snapshot, never a fixed value",
+    "saved only when the result's `state` is `saved` or `unchanged` and its `enabled` equals the answer",
+    "If an OFF answer was not saved that way, for any reason, and `previous_enabled` was not already `false`",
+    "apply no other feature in this run",
+    "**Security review: not saved, so nothing after it was saved. Run onboarding again to finish.**",
+    "Never undo what is already saved"]) assert.ok(apply.includes(phrase), phrase)
+  assert.ok(apply.indexOf("apply no other feature in this run") < apply.indexOf("Next preview Smart Router again"),
+    "the stop comes before any later feature is saved")
+})
+
+test("an OFF answer saved with its own request keeps the reminders off beside later features", async (t) => {
+  const { execute, path } = await fixture(t)
+  const preview = await security(execute, { op: "preview", enabled: false })
+  const saved = await security(execute, { op: "apply", enabled: false, expected_snapshot: preview.snapshot })
+  assert.deepEqual([saved.state, saved.enabled], ["saved", false])
+  const router = await execute({ op: "preview", enabled: true })
+  assert.equal((await execute({ op: "apply", enabled: true, expected_snapshot: router.snapshot })).state, "saved")
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).features,
+    [{ security_review: { enabled: false } }, { smart_router: { enabled: true } }])
+  const inspected = await security(execute, { op: "inspect" })
+  assert.deepEqual([inspected.state, inspected.ship_check], ["off", false])
+  assert.equal((await security(execute, { op: "preview" })).previous_enabled, false)
+})
+
+test("a preview proposes ON without a saved choice; only previous_enabled shows what is saved", async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
+  t.after(() => rm(home, { recursive: true }))
+  withHome(t, home)
+  const { execute, write } = await fixture(t)
+  await write({ version: 1, features: [{ security_review: { enabled: true } }] })
+  assert.equal((await security(execute, { op: "preview" })).previous_enabled, true)
+  await write({ version: 1, features: [] })
+  const lost = await security(execute, { op: "preview" })
+  assert.deepEqual([lost.previous_enabled, lost.enabled, lost.readiness.state], [null, true, "setup_needed"])
 })
 
 test("the old feature name is not accepted by the tool, only by stored settings", async (t) => {

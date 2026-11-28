@@ -160,19 +160,28 @@ not a git repository, needs no move.
    If every preview says `change: "none"` and no GitHub change is pending, say
    **Nothing to change.** and keep the saved choices. If Git workflow readiness
    has reason `project_root_unavailable`, report its saved-local status from
-   step 11. Then stop, except for question 6's install step 10: run it and report
-   security review readiness before stopping.
+   step 11. Then stop, except for question 6's install step 10: run it when its conditions
+   hold and report security review readiness before stopping.
    A yes to question 4 counts as a change, so it is never swallowed by that stop.
    Otherwise say what will be saved, in one plain line per change and not as a
    question, for example **Saving: Security review On, Smart Router On, Git workflow I merge them, cleanup on, Session titles On —
    .vibe-workflow/settings.json (created). GitHub: turn on auto-delete of merged branches for <owner/repo>.**
    Name the preview's full `path`, and add that committing and merging that file is the user's step.
    Say it in order: the Saving line comes before anything is applied, and a cancel at any question or a denied native file-edit permission means no GitHub change.
-8. Security review applies it first, unless question 6 was skipped: preview
+8. Apply security review first, unless question 6 was skipped: preview
    `security_review` again with the answered `enabled` and compare `previous_enabled`
    with the value used for question 6, including `null`. If it changed, ask question 6
-   again and say why. Otherwise apply with the answer and fresh snapshot:
+   again and say why. Otherwise apply with the answered boolean and the fresh snapshot,
+   never a fixed value. For Turn it on or Keep it on:
    `{"v":1,"op":"apply","feature":"security_review","enabled":true,"expected_snapshot":"<snapshot>"}`.
+   For Leave it off or Turn it off:
+   `{"v":1,"op":"apply","feature":"security_review","enabled":false,"expected_snapshot":"<snapshot>"}`.
+   The choice is saved only when the result's `state` is `saved` or `unchanged` and its
+   `enabled` equals the answer. If an OFF answer was not saved that way, for any reason, and
+   `previous_enabled` was not already `false`, apply no other feature in this run: another
+   feature saved without this choice turns the security reminders on once merged. Report
+   **Security review: not saved, so nothing after it was saved. Run onboarding again to finish.**
+   Never undo what is already saved.
    Next preview Smart Router again with the answered `enabled` and compare its
    `previous_enabled` with the value used for question 1, including `null`. If it changed,
    ask question 1 again and say why. Otherwise call `vibe_workflow_onboard` with `v: 1`,
@@ -206,9 +215,20 @@ not a git repository, needs no move.
    back with the same `gh repo view` call and report one line: `GitHub auto-delete: turned on.`,
    or `GitHub auto-delete: not changed.` with the reported reason, or that it could not be
    verified. Never claim the change without the read-back.
-10. Install: When the effective answer is ON, saved now or saved and kept, take a fresh
-   `security_review` preview. If readiness is `setup_needed`, run the following command
-   once per name in `missing`, from the user's home directory:
+10. Install: run this step only when all of these hold in this run; otherwise skip it.
+   - The user answered question 6 with Turn it on or Keep it on. No answer, a skipped
+     question or an OFF answer is never ON.
+   - That answer is saved: step 8's `security_review` apply returned `saved` or `unchanged`
+     with `enabled` `true`, or step 7 found Nothing to change.
+   - In a fresh `security_review` preview, with no `enabled`, `previous_enabled` is `true`
+     and readiness is `setup_needed`. A proposed `enabled` is not a saved choice.
+   - The home folder is outside the project. Resolve it with `cd ~ && pwd -P` and list the
+     project's checkouts with `git worktree list --porcelain`. It must be an absolute path
+     that is not the preview's `project`, its `root` or any listed worktree, and not inside
+     one of them. Otherwise run no command and report, in step 11,
+     **Security review: On · Setup needed — the home folder is inside this project.**
+
+   Then run the following command once per name in `missing`, from that home folder:
    `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
    Run even after Nothing to change; never when the answer was OFF, an apply failed, or
    the user cancelled. If Node is missing or older than 22.20, or a command fails, report
@@ -232,6 +252,7 @@ not a git repository, needs no move.
    - Security review, `off`: Security review: Off — no security reminders.
    - Security review, `ready`: Security review: On · Ready — four Trail of Bits skills installed.
    - Security review, `setup_needed`: Security review: On · Setup needed — missing: <names>.
+   - Security review, when step 10 found the home folder inside the project: Security review: On · Setup needed — the home folder is inside this project.
 
    Add the GitHub line from step 5 or step 9 when question 4 ran or was skipped for a reason.
    An enabled preference is not proof of account availability or entitlement.
