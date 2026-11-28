@@ -563,19 +563,17 @@ export default {
     const savingRouter = saving("smart_router")
     const savingTitles = saving("session_titles")
     const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
-    const mainRouter = createProjectSettings(directory, "smart_router", { atProject: true })
-    const mainTitles = createProjectSettings(directory, "session_titles", { atProject: true })
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
-    const mainOnboarded = async () => (await Promise.all([mainRouter.inspect(), gitWorkflow.inspect(), mainTitles.inspect()]))
-      .some(({ state }) => state === "on" || state === "off")
-    // Reads main's settings only, so an older task worktree never overrides a choice saved on main.
-    const shipCheck = async () => {
+    // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
+    // both the saved choice and the fallback for projects onboarded before it, so the two never mix file versions.
+    const securityGate = async () => {
       try {
-        const { state } = await securityReview.inspect()
-        return state === "not_onboarded" ? await mainOnboarded() : state === "on"
-      } catch { return false }
+        const { state, reason, enabled, others } = await securityReview.inspectWithOthers()
+        return { state, reason, enabled: enabled ?? null, ship_check: state === "on" || (state === "not_onboarded" && others.length > 0) }
+      } catch { return { state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false } }
     }
+    const shipCheck = async () => (await securityGate()).ship_check
     const primary = async () => (await gitWorkflow.inspect()).project ?? null
     const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
@@ -597,13 +595,13 @@ export default {
         if (result.state === "saved") titles.preferenceSaved(result.enabled)
         return result
       },
-    }, security_review: { ...saving("security_review"), inspect: () => securityReview.inspect() } }, (signal, allowFetch) =>
+    }, security_review: saving("security_review") }, (signal, allowFetch) =>
       runRouter(null, { directory, stateDir: state, signal, operation: "check_setup", allowFetch }),
     () => advice.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "guard_unavailable" },
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
     () => gitWorkflow.inspect(),
     () => checkSecurityPartners(),
-    shipCheck)
+    securityGate)
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerSkill(ctx, "vibe-pull-requests")
     await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], providers,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import fsp, { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -276,5 +277,27 @@ test("the ship notes follow main's security review setting, from a linked worktr
     const { fire, skill } = await fixture(t, { settings: main, worktree: { settings: own } })
     assert.equal(SHIP_PR.test((await fire(create)).result), ship, `${name}: pull request`)
     assert.equal(SHIP_FINISH.test(await skill("superpowers:finishing-a-development-branch")), ship, `${name}: finishing`)
+  }
+})
+
+test("the ship notes are decided from one read of main's settings, even when the file changes", async (t) => {
+  const fresh = JSON.stringify({ version: 1, features: [] })
+  // What a merged onboarding branch leaves on main: the review off, beside another saved feature.
+  const merged = JSON.stringify({ version: 1, features: [{ security_review: { enabled: false } }, { smart_router: { enabled: true } }] })
+  for (const act of [({ fire }) => fire(create).then(({ result }) => result),
+    ({ skill }) => skill("superpowers:requesting-code-review")]) {
+    const started = await fixture(t, { settings: fresh })
+    const path = join(started.root, ".vibe-workflow", "settings.json"), real = fsp.lstat
+    let reads = 0
+    fsp.lstat = async (target, ...rest) => {
+      if (target === path && ++reads === 2) await writeFile(path, merged)
+      return real(target, ...rest)
+    }
+    syncBuiltinESMExports()
+    const restore = () => { fsp.lstat = real; syncBuiltinESMExports() }
+    t.after(restore)
+    const result = await act(started)
+    restore()
+    assert.doesNotMatch(result, /vibe-workflow/, "neither version of the file turns the reminders on")
   }
 })

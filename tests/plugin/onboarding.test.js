@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import fsp, { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -673,6 +674,52 @@ test("security_review ship check uses main's preference over a linked worktree's
   await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
   await writeFile(join(folder, "settings.json"), JSON.stringify({ version: 1, features: [{ security_review: { enabled: false } }] }))
   assert.equal((await inspect()).ship_check, true)
+})
+
+// Rewrites `path` just before it is read a second time, so a decision built from two reads would mix two versions.
+function changeBeforeSecondRead(t, path, next) {
+  const real = fsp.lstat
+  let reads = 0
+  fsp.lstat = async (target, ...rest) => {
+    if (target === path && ++reads === 2) await writeFile(path, JSON.stringify(next))
+    return real(target, ...rest)
+  }
+  syncBuiltinESMExports()
+  const restore = () => { fsp.lstat = real; syncBuiltinESMExports() }
+  t.after(restore)
+  return { restore, reads: () => reads }
+}
+
+test("security_review inspect decides from one read of main's settings, even when the file changes", async (t) => {
+  const { execute, write, path } = await fixture(t)
+  const router = { smart_router: { enabled: true } }
+  const off = { version: 1, features: [router, { security_review: { enabled: false } }] }
+  const on = { version: 1, features: [router, { security_review: { enabled: true } }] }
+  const legacy = { version: 1, features: [router] }
+  for (const [first, second, expected] of [
+    [off, on, { state: "off", enabled: false, ship_check: false }],
+    [on, off, { state: "on", enabled: true, ship_check: true }],
+    [legacy, off, { state: "not_onboarded", enabled: null, ship_check: true }],
+    [{ version: 1, features: [] }, legacy, { state: "not_onboarded", enabled: null, ship_check: false }],
+  ]) {
+    await write(first)
+    const change = changeBeforeSecondRead(t, path, second)
+    const result = await execute({ op: "inspect", feature: "security_review" })
+    change.restore()
+    assert.deepEqual(result, { client: "opencode", reason: null, ...expected }, JSON.stringify(first))
+    assert.equal(change.reads(), 1, "main's settings file is read once")
+  }
+})
+
+test("a legacy feature counts for the ship check only when its saved entry is valid", async (t) => {
+  const { execute, write } = await fixture(t)
+  const shipCheck = async () => (await execute({ op: "inspect", feature: "security_review" })).ship_check
+  await write({ version: 1, features: [{ smart_router: { enabled: "yes" } }, { pull_requests: { enabled: true } }] })
+  assert.equal(await shipCheck(), false)
+  await write({ version: 1, features: [{ smart_router: { enabled: "yes" } }, { session_titles: { enabled: false } }] })
+  assert.equal(await shipCheck(), true)
+  await write({ version: 1, features: [{ git_workflow: { enabled: true, agent_merge: "no" } }] })
+  assert.equal(await shipCheck(), false)
 })
 
 test("only apply with enabled true lets the setup check fetch scores", async (t) => {

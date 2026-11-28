@@ -627,3 +627,16 @@ test("worktree with atProject throws unsupported options", async (t) => {
   const { create, root } = await fixture(t)
   assert.throws(() => create(root, "smart_router", { worktree: true, atProject: true }), /unsupported options/)
 })
+
+test("inspectWithOthers names the other validly saved features from the same read", async (t) => {
+  const { root, create, write } = await fixture(t)
+  const project = create(root, "security_review", { atProject: true })
+  assert.deepEqual((await project.inspectWithOthers()).others, [])
+  await write({ version: 1, features: [{ git_workflow: { enabled: false, agent_merge: "no" } }, { future: { enabled: true } },
+    { session_titles: { enabled: false } }, { security_review: { enabled: false } }, { smart_router: { enabled: true } }] })
+  const { others, ...state } = await project.inspectWithOthers()
+  assert.deepEqual(others, ["session_titles", "smart_router"])
+  assert.deepEqual(state, await project.inspect())
+  await write("{not json")
+  assert.deepEqual(await project.inspectWithOthers(), { ...await project.inspect(), others: [] })
+})

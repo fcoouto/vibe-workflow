@@ -34,7 +34,7 @@ export async function registerSkillCommand(ctx, { name, description, line }) {
 
 const features = ["smart_router", "git_workflow", "session_titles", "security_review"]
 
-export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, shipCheck) {
+export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {
   await registerSkill(ctx, name)
   await ctx.tool.transform((editor) => editor.add({
     name: toolName,
@@ -61,8 +61,8 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       if (request.op === "inspect") {
         if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
         if (feature === "security_review") {
-          const { state, reason, enabled } = await projects.security_review.inspect()
-          return output({ state, reason, enabled: enabled ?? null, ship_check: await shipCheck() })
+          const { state, reason, enabled, ship_check } = await securityGate()
+          return output({ state, reason, enabled, ship_check })
         }
         if (!prefs) return output(blocked("invalid_request"))
         const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()

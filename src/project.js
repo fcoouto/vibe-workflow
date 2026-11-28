@@ -77,6 +77,8 @@ function uniqueKeys(text) {
 }
 
 const FEATURES = { smart_router: ["enabled"], session_titles: ["enabled"], security_review: ["enabled"], git_workflow: ["enabled", "agent_merge", "worktree_cleanup"] }
+const validEntry = (feature, settings) => typeof settings.enabled === "boolean" &&
+  FEATURES[feature].every((key) => !(key in settings) || typeof settings[key] === "boolean")
 
 async function readSettings(folder, path, feature) {
   const parent = await maybeStat(folder)
@@ -111,9 +113,7 @@ async function readSettings(folder, path, feature) {
       if (keys.length !== 1 || !name || names.has(name) || !object(entry[name])) throw unsafe()
       names.add(name)
       if (name === feature) {
-        const settings = entry[name]
-        if (typeof settings.enabled !== "boolean" || FEATURES[feature].some((key) =>
-          key in settings && typeof settings[key] !== "boolean")) throw unsafe()
+        if (!validEntry(feature, entry[name])) throw unsafe()
         featureIndex = index
       }
     }
@@ -208,6 +208,14 @@ export function createProjectSettings(directory, feature = "smart_router", { atP
   const publicState = ({ data, folder, ...state }) => state
   return {
     async inspect() { return publicState(await current()) },
+    // The saved choice and the other features validly saved beside it, both taken from one read of the file.
+    async inspectWithOthers() {
+      const state = await current()
+      const others = (state.data?.value?.features ?? []).map((entry) => Object.entries(entry)[0])
+        .filter(([name, settings]) => name !== feature && Object.hasOwn(FEATURES, name) && validEntry(name, settings))
+        .map(([name]) => name)
+      return { ...publicState(state), others }
+    },
     async preview(values) {
       const { data, folder, ...state } = await current()
       if (state.state === "blocked") return state
