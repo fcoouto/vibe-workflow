@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>The right model at every step, from plan to merge.</strong><br />
-  Model picks, second opinions, security checks, and live task progress for OpenCode.
+  Model picks, second opinions, security checks, and live task progress for your coding agent.
 </p>
 
 <p align="center">
@@ -144,13 +144,13 @@ file next to the ones most like it. Want a cleaner structure? Ask:
 
 ## Works With
 
-**Your favorite OpenCode tools, set up in one request.**
+**Your favorite tools, set up in one request.**
 
 Vibe Workflow doesn’t replace the plugins and skills you already use. It works
 alongside them, and one request checks that each is ready.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace to prepare my workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your OpenCode settings were backed up first. Trail of Bits shows Optional." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first. Trail of Bits shows Optional." />
 </p>
 
 <p align="center">
@@ -176,16 +176,16 @@ later, on macOS or Linux.
 opencode plugin add vibe-workflow
 ```
 
-**2. Prepare your workspace.** In OpenCode, ask:
+**2. Prepare your workspace.** In a chat, ask:
 
-> Use `vibe-prepare-my-workspace` to prepare my workspace.
+> Use `vibe-prepare-my-workspace`.
 
 It checks the [partner tools](#works-with), plus Git, the GitHub CLI, and
-Python. You choose what to install, and your OpenCode settings are backed up first.
+Python. You choose what to install, and your settings are backed up first.
 
 **3. Set up your project.** Open your project and ask:
 
-> Use `vibe-onboard-project` to onboard this project.
+> Use `vibe-onboard-project`.
 
 Answer a few short questions: turn on Smart Router, choose who merges pull
 requests, and turn on Cleanup and Title Sync. Your choices are saved in a small
@@ -197,7 +197,7 @@ settings file you can review before merging.
 
 - Models are compared using public benchmark scores. Vibe Workflow downloads
   them when needed and refreshes them in the background about weekly.
-- Your sign-ins stay with OpenCode. Nothing is sent to the score service.
+- Your sign-ins stay where they are. Nothing is sent to the score service.
 - To change a choice, run `vibe-onboard-project` again.
 - To uninstall, run `opencode plugin remove vibe-workflow`.
 
