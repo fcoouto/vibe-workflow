@@ -321,7 +321,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
   const questions = text.split(/^### \d+\. /m).slice(1).map((block) => block.split(/^## /m)[0])
-  assert.equal(questions.length, 5)
+  assert.equal(questions.length, 6)
   for (const block of questions) {
     const field = (name) => block.match(new RegExp(`^- ${name}: (.+)$`, "m"))?.[1]
     assert.ok(field("Header") && field("Header").length <= 30, field("Header"))
@@ -339,7 +339,10 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     assert.match(groups[0][0][1], /\((Recommended)\)$/, field("Header"))
     for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
   }
-  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 3)
+  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 4)
+  assert.equal(questions[5].match(/^- Header: (.+)$/m)[1], "Security review")
+  assert.equal(questions[5].match(/^- Question: (.+)$/m)[1], "Check security before work ships in this project?")
+  assert.match(questions[5].match(/^- Context: (.+)$/m)[1], /installs four Trail of Bits security skills/)
   assert.equal(questions[3].match(/^- Header: (.+)$/m)[1], "GitHub branch cleanup")
   assert.match(questions[1], /Turn off git guidance — No PR reminders, and no cleanup\./)
   for (const [index, phrase] of [[1, "Reminders are not available in this OpenCode, so this is guidance only."],
@@ -358,7 +361,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     "For `false`, that gives Leave titles alone (Current) first and Show progress (Recommended) second.",
     "Use each Header, Question and choice label exactly as written, apart from the markers and the saved choice's place.",
     "If blocked, explain the fixed reason and stop. Otherwise, before question 1, write the opening line",
-    "**Project: <project>. Client: <client>. Up to five short questions.**",
+    "**Project: <project>. Client: <client>. Up to six short questions.**",
     "never import or run the plugin's files outside the tool, and never write the settings file yourself",
     "\"feature\":\"git_workflow\",\"enabled\":true,\"agent_merge\":false,\"worktree_cleanup\":false",
     "\"feature\":\"session_titles\",\"enabled\":true"]) {
@@ -389,7 +392,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
 test("the procedure fixes the flow: up-front count, one report format, recovery and how to change later", async (t) => {
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
-  for (const phrase of ["Up to five short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
+  for (const phrase of ["Up to six short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
     "Session titles: Off — titles are left alone.",
     "Session titles: On — updated at the end of each turn.",
     "Session titles: On · Setup needed — this OpenCode does not deliver session events.",
@@ -413,6 +416,21 @@ test("the procedure fixes the flow: up-front count, one report format, recovery 
     "must run from the main checkout", "run onboarding from the main checkout"]) {
     assert.ok(!flat.includes(phrase), phrase)
   }
+})
+
+test("security review onboarding pins install safeguards and readiness", async (t) => {
+  const { skills } = await fixture(t)
+  const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
+  const flat = text.replace(/\s+/g, " ")
+  for (const phrase of ['"feature":"security_review"', "Security review: not saved.", "applies it first",
+    "skills@1.9.1", "DISABLE_TELEMETRY=1", "-g -a opencode -y", "home directory", "Nothing to change", "22.20",
+    "Security review: Off — no security reminders.", "Security review: On · Ready — four Trail of Bits skills installed.",
+    "Security review: On · Setup needed — missing: <names>."]) assert.ok(flat.includes(phrase), phrase)
+  const install = text.match(/^\s*Install:.*(?:\n(?!\s*\n).*)*/m)?.[0].replace(/\s+/g, " ")
+  assert.ok(install)
+  for (const phrase of ["never when the answer was OFF", "an apply failed", "cancelled", "once per name in", "not retried", "preview again"])
+    assert.ok(install.includes(phrase), phrase)
+  assert.doesNotMatch(text, /Do not install anything,/)
 })
 
 test("the old feature name is not accepted by the tool, only by stored settings", async (t) => {
