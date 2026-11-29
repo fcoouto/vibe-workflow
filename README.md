@@ -21,7 +21,7 @@
   <a href="#smart-router">Smart Router</a> &middot;
   <a href="#independent-review">Independent Review</a> &middot;
   <a href="#ask-the-council">Council</a> &middot;
-  <a href="#security-review">Security</a> &middot;
+  <a href="#security-review">Security Review</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
   <a href="#cleanup">Cleanup</a> &middot;
   <a href="#project-layout">Layout</a> &middot;
