@@ -1,11 +1,14 @@
 {
   "name": "@fcoouto/vibe-workflow",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Model picks, independent reviews, security checks, and live task progress for your coding agent.",
   "keywords": [
     "opencode",
     "opencode-plugin",
+    "coding-agent",
     "ai-agents",
+    "agent-skills",
+    "llm",
     "model-routing",
     "code-review",
     "security-review"
@@ -17,6 +20,11 @@
   },
   "bugs": {
     "url": "https://github.com/fcoouto/vibe-workflow/issues"
+  },
+  "author": "fcoouto (https://github.com/fcoouto)",
+  "funding": {
+    "type": "individual",
+    "url": "https://buy.stripe.com/aFa6oJ4KwdFX6D0892fYY01"
   },
   "license": "MIT",
   "type": "module",
