@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@fcoouto/vibe-workflow"><img src="https://img.shields.io/npm/v/@fcoouto/vibe-workflow?style=flat-square&amp;color=b9efcb&amp;labelColor=27352d" alt="npm version" /></a>
+  <a href="https://github.com/fcoouto/vibe-workflow/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/fcoouto/vibe-workflow/check.yml?branch=main&amp;style=flat-square&amp;label=checks&amp;labelColor=27352d" alt="Checks status" /></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/OpenCode-V2-b9efcb?style=flat-square&amp;labelColor=27352d" alt="Requires OpenCode V2" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b9efcb?style=flat-square&amp;labelColor=27352d" alt="MIT license" /></a>
   <a href="#support-development"><img src="https://img.shields.io/badge/Tip%20jar-b9efcb?style=flat-square&amp;logo=githubsponsors&amp;logoColor=27352d" alt="Tip jar" /></a>

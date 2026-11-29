@@ -73,8 +73,10 @@ the installed OpenCode differs from the recorded version, so the suite turns red
 OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
-There is no linter, type checker or package manager here. The only CI is the release workflow
-(see "Release to npm"). The npm packaging test needs the npm CLI.
+There is no linter, type checker or package manager here. CI is two workflows. `check.yml` runs
+the gates above, read-only, on every pull request and push to `main`, on Ubuntu and macOS with
+Python 3.11 and the latest 3.x. `release.yml` publishes version tags (see "Release to npm").
+The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
 Nontrivial changes require independent behavior/security review before acceptance.
