@@ -73,7 +73,7 @@ the installed OpenCode differs from the recorded version, so the suite turns red
 OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
-There is no linter, type checker or package manager here. The only CI is the npm release workflow
+There is no linter, type checker or package manager here. The only CI is the release workflow
 (see "Release to npm"). The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
@@ -92,26 +92,34 @@ the existing `vibeworkflow`. The plugin id stays `vibe-workflow`; `publishConfig
 scoped package needs. `package.json` `files` lists every shipped file
 exactly, so local notes or caches inside a shipped folder never reach the archive.
 
-npm releases follow GitHub releases. `.github/workflows/release.yml` runs when a GitHub release is
-published: it checks out that tag, refuses a tag that differs from `package.json`'s version or a version
-already on npm, runs `scripts/validate.py` and the package tests, packs the archive, validates its
-inventory, and publishes it with npm trusted publishing (OIDC). No npm token is stored; npm adds a
-provenance statement for the commit. A prerelease publishes under the `next` dist-tag.
+Releases start from a version tag and keep npm and GitHub in step. `.github/workflows/release.yml`
+runs on a pushed tag such as `0.16.0`, in three jobs:
+
+- **check** (no publishing rights): refuses a tag that differs from `package.json`'s version, a version
+  already on npm, or a registry it cannot read; runs `scripts/validate.py` and the package tests; packs
+  the archive, validates its inventory, records its SHA-256, and builds the export zip.
+- **publish** (the only job with npm rights, and it runs no repository code): verifies the archive's
+  SHA-256, name and version, then publishes it with npm trusted publishing (OIDC). No npm token is
+  stored; npm adds a provenance statement for the commit. A tag with a `-` (a prerelease) publishes
+  under `next`.
+- **github-release**: only after npm accepted the version, creates the GitHub release with generated
+  notes and the zip, unless a release for the tag already exists. Edit its notes afterwards.
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the one
    published, and merge it.
-2. Create the GitHub release with a tag equal to that version (for example `0.15.0`) on the merge commit,
-   with notes and the export zip (`scripts/package.py`), as earlier releases did.
-3. Watch the "Release to npm" run in the repository's Actions tab. To retry or publish an existing tag,
-   run that workflow by hand with the tag.
+2. Tag the merge commit with that version and push the tag:
+   `git tag 0.16.0 <merge commit> && git push origin 0.16.0`.
+3. Watch the "Release" run in the Actions tab. To retry, use "Re-run failed jobs" on that run; a tag
+   that was published must never be moved or reused.
 
-One-time setup on npmjs.com, by a maintainer: package Settings, Trusted publishing, GitHub Actions, with
-user `fcoouto`, repository `vibe-workflow`, workflow `release.yml`, and direct `npm publish` allowed.
-npm validates the link on its first publish, which must happen within 2 days of adding it. Then set
-Publishing access to "Require two-factor authentication and disallow tokens".
+Anyone who can push tags can release. One-time setup on npmjs.com, by a maintainer: package Settings,
+Trusted publishing, GitHub Actions, with user `fcoouto`, repository `vibe-workflow`, workflow
+`release.yml`, no environment, and direct `npm publish` allowed. npm validates the link on its first
+publish, which must happen within 2 days of adding it. Then set Publishing access to "Require
+two-factor authentication and disallow tokens".
 
-Publishing by hand is the fallback only, for example while the workflow is unavailable. Publish only a
-version that already has its GitHub release, from a clean checkout of that tag:
+Publishing by hand is the fallback only, for example while the workflow is unavailable. Publish from a
+clean checkout of the version tag, then create its GitHub release:
 
 ```sh
 mkdir -p build/npm && rm -rf build/npm/package
