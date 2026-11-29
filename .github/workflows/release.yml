@@ -1,12 +1,13 @@
 # Releases on a version tag (for example 0.16.0): checks and packs without publishing rights,
 # publishes that exact archive to npm with trusted publishing (OIDC, no stored token, with
 # provenance), and only then creates the GitHub release, so every GitHub release has its npm
-# package. The npm trusted publisher must name this file: release.yml.
+# package. The npm trusted publisher must name this file (release.yml) and the environment (npm),
+# which only release tags can use; version tags cannot be moved or deleted (repository ruleset).
 name: Release
 
 on:
   push:
-    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+", "[0-9]+.[0-9]+.[0-9]+-*"]
 
 permissions:
   contents: read
@@ -41,14 +42,19 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version."
             exit 1
           fi
-          if out=$(npm view "$name@$version" version --registry=https://registry.npmjs.org/ 2>&1); then
+          case "$version" in *+*) echo "::error::Version $version has build metadata; release tags do not."; exit 1 ;; esac
+          if out=$(npm view "$name@$version" version --json --registry=https://registry.npmjs.org/ 2>/dev/null); then
             echo "::error::$name@$version is already on npm."
             exit 1
           fi
-          case "$out" in
-            *E404*) echo "$name@$version is not on npm yet." ;;
-            *) echo "::error::Could not check npm for $name@$version: $out"; exit 1 ;;
-          esac
+          code=$(printf '%s' "$out" | node -e '
+            let text = ""; process.stdin.on("data", (d) => { text += d }).on("end", () => {
+              try { console.log(JSON.parse(text).error.code) } catch { console.log("unreadable") } })')
+          if [ "$code" != "E404" ]; then
+            echo "::error::Could not check npm for $name@$version (error code: $code)."
+            exit 1
+          fi
+          echo "$name@$version is not on npm yet."
 
       - name: Check the package
         run: |
@@ -78,6 +84,7 @@ jobs:
     # Holds npm publishing rights and runs no repository code: it publishes the checked archive.
     needs: check
     runs-on: ubuntu-latest
+    environment: npm
     permissions:
       contents: read
       id-token: write
@@ -126,11 +133,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; leaving it unchanged."
-            exit 0
+          tagged=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME now points at $tagged, not the built commit $GITHUB_SHA."
+            exit 1
+          fi
+          export ZIP="vibe-workflow-$GITHUB_REF_NAME.zip"
+          if info=$(gh release view "$GITHUB_REF_NAME" --json isDraft,assets 2>/dev/null); then
+            if printf '%s' "$info" | node -e '
+              let text = ""; process.stdin.on("data", (d) => { text += d }).on("end", () => {
+                const release = JSON.parse(text)
+                process.exit(!release.isDraft && release.assets.some((a) => a.name === process.env.ZIP) ? 0 : 1) })'; then
+              echo "Release $GITHUB_REF_NAME is already published with $ZIP; leaving it unchanged."
+              exit 0
+            fi
+            echo "::error::Release $GITHUB_REF_NAME exists but is a draft or lacks $ZIP. Finish or delete it, then re-run this job."
+            exit 1
           fi
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $prerelease \
-            --title "Vibe Workflow $GITHUB_REF_NAME" "$RUNNER_TEMP/release/vibe-workflow-$GITHUB_REF_NAME.zip"
+            --title "Vibe Workflow $GITHUB_REF_NAME" "$RUNNER_TEMP/release/$ZIP"

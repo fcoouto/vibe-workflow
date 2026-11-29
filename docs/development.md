@@ -98,12 +98,14 @@ runs on a pushed tag such as `0.16.0`, in three jobs:
 - **check** (no publishing rights): refuses a tag that differs from `package.json`'s version, a version
   already on npm, or a registry it cannot read; runs `scripts/validate.py` and the package tests; packs
   the archive, validates its inventory, records its SHA-256, and builds the export zip.
-- **publish** (the only job with npm rights, and it runs no repository code): verifies the archive's
-  SHA-256, name and version, then publishes it with npm trusted publishing (OIDC). No npm token is
-  stored; npm adds a provenance statement for the commit. A tag with a `-` (a prerelease) publishes
-  under `next`.
-- **github-release**: only after npm accepted the version, creates the GitHub release with generated
-  notes and the zip, unless a release for the tag already exists. Edit its notes afterwards.
+- **publish** (the only job with npm rights, in the `npm` environment, and it runs no repository code):
+  verifies the archive's SHA-256, name and version, then publishes it with npm trusted publishing
+  (OIDC). No npm token is stored; npm adds a provenance statement for the commit. A tag with a `-` (a
+  prerelease) publishes under `next`; a version with build metadata (`+`) is refused.
+- **github-release**: only after npm accepted the version, checks that the tag still points at the built
+  commit, then creates the GitHub release with generated notes and the zip. A release that is already
+  published with its zip is left alone; a draft or one without the zip stops the job. Edit the notes
+  afterwards.
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the one
    published, and merge it.
@@ -112,11 +114,18 @@ runs on a pushed tag such as `0.16.0`, in three jobs:
 3. Watch the "Release" run in the Actions tab. To retry, use "Re-run failed jobs" on that run; a tag
    that was published must never be moved or reused.
 
-Anyone who can push tags can release. One-time setup on npmjs.com, by a maintainer: package Settings,
-Trusted publishing, GitHub Actions, with user `fcoouto`, repository `vibe-workflow`, workflow
-`release.yml`, no environment, and direct `npm publish` allowed. npm validates the link on its first
-publish, which must happen within 2 days of adding it. Then set Publishing access to "Require
-two-factor authentication and disallow tokens".
+Who can release: anyone who can push a version tag. npm trusts the repository, the workflow file and
+the environment, not the tag itself, so the repository's settings carry the rest of the guarantee:
+
+- The `npm` environment allows deployments only from tags matching `[0-9]*.[0-9]*.[0-9]*`, so a
+  modified `release.yml` run from a branch cannot use it.
+- A tag ruleset ("Protect release tags") blocks moving or deleting those tags.
+- Only maintainers have write access. Granting write access to someone grants release power.
+
+One-time setup on npmjs.com, by a maintainer: package Settings, Trusted publishing, GitHub Actions, with
+user `fcoouto`, repository `vibe-workflow`, workflow `release.yml`, environment `npm`, and direct
+`npm publish` allowed. npm validates the link on its first publish, which must happen within 2 days of
+adding it. Then set Publishing access to "Require two-factor authentication and disallow tokens".
 
 Publishing by hand is the fallback only, for example while the workflow is unavailable. Publish from a
 clean checkout of the version tag, then create its GitHub release:
@@ -126,12 +135,13 @@ mkdir -p build/npm && rm -rf build/npm/package
 archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
 tar -xzf "$archive" -C build/npm
 python3 -B scripts/validate.py --root build/npm/package
-npm publish "$archive" --dry-run
+npm publish "$archive" --tag latest --dry-run
 ```
 
 Continue only if the dry run says `Publishing to https://registry.npmjs.org/` and `public access`; a scope
 registry setting such as `@fcoouto:registry` could otherwise send it elsewhere. Then sign in with
-`npm login --registry=https://registry.npmjs.org/` and run `npm publish "$archive"`. A published version
+`npm login --registry=https://registry.npmjs.org/` and run `npm publish "$archive" --tag latest`. For a
+prerelease (a version with `-`), use `--tag next` in both commands. A published version
 can never be reused.
 
 ## The pull request hook: what is known
