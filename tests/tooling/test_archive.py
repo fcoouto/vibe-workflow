@@ -55,6 +55,14 @@ def case_insensitive(folder):
         probe.unlink()
 
 
+class CapabilityTest(unittest.TestCase):
+    def test_lstat_with_a_folder_handle_is_not_required_in_the_supports_list(self):
+        # Python 3.11 runs os.lstat(dir_fd=) through fstatat but lists only os.stat in os.supports_dir_fd.
+        without = {function for function in os.supports_dir_fd if function is not os.lstat}
+        with mock.patch.object(os, "supports_dir_fd", without):
+            self.assertTrue(load().CAPABLE)
+
+
 class ArchiveTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -26,8 +26,11 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # unmerged-index check instead. `NOTES_MERGE_WORKTREE` holds an unfinished `git notes merge`.
 PAUSED = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG",
           "MERGE_AUTOSTASH", "NOTES_MERGE_WORKTREE")
+# os.lstat(dir_fd=) is fstatat without following links: os.stat with follow_symlinks=False. Python 3.11 lists only
+# os.stat in os.supports_dir_fd, so that pair is what is checked.
 CAPABLE = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "geteuid") and os.listdir in os.supports_fd
-           and {os.open, os.mkdir, os.lstat, os.rename} <= os.supports_dir_fd)
+           and os.stat in os.supports_follow_symlinks
+           and {os.open, os.mkdir, os.stat, os.rename} <= os.supports_dir_fd)
 
 
 class _Parser(argparse.ArgumentParser):

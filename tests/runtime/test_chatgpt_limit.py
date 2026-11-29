@@ -9,6 +9,10 @@ import textwrap
 import time
 import unittest
 
+# Stopping a timed-out reader polls with os.waitid. Without it (macOS before Python 3.13) the stop waits its fixed
+# grace periods instead (runtime/processes.py `_exited`), by design: it never reaps before signalling the group.
+STOPPED_WITHIN = 1.5 if hasattr(os, "waitid") else 3.0
+
 from unittest import mock
 
 from runtime import chatgpt_limit, codex_reset, opencode_account, usage_balance
@@ -161,7 +165,7 @@ class ChatgptLimitTest(unittest.TestCase):
         body = 'import os\nopen(%r, "w").write(str(os.getpid()))\ntime.sleep(60)\n' % str(pidfile)
         start = time.monotonic()
         self.assertIsNone(self.read(body, timeout=0.5))
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(time.monotonic() - start, STOPPED_WITHIN)
         pid = int(pidfile.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
@@ -300,7 +304,7 @@ class CodexWindowsTest(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(codex_reset.read_windows(environ=self.env, timeout=0.5,
                                                   command=fake_codex(self.dir, 'time.sleep(60)\n')), {})
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(time.monotonic() - start, STOPPED_WITHIN)
 
     def test_a_child_that_ignores_end_of_input_and_sigterm_is_gone_when_the_read_returns(self):
         pidfile = self.dir / 'pid'

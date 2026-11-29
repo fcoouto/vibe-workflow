@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { execFileSync } from "node:child_process"
+import { ChildProcess, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync } from "node:fs"
 import { mkdtemp, mkdir, writeFile, readFile, copyFile, realpath, rm, symlink } from "node:fs/promises"
@@ -970,6 +970,29 @@ test("a Claude failure does nothing while Smart Router is off", async () => {
     await pause(400)
     assert.deepEqual(await runs(f.root), [])
   } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("unloading signals a running probe once, though both the abort and the unload stop it", async () => {
+  const real = Date.now
+  Date.now = () => claudeNow
+  const events = feed()
+  const f = await fixture(`import time
+open("started.log", "a").write("started\\n")
+time.sleep(60)
+`, listed(info()), { event: { subscribe: events.subscribe } })
+  const kill = ChildProcess.prototype.kill, sent = []
+  try {
+    f.h.ctx.session.context = async () => claudeRows
+    events.push(claudeFailed(f.root))
+    for (let i = 0; i < 50 && !(await count(join(f.root, "started.log"))); i++) await pause(50)
+    ChildProcess.prototype.kill = function (signal) { sent.push(signal); return kill.call(this, signal) }
+    await f.cleanup()
+    assert.deepEqual(sent, ["SIGTERM"])
+  } finally {
+    ChildProcess.prototype.kill = kill
+    Date.now = real
+    await rm(f.root, { recursive: true })
+  }
 })
 
 test("unloading aborts a running Claude probe, which gets SIGTERM and is not retried", async () => {
