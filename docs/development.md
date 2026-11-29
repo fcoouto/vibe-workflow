@@ -73,7 +73,8 @@ the installed OpenCode differs from the recorded version, so the suite turns red
 OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
-There is no linter, type checker, package manager or CI here. The npm packaging test needs the npm CLI.
+There is no linter, type checker or package manager here. The only CI is the npm release workflow
+(see "Release to npm"). The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
 Nontrivial changes require independent behavior/security review before acceptance.
@@ -91,24 +92,39 @@ the existing `vibeworkflow`. The plugin id stays `vibe-workflow`; `publishConfig
 scoped package needs. `package.json` `files` lists every shipped file
 exactly, so local notes or caches inside a shipped folder never reach the archive.
 
-1. Set the version in `package.json` in the release pull request, so the reviewed commit is the
-   one published. After it merges, check out that commit cleanly and run every check above.
-2. Pack once, check that the archive holds exactly the manifest's files, and preview it:
+npm releases follow GitHub releases. `.github/workflows/release.yml` runs when a GitHub release is
+published: it checks out that tag, refuses a tag that differs from `package.json`'s version or a version
+already on npm, runs `scripts/validate.py` and the package tests, packs the archive, validates its
+inventory, and publishes it with npm trusted publishing (OIDC). No npm token is stored; npm adds a
+provenance statement for the commit. A prerelease publishes under the `next` dist-tag.
 
-   ```sh
-   mkdir -p build/npm && rm -rf build/npm/package
-   archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
-   tar -xzf "$archive" -C build/npm
-   python3 -B scripts/validate.py --root build/npm/package
-   npm publish "$archive" --dry-run
-   ```
+1. Set the version in `package.json` in the release pull request, so the reviewed commit is the one
+   published, and merge it.
+2. Create the GitHub release with a tag equal to that version (for example `0.15.0`) on the merge commit,
+   with notes and the export zip (`scripts/package.py`), as earlier releases did.
+3. Watch the "Release to npm" run in the repository's Actions tab. To retry or publish an existing tag,
+   run that workflow by hand with the tag.
 
-   Continue only if the dry run says `Publishing to https://registry.npmjs.org/` and `public access`; a
-   scope registry setting such as `@fcoouto:registry` could otherwise send it elsewhere.
-3. Sign in with `npm login --registry=https://registry.npmjs.org/`, then publish the same
-   archive: `npm publish "$archive"`.
+One-time setup on npmjs.com, by a maintainer: package Settings, Trusted publishing, GitHub Actions, with
+user `fcoouto`, repository `vibe-workflow`, workflow `release.yml`, and direct `npm publish` allowed.
+npm validates the link on its first publish, which must happen within 2 days of adding it. Then set
+Publishing access to "Require two-factor authentication and disallow tokens".
 
-A dry run does not check that you may publish the name. A published version can never be reused.
+Publishing by hand is the fallback only, for example while the workflow is unavailable. Publish only a
+version that already has its GitHub release, from a clean checkout of that tag:
+
+```sh
+mkdir -p build/npm && rm -rf build/npm/package
+archive="./build/npm/$(npm pack --silent --ignore-scripts --pack-destination ./build/npm)"
+tar -xzf "$archive" -C build/npm
+python3 -B scripts/validate.py --root build/npm/package
+npm publish "$archive" --dry-run
+```
+
+Continue only if the dry run says `Publishing to https://registry.npmjs.org/` and `public access`; a scope
+registry setting such as `@fcoouto:registry` could otherwise send it elsewhere. Then sign in with
+`npm login --registry=https://registry.npmjs.org/` and run `npm publish "$archive"`. A published version
+can never be reused.
 
 ## The pull request hook: what is known
 
