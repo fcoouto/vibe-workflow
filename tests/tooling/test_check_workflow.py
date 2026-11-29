@@ -28,9 +28,13 @@ class CheckWorkflowTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", self.text)
 
     def test_no_expression_is_expanded_inside_a_shell_step(self):
-        # Pull request titles and branch names must never be pasted into a shell.
-        for block in re.findall(r"(?ms)run: \|\n(.*?)(?=^\s+- |\Z)|run: (.*)$", self.text):
-            self.assertNotIn("${{", "".join(block))
+        # Pull request titles and branch names must never be pasted into a shell. An allowlist of the lines that
+        # may hold an expression covers every run: style (plain, | and >) without parsing YAML.
+        allowed = {"  group: check-${{ github.ref }}", "    name: test (${{ matrix.os }}, Python ${{ matrix.python }})",
+                   "    runs-on: ${{ matrix.os }}", "          python-version: ${{ matrix.python }}"}
+        for line in self.text.splitlines():
+            if "${{" in line:
+                self.assertIn(line, allowed)
 
     def test_every_action_is_pinned_to_a_commit(self):
         uses = re.findall(r"uses: (\S+)", self.text)
