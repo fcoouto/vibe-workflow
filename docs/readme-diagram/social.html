@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>Vibe Workflow: social preview</title>
+<style>
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin.woff2") format("woff2"); }
+:root { --ink: #0b1019; --line: #263042; --text: #f1f4f8; --muted: #9eabbe; --green: #b9efcb; }
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 1280px; height: 640px; background: var(--ink); overflow: hidden; }
+body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+/* GitHub crops previews to the centre on some surfaces, so everything stays inside a safe 40px margin. */
+main { display: grid; grid-template-columns: 470px 1fr; align-items: center; gap: 36px; height: 100%; padding: 0 56px; }
+.brand { display: flex; align-items: center; gap: 18px; }
+.brand img { width: 76px; height: 76px; }
+h1 { font-size: 50px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+.lead { font-size: 31px; font-weight: 800; letter-spacing: -.02em; line-height: 1.18; margin-top: 34px; }
+.sub { font-size: 19px; line-height: 1.45; color: var(--muted); margin-top: 16px; }
+.install { display: inline-block; margin-top: 30px; font: 600 16px/1 ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--green); background: #121925; border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.diagram { width: 670px; height: 350px; border-radius: 18px; overflow: hidden; border: 1px solid var(--line);
+  box-shadow: 0 24px 48px -20px rgb(0 0 0 / .8); }
+iframe { width: 1600px; height: 836px; border: 0; transform: scale(.41875); transform-origin: 0 0; }
+</style>
+<body>
+<main>
+  <section>
+    <div class="brand"><img src="../../assets/logo.png" alt=""><h1>Vibe Workflow</h1></div>
+    <p class="lead">The right model at every step, from plan to merge.</p>
+    <p class="sub">Model picks, independent reviews, security checks, and live task progress for your coding agent.</p>
+    <span class="install">opencode plugin add @fcoouto/vibe-workflow</span>
+  </section>
+  <div class="diagram"><iframe src="workflow.html#6" title="The workflow diagram, finished task"></iframe></div>
+</main>
+</body>
+</html>

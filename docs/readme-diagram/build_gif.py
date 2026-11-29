@@ -1,10 +1,11 @@
-"""Build the README's animated diagrams in assets/ from the HTML pages beside this script.
+"""Build the README's animated diagrams and the social preview in assets/ from the HTML pages beside this script.
 
 Run from the repository root (needs the impeccable skill and ImageMagick 7):
 
     impeccable font-fetch Manrope --out docs/readme-diagram/assets/fonts
     python3 -B docs/readme-diagram/build_gif.py            # every diagram
     python3 -B docs/readme-diagram/build_gif.py partners   # one diagram
+    python3 -B docs/readme-diagram/build_gif.py social     # assets/social-preview.png (upload it in GitHub settings)
 
 Each step in a page's STATES is captured at 2x and held. workflow.gif crossfades between steps, with its title row
 cutting instantly as real titles do; partners.gif cuts like real check output. Corners are rounded for GitHub's
@@ -62,5 +63,13 @@ def build(name):
                        check=True)
 
 
-for name in sys.argv[1:] or DIAGRAMS:
-    build(name)
+def social():
+    """The 1280x640 link preview, captured at 2x; GitHub has no API for it, so it is uploaded by hand."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([SHOT, "shot", (HERE / "social.html").as_uri(), "--viewport", "2560x1280", "--out", tmp],
+                       check=True, capture_output=True)
+        shutil.copyfile(Path(tmp) / "2560x1280.png", HERE.parents[1] / "assets/social-preview.png")
+
+
+for name in sys.argv[1:] or [*DIAGRAMS, "social"]:
+    social() if name == "social" else build(name)

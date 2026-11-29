@@ -183,6 +183,11 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
         self.assertNotIn("private", package)
         # npm refused the bare name as too close to an existing package; the scope cannot collide.
         self.assertEqual(package["name"], "@fcoouto/vibe-workflow")
+        # Shown on the npm page and by `npm fund`.
+        self.assertEqual(package["author"], "fcoouto (https://github.com/fcoouto)")
+        self.assertEqual(package["funding"], {"type": "individual", "url": "https://buy.stripe.com/aFa6oJ4KwdFX6D0892fYY01"})
+        for word in ("opencode", "opencode-plugin", "coding-agent", "agent-skills"):
+            self.assertIn(word, package["keywords"])
         self.assertEqual(package["publishConfig"], {"access": "public", "registry": "https://registry.npmjs.org/"})
         self.assertEqual(package["repository"]["url"], "git+https://github.com/fcoouto/vibe-workflow.git")
         # The pack test runs on a clean export; this keeps the checkout's own list from naming anything more.
