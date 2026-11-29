@@ -20,12 +20,11 @@
 <p align="center">
   <a href="#getting-started">Get started</a> &middot;
   <a href="#smart-router">Smart Router</a> &middot;
-  <a href="#independent-review">Independent Review</a> &middot;
   <a href="#ask-the-council">Council</a> &middot;
-  <a href="#security-review">Security Review</a> &middot;
   <a href="#title-sync">Title Sync</a> &middot;
+  <a href="#independent-review">Independent Review</a> &middot;
+  <a href="#security-review">Security Review</a> &middot;
   <a href="#cleanup">Cleanup</a> &middot;
-  <a href="#project-layout">Layout</a> &middot;
   <a href="#works-with">Works with</a>
 </p>
 
@@ -51,19 +50,6 @@ Claude, ChatGPT, or OpenCode Go plan you already have.
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
 
-## Independent Review
-
-**A fresh pair of eyes on the steps that matter.**
-
-When a design, a plan, or a risky change is ready, your agent asks a fresh
-reviewer to check it. With Smart Router on, that reviewer comes from a different
-AI company when possible, so the work isn’t just checked by its own author.
-
-- The effort matches the stakes. Money, passwords, or live users get the
-  strongest reviewer. Small, easy-to-undo changes get a light check, or none.
-- It happens on its own once your project is set up.
-- You only hear about what needs your decision.
-
 ## Ask the Council
 
 **A second opinion before you commit.**
@@ -79,6 +65,38 @@ the three votes were *defer*, *change*, and *keep*.
 - Ask for one to five reviewers, or pick them yourself.
 - Each review is saved with your project, in
   `docs/vibe-workflow/council-sessions/<date>_<title>/`.
+
+## Title Sync
+
+**See which chat needs you, right from your chat list.**
+
+Say you ask for a CSV export. Once the agent starts planning, the chat’s title
+follows the work:
+
+| In your chat list | What it means |
+| --- | --- |
+| `▰▱▱▱▱ CSV export` | The agent is planning. |
+| `▰▱▱▱▱ WAITING · CSV export` | The plan is ready for your OK. |
+| `▰▰▰▱▱ CSV export` | About half the planned files have changed. |
+| `▰▰▰▰▱ WAITING · CSV export` | The pull request is ready for you to merge. |
+| `▰▰▰▰▰ CSV export` | Delivered and cleaned up. |
+
+- `WAITING` appears whenever the agent stops and waits for you.
+- The bar keeps moving during long tasks.
+- Delete the bar from a title to stop updates for that chat.
+
+## Independent Review
+
+**A fresh pair of eyes on the steps that matter.**
+
+When a design, a plan, or a risky change is ready, your agent asks a fresh
+reviewer to check it. With Smart Router on, that reviewer comes from a different
+AI company when possible, so the work isn’t just checked by its own author.
+
+- The effort matches the stakes. Money, passwords, or live users get the
+  strongest reviewer. Small, easy-to-undo changes get a light check, or none.
+- It happens on its own once your project is set up.
+- You only hear about what needs your decision.
 
 ## Security Review
 
@@ -100,25 +118,6 @@ Want a full check of your whole project? Ask anytime, even with it off:
 - It finds problems and never changes your code.
 - Reports are saved privately and never committed.
 - A clean report helps, but it isn’t a guarantee.
-
-## Title Sync
-
-**See which chat needs you, right from your chat list.**
-
-Say you ask for a CSV export. Once the agent starts planning, the chat’s title
-follows the work:
-
-| In your chat list | What it means |
-| --- | --- |
-| `▰▱▱▱▱ CSV export` | The agent is planning. |
-| `▰▱▱▱▱ WAITING · CSV export` | The plan is ready for your OK. |
-| `▰▰▰▱▱ CSV export` | About half the planned files have changed. |
-| `▰▰▰▰▱ WAITING · CSV export` | The pull request is ready for you to merge. |
-| `▰▰▰▰▰ CSV export` | Delivered and cleaned up. |
-
-- `WAITING` appears whenever the agent stops and waits for you.
-- The bar keeps moving during long tasks.
-- Delete the bar from a title to stop updates for that chat.
 
 ## Cleanup
 
