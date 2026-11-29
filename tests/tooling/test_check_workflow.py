@@ -1,0 +1,46 @@
+"""The pull request check runs the project's own gates, read-only, on the supported platforms."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/check.yml"
+
+
+class CheckWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(WORKFLOW.is_file(), "missing .github/workflows/check.yml")
+        self.text = WORKFLOW.read_text()
+
+    def test_runs_on_pull_requests_and_main(self):
+        self.assertRegex(self.text, r"(?m)^  pull_request:$")
+        self.assertRegex(self.text, r"(?m)^  push:\n    branches: \[main\]$")
+        # pull_request_target would run with a write token on untrusted code.
+        self.assertNotIn("pull_request_target", self.text)
+
+    def test_is_read_only_and_uses_no_secrets(self):
+        self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read$")
+        for forbidden in ("secrets.", "id-token", "write"):
+            self.assertNotIn(forbidden, self.text)
+        self.assertIn("persist-credentials: false", self.text)
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        uses = re.findall(r"uses: (\S+)", self.text)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", ref)
+
+    def test_covers_both_platforms_and_the_minimum_python(self):
+        self.assertIn("ubuntu-latest", self.text)
+        self.assertIn("macos-latest", self.text)
+        self.assertIn('"3.11"', self.text)
+
+    def test_runs_every_project_gate(self):
+        for command in ('python3 -B scripts/validate.py', 'python3 -B -m unittest discover -s tests -t .',
+                        'node --test "tests/**/*.test.js"', 'scripts/package.py --output',
+                        'scripts/validate.py --root'):
+            self.assertIn(command, self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

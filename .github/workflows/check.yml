@@ -1,0 +1,52 @@
+# Runs the project's own gates on every pull request and on main, read-only, on the platforms the
+# plugin supports (macOS and Linux) with the minimum and the latest Python.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.x"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Validate the package
+        run: python3 -B scripts/validate.py
+
+      - name: Python tests
+        run: python3 -B -m unittest discover -s tests -t .
+
+      - name: Node tests
+        run: node --test "tests/**/*.test.js"
+
+      - name: Export and validate
+        run: |
+          python3 -B scripts/package.py --output "$RUNNER_TEMP/dist"
+          python3 -B scripts/validate.py --root "$RUNNER_TEMP/dist"
