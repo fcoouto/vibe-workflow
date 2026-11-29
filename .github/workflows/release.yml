@@ -1,0 +1,160 @@
+# Releases on a version tag (for example 0.16.0): checks and packs without publishing rights,
+# publishes that exact archive to npm with trusted publishing (OIDC, no stored token, with
+# provenance), and only then creates the GitHub release, so every GitHub release has its npm
+# package. The npm trusted publisher must name this file (release.yml) and the environment (npm),
+# which only release tags can use; version tags cannot be moved or deleted (repository ruleset).
+name: Release
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+", "[0-9]+.[0-9]+.[0-9]+-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # Runs repository code, so it never holds npm publishing rights.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check the tag and that npm does not have this version
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version."
+            exit 1
+          fi
+          case "$version" in *+*) echo "::error::Version $version has build metadata; release tags do not."; exit 1 ;; esac
+          if out=$(npm view "$name@$version" version --json --registry=https://registry.npmjs.org/ 2>/dev/null); then
+            echo "::error::$name@$version is already on npm."
+            exit 1
+          fi
+          code=$(printf '%s' "$out" | node -e '
+            let text = ""; process.stdin.on("data", (d) => { text += d }).on("end", () => {
+              try { console.log(JSON.parse(text).error.code) } catch { console.log("unreadable") } })')
+          if [ "$code" != "E404" ]; then
+            echo "::error::Could not check npm for $name@$version (error code: $code)."
+            exit 1
+          fi
+          echo "$name@$version is not on npm yet."
+
+      - name: Check the package
+        run: |
+          python3 -B scripts/validate.py
+          python3 -B -m unittest tests.tooling.test_package tests.tooling.test_release_workflow
+
+      - name: Pack and check the archive, and build the release zip
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          archive="$(npm pack --silent --ignore-scripts --pack-destination "$out")"
+          mv "$out/$archive" "$out/package.tgz"
+          tar -xzf "$out/package.tgz" -C "$out"
+          python3 -B scripts/validate.py --root "$out/package"
+          sha256sum "$out/package.tgz" | cut -d ' ' -f1 > "$out/package.sha256"
+          python3 -B scripts/package.py --output "$out/dist"
+          (cd "$out" && zip -qr "vibe-workflow-$GITHUB_REF_NAME.zip" dist)
+          rm -rf "$out/package" "$out/dist"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  publish:
+    # Holds npm publishing rights and runs no repository code: it publishes the checked archive.
+    needs: check
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+
+      - name: Publish the checked archive
+        run: |
+          dir="$RUNNER_TEMP/release"
+          test "$(sha256sum "$dir/package.tgz" | cut -d ' ' -f1)" = "$(tr -d '\r\n' < "$dir/package.sha256")"
+          tar -xOf "$dir/package.tgz" package/package.json | node -e '
+            const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            if (pkg.name !== "@fcoouto/vibe-workflow" || pkg.version !== process.env.GITHUB_REF_NAME) process.exit(1)'
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number)
+            if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+              console.error(`npm ${process.argv[1]} is too old for trusted publishing (11.5.1 or later)`); process.exit(1)
+            }' "$(npm --version)"
+          dist_tag=latest
+          case "$GITHUB_REF_NAME" in *-*) dist_tag=next ;; esac
+          npm publish "$dir/package.tgz" --tag "$dist_tag" --access public --ignore-scripts
+
+  github-release:
+    # Runs only after npm accepted the version, so a GitHub release always has its npm package.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+
+      - name: Create the GitHub release for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME now points at $tagged, not the built commit $GITHUB_SHA."
+            exit 1
+          fi
+          export ZIP="vibe-workflow-$GITHUB_REF_NAME.zip"
+          export ZIP_SHA256="$(sha256sum "$RUNNER_TEMP/release/$ZIP" | cut -d ' ' -f1)"
+          export PRERELEASE=false
+          case "$GITHUB_REF_NAME" in *-*) PRERELEASE=true ;; esac
+          if info=$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease,assets 2>/dev/null); then
+            if printf '%s' "$info" | node -e '
+              let text = ""; process.stdin.on("data", (d) => { text += d }).on("end", () => {
+                const release = JSON.parse(text)
+                const zip = release.assets.some((a) => a.name === process.env.ZIP && a.digest === `sha256:${process.env.ZIP_SHA256}`)
+                process.exit(!release.isDraft && String(release.isPrerelease) === process.env.PRERELEASE && zip ? 0 : 1) })'; then
+              echo "Release $GITHUB_REF_NAME is already published with this $ZIP; leaving it unchanged."
+              exit 0
+            fi
+            echo "::error::Release $GITHUB_REF_NAME exists but is a draft, has the wrong prerelease flag, or lacks this $ZIP. Fix or delete it, then re-run this job."
+            exit 1
+          fi
+          prerelease=""
+          if [ "$PRERELEASE" = true ]; then prerelease="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $prerelease \
+            --title "Vibe Workflow $GITHUB_REF_NAME" "$RUNNER_TEMP/release/$ZIP"
