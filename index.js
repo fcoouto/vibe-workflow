@@ -343,12 +343,14 @@ export default {
         || typeof stateDir !== "string" || !isAbsolute(stateDir) || typeof raw !== "string"
         || Buffer.byteLength(raw) > MAX_BYTES) return fallback()
       return new Promise((resolve) => {
-        let child, timer, killTimer, size = 0, chunks = [], failed = false
+        let child, timer, killTimer, size = 0, chunks = [], failed = false, stopping = false
+        // Unloading both aborts the probe's signal and stops every active child: signal it once.
         const stop = () => {
           failed = true
-          if (!child || child.exitCode !== null || child.signalCode !== null) return
+          if (stopping || !child || child.exitCode !== null || child.signalCode !== null) return
+          stopping = true
           child.kill("SIGTERM")
-          killTimer ??= setTimeout(() => child.kill("SIGKILL"), 3000)
+          killTimer = setTimeout(() => child.kill("SIGKILL"), 3000)
         }
         try {
           const args = ["-I", "-B", join(ROOT, "scripts", "select.py"), "--state-dir", stateDir]
