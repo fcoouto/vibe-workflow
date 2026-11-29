@@ -104,8 +104,8 @@ runs on a pushed tag such as `0.16.0`, in three jobs:
   prerelease) publishes under `next`; a version with build metadata (`+`) is refused.
 - **github-release**: only after npm accepted the version, checks that the tag still points at the built
   commit, then creates the GitHub release with generated notes and the zip. A release that is already
-  published with its zip is left alone; a draft or one without the zip stops the job. Edit the notes
-  afterwards.
+  published, with the right prerelease flag and this exact zip (by SHA-256), is left alone; anything else
+  stops the job. Edit the notes afterwards.
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the one
    published, and merge it.

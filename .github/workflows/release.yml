@@ -133,24 +133,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tagged=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
           if [ "$tagged" != "$GITHUB_SHA" ]; then
             echo "::error::Tag $GITHUB_REF_NAME now points at $tagged, not the built commit $GITHUB_SHA."
             exit 1
           fi
           export ZIP="vibe-workflow-$GITHUB_REF_NAME.zip"
-          if info=$(gh release view "$GITHUB_REF_NAME" --json isDraft,assets 2>/dev/null); then
+          export ZIP_SHA256="$(sha256sum "$RUNNER_TEMP/release/$ZIP" | cut -d ' ' -f1)"
+          export PRERELEASE=false
+          case "$GITHUB_REF_NAME" in *-*) PRERELEASE=true ;; esac
+          if info=$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease,assets 2>/dev/null); then
             if printf '%s' "$info" | node -e '
               let text = ""; process.stdin.on("data", (d) => { text += d }).on("end", () => {
                 const release = JSON.parse(text)
-                process.exit(!release.isDraft && release.assets.some((a) => a.name === process.env.ZIP) ? 0 : 1) })'; then
-              echo "Release $GITHUB_REF_NAME is already published with $ZIP; leaving it unchanged."
+                const zip = release.assets.some((a) => a.name === process.env.ZIP && a.digest === `sha256:${process.env.ZIP_SHA256}`)
+                process.exit(!release.isDraft && String(release.isPrerelease) === process.env.PRERELEASE && zip ? 0 : 1) })'; then
+              echo "Release $GITHUB_REF_NAME is already published with this $ZIP; leaving it unchanged."
               exit 0
             fi
-            echo "::error::Release $GITHUB_REF_NAME exists but is a draft or lacks $ZIP. Finish or delete it, then re-run this job."
+            echo "::error::Release $GITHUB_REF_NAME exists but is a draft, has the wrong prerelease flag, or lacks this $ZIP. Fix or delete it, then re-run this job."
             exit 1
           fi
           prerelease=""
-          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          if [ "$PRERELEASE" = true ]; then prerelease="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $prerelease \
             --title "Vibe Workflow $GITHUB_REF_NAME" "$RUNNER_TEMP/release/$ZIP"

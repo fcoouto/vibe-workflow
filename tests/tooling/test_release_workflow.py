@@ -189,17 +189,31 @@ class PublishStepTest(StepTest):
 class GithubReleaseStepTest(StepTest):
     STEP = "Create the GitHub release for the tag"
 
-    def release(self, tagged, view):
+    def release(self, tagged, view, tag="1.2.3"):
+        folder = self.root / "release"
+        folder.mkdir(exist_ok=True)
+        (folder / f"vibe-workflow-{tag}.zip").write_bytes(b"zip")
         self.tool("gh", f'case "$1 $2" in "api "*) echo {tagged} ;; "release view") {view} ;; esac; exit 0')
-        return self.run_step(self.STEP, "1.2.3")
+        return self.run_step(self.STEP, tag)
+
+    def view(self, draft=False, prerelease=False, digest=None, name="vibe-workflow-1.2.3.zip"):
+        digest = digest or "sha256:" + hashlib.sha256(b"zip").hexdigest()
+        info = {"isDraft": draft, "isPrerelease": prerelease, "assets": [{"name": name, "digest": digest}]}
+        return f"echo '{json.dumps(info)}'"
 
     def created(self):
         return "gh release create" in self.calls()
 
-    def test_creates_the_release_for_the_built_commit(self):
+    def test_creates_the_release_for_the_built_commit_resolved_as_a_tag(self):
         run = self.release("a" * 40, "exit 1")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("commits/refs/tags/1.2.3", self.calls())
         self.assertTrue(self.created())
+
+    def test_a_prerelease_tag_creates_a_prerelease(self):
+        run = self.release("a" * 40, "exit 1", tag="1.2.3-rc.1")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("--prerelease", self.calls())
 
     def test_a_moved_tag_fails(self):
         run = self.release("b" * 40, "exit 1")
@@ -207,20 +221,20 @@ class GithubReleaseStepTest(StepTest):
         self.assertIn("now points at", run.stdout)
         self.assertFalse(self.created())
 
-    def test_a_published_release_with_its_zip_is_left_alone(self):
-        view = "echo '{\"isDraft\":false,\"assets\":[{\"name\":\"vibe-workflow-1.2.3.zip\"}]}'"
-        run = self.release("a" * 40, view)
+    def test_a_published_release_with_this_zip_is_left_alone(self):
+        run = self.release("a" * 40, self.view())
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertFalse(self.created())
 
-    def test_a_draft_or_incomplete_release_fails_instead_of_passing(self):
-        for view in ("echo '{\"isDraft\":true,\"assets\":[{\"name\":\"vibe-workflow-1.2.3.zip\"}]}'",
-                     "echo '{\"isDraft\":false,\"assets\":[]}'"):
-            with self.subTest(view):
+    def test_an_incomplete_or_different_release_fails_instead_of_passing(self):
+        cases = {"draft": self.view(draft=True), "prerelease flag": self.view(prerelease=True),
+                 "other zip": self.view(digest="sha256:" + "0" * 64), "no zip": self.view(name="other.zip")}
+        for label, view in cases.items():
+            with self.subTest(label):
                 self.log.unlink(missing_ok=True)
                 run = self.release("a" * 40, view)
                 self.assertEqual(run.returncode, 1)
-                self.assertIn("draft or lacks", run.stdout)
+                self.assertIn("Fix or delete it", run.stdout)
                 self.assertFalse(self.created())
 
 
