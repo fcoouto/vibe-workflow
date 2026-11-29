@@ -20,9 +20,17 @@ class CheckWorkflowTest(unittest.TestCase):
 
     def test_is_read_only_and_uses_no_secrets(self):
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read$")
-        for forbidden in ("secrets.", "id-token", "write"):
+        self.assertEqual(self.text.count("permissions:"), 1, "no job widens the permissions")
+        for forbidden in ("secrets", "id-token", "write", "environment:", "actions/cache", "upload-artifact",
+                          "GITHUB_TOKEN", "github.token"):
             self.assertNotIn(forbidden, self.text)
+        self.assertNotRegex(self.text, r"(?m)^\s+cache:", "no dependency cache another run could poison")
         self.assertIn("persist-credentials: false", self.text)
+
+    def test_no_expression_is_expanded_inside_a_shell_step(self):
+        # Pull request titles and branch names must never be pasted into a shell.
+        for block in re.findall(r"(?ms)run: \|\n(.*?)(?=^\s+- |\Z)|run: (.*)$", self.text):
+            self.assertNotIn("${{", "".join(block))
 
     def test_every_action_is_pinned_to_a_commit(self):
         uses = re.findall(r"uses: (\S+)", self.text)
