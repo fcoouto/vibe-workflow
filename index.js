@@ -13,6 +13,7 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
+import { childSession, createRatingReminder, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const MAX_BYTES = 65536
@@ -22,7 +23,6 @@ const PICK_TTL_MS = 48 * 3600 * 1000
 const MAX_STORED_PICKS = 2000
 const STORAGE_OP_TIMEOUT_MS = 5000
 const SIZE_GROUPS = ["short", "long"]
-const FEEDBACK_HINT = "After the subagent reports, you may rate its work with smart_router_feedback and this pick_id."
 const blocked = () => ({
   state: "blocked", reason: "selector_unavailable", route: null, excluded: [],
   admission: false, reservation: false, spend_permit: false,
@@ -157,7 +157,8 @@ const input = {
 }
 const WORK_KINDS = input.properties.work_kind.enum
 const feedbackInput = { type: "object", additionalProperties: false, required: ["pick_id", "model_ref", "rating"],
-  properties: { pick_id: { type: "string" }, model_ref: { type: "string" },
+  properties: { pick_id: { type: "string", description: "The pick_id that smart_router_select returned for this subagent's model." },
+    model_ref: { type: "string" },
     rating: { type: "integer", minimum: 0, maximum: 5 }, comment: { type: "string", maxLength: 280 } } }
 const feedbackDescription = "Optional. Rate a subagent's finished work for a Smart Router pick: 0 = failed, 3 = met the " +
   "stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider failed. One " +
@@ -266,7 +267,7 @@ export default {
     // that started before it may not store its pick.
     let generation = 0
     const forgetOff = () => {
-      notices.clear(); generation += 1; picks.clear()
+      notices.clear(); generation += 1; picks.clear(); rated.clear(); reminder.clear()
       // A clear is queued only while stored picks may exist, so repeated observations of off do not rescan storage.
       if (!store || !storageDirty) return
       storageDirty = false
@@ -284,6 +285,22 @@ export default {
       if (book.size > MAX_PICKS) book.delete(book.keys().next().value)
       if (picks.size > MAX_NOTICE_SESSIONS) picks.delete(picks.keys().next().value)
     }
+    // Picks this process already rated, per session: a rated pick is never reminded or dispatched-linked again.
+    const rated = new Map()
+    const markRated = (sessionID, pickID) => {
+      const done = rated.get(sessionID) ?? new Set()
+      rated.delete(sessionID)
+      rated.set(sessionID, done)
+      done.add(pickID)
+      if (done.size > MAX_PICKS) done.delete(done.values().next().value)
+      if (rated.size > MAX_NOTICE_SESSIONS) rated.delete(rated.keys().next().value)
+    }
+    const openPick = (sessionID, pickID) => {
+      const pick = picks.get(sessionID)?.get(pickID)
+      return Boolean(pick?.rateable && Date.now() - pick.t <= PICK_TTL_MS && !rated.get(sessionID)?.has(pickID))
+    }
+    // Subagent links and ready marks for the rating reminder; memory only.
+    const reminder = createRatingReminder({ open: openPick })
     let closed = false
     const project = createProjectSettings(directory)
     // The only read of Smart Router's setting: observing off forgets picks here, so no path can skip it.
@@ -431,6 +448,33 @@ export default {
         claudeLimit(event)
       }
     })().catch(() => {})
+    // A subagent's dispatch links it to the newest open pick for its model; its run's end makes that pick ready.
+    try {
+      await ctx.tool.hook("execute.after", async (event) => {
+        try {
+          if (closed || event?.tool !== "subagent" || event.status !== "completed") return
+          const sessionID = event.sessionID, model = event.input?.model
+          if (typeof sessionID !== "string" || typeof model !== "string") return
+          const ref = model.split("#")[0]
+          const child = childSession(event.result)
+          if (!child) return
+          const candidates = [...(picks.get(sessionID)?.entries() ?? [])]
+            .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
+            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind, t: pick.t }))
+          reminder.dispatched(sessionID, ref, child, candidates)
+        } catch {}
+      })
+    } catch {}
+    if (ctx.event?.subscribe) (async () => {
+      for await (const event of await ctx.event.subscribe({
+        types: ["session.execution.succeeded", "session.execution.failed", "session.deleted"], signal: subscription.signal,
+      })) {
+        const sessionID = event?.data?.sessionID
+        if (typeof sessionID !== "string") continue
+        if (event.type === "session.deleted") { reminder.forgetSession(sessionID); rated.delete(sessionID) }
+        else reminder.finished(sessionID)
+      }
+    })().catch(() => {})
     await ctx.tool.transform((editor) => editor.add({
       name: "smart_router_select",
       description,
@@ -485,7 +529,7 @@ export default {
         let pickFields = null
         if (answer.state === "selected") {
           const pickID = randomBytes(8).toString("hex")
-          pickFields = { pick_id: pickID, feedback_hint: FEEDBACK_HINT }
+          pickFields = { pick_id: pickID }
           const after = await inspectRouter()
           if (identified && !closed && generation === started && after.state === "on") {
             // A size group the selector does not name is never guessed. A below-level pick is a fallback, not the
@@ -510,52 +554,64 @@ export default {
           ? { providerID: model.providerID, id: model.id } : null
       } catch { return null }
     }
+    // Ends the reminder for a pick and marks it rated, so it is never reminded or linked again.
+    const settle = (sessionID, pickID) => { markRated(sessionID, pickID); reminder.settled(sessionID, pickID) }
+    async function rateCard(request, { signal, sessionID }) {
+      const ignored = (reason) => ({ state: "ignored", reason })
+      const refused = (reason) => ({ state: "refused", reason })
+      if (closed) return ignored("router_off")
+      const started = generation
+      if ((await inspectRouter()).state !== "on") return ignored("router_off")
+      const pickID = typeof request?.pick_id === "string" ? request.pick_id : null
+      const hash = typeof sessionID === "string" ? sessionHash(sessionID) : null
+      let pick = pickID !== null && hash !== null ? picks.get(sessionID)?.get(pickID) : undefined
+      if (!pick && pickID !== null && hash !== null) {
+        const stored = await storedPick(pickID)
+        // Turning the router off during the lookup forgot every pick; this one must not come back.
+        if (closed || generation !== started) return ignored("router_off")
+        // A concurrent lookup of this pick may have finished first: share its memory pick, so neither card loses it.
+        pick = picks.get(sessionID)?.get(pickID)
+        if (!pick && stored?.s === hash) { pick = stored; remember(sessionID, pickID, pick) }
+      }
+      if (!pick || pick.s !== hash) return ignored("unknown_pick")
+      if (Date.now() - pick.t > PICK_TTL_MS) {
+        picks.get(sessionID)?.delete(pickID)
+        enqueue(() => store.remove(storedKey(pickID)))
+        return ignored("expired")
+      }
+      if (!pick.rateable) return ignored("not_rateable")
+      const ref = typeof request.model_ref === "string" ? pick.refs.get(request.model_ref.split("#")[0]) : undefined
+      if (!ref) return refused("not_offered")
+      const rater = await ratedModel(sessionID)
+      if (rater?.providerID === ref.provider && rater.id === ref.model) return refused("self_rating")
+      let rater_entry = null
+      if (rater) {
+        const found = (await models()).find((m) => m.provider === rater.providerID && m.id === rater.id)
+        if (found) { const { name: _name, ...entry } = found; rater_entry = entry }
+      }
+      // Turning the router off while the lookups ran forgot the pick; a card for it must not be written.
+      if (closed || picks.get(sessionID)?.get(pickID) !== pick) return ignored("router_off")
+      const { key, creator, family } = ref.catalog_id
+      const card = { v: 1, rated: { key, creator, family }, rater_entry,
+        rater_model: rater ? { provider: rater.providerID, id: rater.id } : null, work_kind: pick.work_kind,
+        size_group: pick.size_group, rating: request.rating,
+        session: hash,
+        ...(typeof request.comment === "string" && { comment: request.comment }) }
+      return runRouter(card, { directory, stateDir: state, signal, operation: "feedback" })
+    }
     await ctx.tool.transform((editor) => editor.add({
       name: "smart_router_feedback",
       description: feedbackDescription,
       input: feedbackInput,
-      execute: async (request, { signal, sessionID }) => {
-        const ignored = (reason) => ({ content: JSON.stringify({ state: "ignored", reason }) })
-        const refused = (reason) => ({ content: JSON.stringify({ state: "refused", reason }) })
-        if (closed) return ignored("router_off")
-        const started = generation
-        if ((await inspectRouter()).state !== "on") return ignored("router_off")
+      execute: async (request, context) => {
+        const answer = await rateCard(request, context ?? {})
         const pickID = typeof request?.pick_id === "string" ? request.pick_id : null
-        const hash = typeof sessionID === "string" ? sessionHash(sessionID) : null
-        let pick = pickID !== null && hash !== null ? picks.get(sessionID)?.get(pickID) : undefined
-        if (!pick && pickID !== null && hash !== null) {
-          const stored = await storedPick(pickID)
-          // Turning the router off during the lookup forgot every pick; this one must not come back.
-          if (closed || generation !== started) return ignored("router_off")
-          // A concurrent lookup of this pick may have finished first: share its memory pick, so neither card loses it.
-          pick = picks.get(sessionID)?.get(pickID)
-          if (!pick && stored?.s === hash) { pick = stored; remember(sessionID, pickID, pick) }
+        const sessionID = context?.sessionID
+        // A failed card keeps its pick in the reminder; every other answer settles it.
+        if (typeof sessionID === "string" && pickID !== null && ["recorded", "refused", "ignored"].includes(answer.state)) {
+          settle(sessionID, pickID)
         }
-        if (!pick || pick.s !== hash) return ignored("unknown_pick")
-        if (Date.now() - pick.t > PICK_TTL_MS) {
-          picks.get(sessionID)?.delete(pickID)
-          enqueue(() => store.remove(storedKey(pickID)))
-          return ignored("expired")
-        }
-        if (!pick.rateable) return ignored("not_rateable")
-        const ref = typeof request.model_ref === "string" ? pick.refs.get(request.model_ref.split("#")[0]) : undefined
-        if (!ref) return refused("not_offered")
-        const rater = await ratedModel(sessionID)
-        if (rater?.providerID === ref.provider && rater.id === ref.model) return refused("self_rating")
-        let rater_entry = null
-        if (rater) {
-          const found = (await models()).find((m) => m.provider === rater.providerID && m.id === rater.id)
-          if (found) { const { name: _name, ...entry } = found; rater_entry = entry }
-        }
-        // Turning the router off while the lookups ran forgot the pick; a card for it must not be written.
-        if (closed || picks.get(sessionID)?.get(pickID) !== pick) return ignored("router_off")
-        const { key, creator, family } = ref.catalog_id
-        const card = { v: 1, rated: { key, creator, family }, rater_entry,
-          rater_model: rater ? { provider: rater.providerID, id: rater.id } : null, work_kind: pick.work_kind,
-          size_group: pick.size_group, rating: request.rating,
-          session: hash,
-          ...(typeof request.comment === "string" && { comment: request.comment }) }
-        return { content: JSON.stringify(await runRouter(card, { directory, stateDir: state, signal, operation: "feedback" })) }
+        return { content: JSON.stringify(answer) }
       },
     }))
     const gitWorkflow = createProjectSettings(directory, "git_workflow", { atProject: true })
@@ -632,9 +688,20 @@ export default {
       const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
     }
+    // The rating reminder rides on the feedback tool's pick_id description, rebuilt on every step as noteModel does.
+    function notePick(event) {
+      const pickID = event?.tools?.smart_router_feedback?.input?.properties?.pick_id
+      if (typeof pickID?.description !== "string") return
+      const at = pickID.description.indexOf(` ${REMINDER_PREFIX}`)
+      const bare = at === -1 ? pickID.description : pickID.description.slice(0, at)
+      const line = typeof event.sessionID === "string" ? reminderLine(reminder.pending(event.sessionID)) : null
+      const wanted = bare + (line ? ` ${line}` : "")
+      try { if (pickID.description !== wanted) pickID.description = wanted } catch {}
+    }
     await ctx.session.hook("context", async (event) => {
       if (closed) return
       const { state } = await inspectRouter()
+      notePick(event)
       await noteModel(event, state === "on")
     })
     // HTTP transport fallback; the websocket transport only reports through the event above.
@@ -672,6 +739,8 @@ export default {
       titles.close()
       notices.clear()
       picks.clear()
+      rated.clear()
+      reminder.clear()
       for (const stop of active) stop()
     }
   },

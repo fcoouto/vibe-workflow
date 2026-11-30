@@ -60,7 +60,8 @@ const create = 'gh pr create --draft --title "[BLOCKED] a"'
 test("registers only when the host provides tool.hook", async (t) => {
   const { hooks, registrations } = await fixture(t)
   assert.deepEqual([...hooks.keys()], ["execute.after"])
-  assert.deepEqual(registrations, ["execute.after"], "skill and shell advice share one registration")
+  assert.deepEqual(registrations, ["execute.after", "execute.after"],
+    "skill and shell advice share one registration; the rating reminder registers its own")
   const without = await fixture(t, { hook: false })
   assert.equal(without.hooks.size, 0)
 })
