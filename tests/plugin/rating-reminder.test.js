@@ -65,6 +65,16 @@ test("a dispatch with no candidates links nothing", () => {
   assert.deepEqual(reminder.pending("ses_parent"), [])
 })
 
+test("picks finished before dispatch list in finish order, not dispatch order", () => {
+  const reminder = createRatingReminder({ open })
+  const candidates = [pick("pick_a", 1), pick("pick_b", 2)]
+  reminder.finished("ses_a")
+  reminder.finished("ses_b")
+  reminder.dispatched("ses_parent", model, "ses_b", candidates)
+  reminder.dispatched("ses_parent", model, "ses_a", candidates)
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_b"), ready("pick_a")])
+})
+
 test("a pick is hidden while open is false", () => {
   let visible = false
   const reminder = createRatingReminder({ open: () => visible })

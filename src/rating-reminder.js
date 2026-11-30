@@ -23,13 +23,15 @@ export function reminderLine(items) {
   return `${REMINDER_PREFIX}${shown.join("; ")}. Rate each finished subagent's work once with smart_router_feedback.`
 }
 
+// Ready order is the order in which finishes were observed, not wall-clock time, so a clock change cannot reorder it.
+let finishes = 0
+
 // Links each dispatched subagent child to a Smart Router pick and marks the pick ready when the child's run ends.
 // Memory only: a restart forgets links and ready marks.
-export function createRatingReminder({ open, now = Date.now }) {
+export function createRatingReminder({ open }) {
   const sessions = new Map() // sessionID -> Map<pickID, link>, oldest first
   const links = new Map() // childID -> link
-  const early = new Map() // childID -> true, for children that finished before their dispatch
-  let seq = 0
+  const early = new Map() // childID -> finish order, for children that finished before their dispatch
 
   const isOpen = (sessionID, pickID) => {
     try {
@@ -41,11 +43,10 @@ export function createRatingReminder({ open, now = Date.now }) {
   const unlink = (link) => {
     if (links.get(link.child) === link) links.delete(link.child)
   }
-  const markReady = (link) => {
+  const markReady = (link, order) => {
     if (link.ready) return
     link.ready = true
-    link.readyAt = now()
-    link.seq = ++seq
+    link.order = order
   }
 
   function dispatched(sessionID, modelRef, childID, candidates) {
@@ -63,16 +64,20 @@ export function createRatingReminder({ open, now = Date.now }) {
       picks.delete(oldest)
     }
     const link = { pickID: pick.pickID, modelRef: pick.modelRef, workKind: pick.workKind, child: childID,
-      ready: false, readyAt: 0, seq: 0 }
+      ready: false, order: 0 }
     picks.set(link.pickID, link)
     links.set(childID, link)
-    if (early.delete(childID)) markReady(link)
+    if (early.has(childID)) {
+      markReady(link, early.get(childID))
+      early.delete(childID)
+    }
   }
 
   function finished(childID) {
     const link = links.get(childID)
-    if (link) return markReady(link)
-    early.set(childID, true)
+    if (link) return markReady(link, ++finishes)
+    if (early.has(childID)) return
+    early.set(childID, ++finishes)
     if (early.size > MAX_EARLY) early.delete(early.keys().next().value)
   }
 
@@ -81,7 +86,7 @@ export function createRatingReminder({ open, now = Date.now }) {
     if (!picks) return []
     return [...picks.values()]
       .filter((link) => link.ready && isOpen(sessionID, link.pickID))
-      .sort((a, b) => b.readyAt - a.readyAt || b.seq - a.seq)
+      .sort((a, b) => b.order - a.order)
       .map(({ pickID, modelRef, workKind }) => ({ pickID, modelRef, workKind }))
   }
 
