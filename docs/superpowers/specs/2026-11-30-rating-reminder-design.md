@@ -39,7 +39,7 @@ real live call before merging; no release (it ships with the README Smart Router
 - **Finish.** Subscribe to `session.execution.succeeded` and `session.execution.failed`, the events Title
   Sync uses (`src/session-titles.js`). When a linked child's run ends, mark its pick ready.
 - **Reminder.** In the `context` hook, when the event's `sessionID` has ready, unrated, unexpired picks,
-  append to `smart_router_feedback`'s `pick_id` parameter description one line, newest first, at most 3:
+  append to the `subagent` tool's `model` parameter description, after the subagent model note, one line, newest first, at most 3:
   `vibe-workflow: ready to rate: <pick_id> (<model_ref>, <work_kind>)[; ...]. Rate each finished subagent's
   work once with smart_router_feedback.` Strip the previous line before deciding, as `noteModel` does, so it
   never duplicates and disappears when nothing is pending.
@@ -64,3 +64,10 @@ real live call before merging; no release (it ships with the README Smart Router
 
 - Where the code lives (`index.js` beside the picks, or a small `src/` module if it grows).
 - Test fixture shapes for the host events.
+
+## Amendment (30 November 2026, user decision)
+
+The first live run failed: the coordinator reached `smart_router_feedback` through Code Mode, whose
+catalog signature does not carry the per-step edit to its `pick_id` description. The user moved the line
+to the `subagent` tool's `model` parameter description (a direct tool), after the subagent model note:
+the channel `scripts/live_check.py --injection` proves on every run.

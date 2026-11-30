@@ -14,7 +14,7 @@
 
 - Read `AGENTS.md` and `docs/development.md` lines 1-86 and "Subagent model note: what is known" before editing.
 - Reminder text, exactly: `vibe-workflow: ready to rate: <pick_id> (<model_ref>, <work_kind>)` with further picks joined by `; `, then `. Rate each finished subagent's work once with smart_router_feedback.` At most 3 picks, newest ready first.
-- The line is appended (after one space) to `smart_router_feedback`'s `pick_id` parameter description in the `context` hook, only for the event's own `sessionID`; the previous line is stripped first, so it never duplicates and disappears when nothing is pending.
+- The line is appended (after one space) to the `subagent` tool's `model` parameter description (after the subagent model note, Task 4 amendment) in the `context` hook, only for the event's own `sessionID`; the previous line is stripped first, so it never duplicates and disappears when nothing is pending.
 - Every hook stays fail-silent; no new message, turn or model call; the plugin never rates.
 - New shipped file: list `src/rating-reminder.js` exactly in `package.json` `files` and in `scripts/manifest.py`; `tests/tooling/test_package.py` checks the pack list.
 - `python3 -B scripts/live_check.py --injection` is pre-authorized (injected notes change). The one live qualification run in Task 3 is authorized by the user. No release.
@@ -88,3 +88,18 @@
 - [ ] **Step 3: Write** the development notes: the trigger, the channel and why, the clearing rules, the restart limit, and the live result (pass or fail, as observed).
 - [ ] **Step 4: Run** both suites, `python3 -B scripts/validate.py`, `python3 -B scripts/package.py --output dist-rating` and `python3 -B scripts/validate.py --root dist-rating` (delete it). Expected: all pass.
 - [ ] **Step 5: Commit** `git commit -m "docs: record the rating reminder and its live qualification"`.
+
+### Task 4: Move the line to the subagent tool's `model` description (amendment)
+
+The first live run (Task 3) showed the `pick_id` description is not seen through Code Mode. The user chose the `subagent` tool's `model` parameter description instead.
+
+**Files:**
+- Modify: `index.js` (`notePick` and `noteModel` in the `context` hook)
+- Modify: `docs/development.md` (the rating reminder section's channel and live result)
+- Test: `tests/plugin/plugin.test.js`
+
+- [ ] **Step 1: Write the failing tests:** the line appears on `event.tools.subagent.input.properties.model.description` after `MODEL_NOTE` (and `ROUTER_NOTE` when present), separated by one space; it never duplicates across steps; it disappears when nothing is pending; `smart_router_feedback`'s `pick_id` description is left as registered; with no onboarding (model note absent) the line still appears for a ready pick; the model note and router note text and order are unchanged; a throwing getter still leaves the model note in place.
+- [ ] **Step 2: Run** `node --test tests/plugin/plugin.test.js`. Expected: FAIL.
+- [ ] **Step 3: Implement:** compute one wanted `model` description: the bare description (stripping `ROUTER_NOTE`, `MODEL_NOTE` and any text from ` vibe-workflow: ready to rate: ` onward) plus the notes as today plus ` ` + the reminder line when non-null; write it once per step.
+- [ ] **Step 4: Run** both suites and `python3 -B scripts/validate.py`; commit `git commit -m "fix: show the rating reminder on the subagent tool"`.
+- [ ] **Step 5: Run** `python3 -B scripts/live_check.py --injection` (pre-authorized) and repeat Task 3 Step 2's live run, quoting the `subagent` tool's `model` parameter description instead of `pick_id`'s. Record both results in `docs/development.md` and commit `git commit -m "docs: record the rating reminder live result"`.
