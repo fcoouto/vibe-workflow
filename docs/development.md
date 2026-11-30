@@ -424,8 +424,15 @@ selected `claude-agent/haiku#high` for pick `862641cee24a6e1e`. The child report
 Without an explicit request to rate, the coordinator recorded rating 5 and quoted:
 `vibe-workflow: ready to rate: 862641cee24a6e1e (claude-agent/haiku, implementation). Rate each finished subagent's work once with smart_router_feedback.`
 The run recorded a real feedback card and deleted both sessions. The coordinator also read this
-development file, including the earlier qualification notes, before selecting. This one run
-does not independently prove clearing; other models and client versions remain unverified.
+development file, including the earlier qualification notes, before selecting.
+
+A traced clearing run on the same date and OpenCode version, using the code at `52c0d9a`
+with temporary instrumentation, **passed**. The parent context showed one pending reminder for
+pick `f2975b48bf58b204` and appended it to the model description. The coordinator rated the
+`openai/gpt-6.1-terra#high` child's 247-line count 5 without an explicit request to rate; the
+feedback answer was `recorded`. A later parent context showed zero pending and no reminder.
+The agent quoted the generic feedback tool description, not the reminder. This run recorded a
+real feedback card and deleted both sessions. Other models and client versions remain unverified.
 
 ## Steering
 
