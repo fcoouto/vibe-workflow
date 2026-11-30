@@ -2264,14 +2264,16 @@ function eventStream() {
       return { value: queue.shift(), done: false }
     } }) }
   }
-  const emit = async (type, sessionID) => {
+  // Delivers one raw event to the subscribers of `type`, whatever the event itself says.
+  const send = async (type, event) => {
     for (const s of subscribers) if (s.types.includes(type)) {
-      s.queue.push({ type, data: { sessionID } })
+      s.queue.push(event)
       for (const resolve of s.waiting.splice(0)) resolve()
     }
     for (let n = 0; n < 10; n += 1) await new Promise((resolve) => setImmediate(resolve))
   }
-  return { subscribe, emit }
+  const emit = (type, sessionID) => send(type, { type, data: { sessionID } })
+  return { subscribe, emit, send }
 }
 async function reminded(body = picking(), models = listed(info(), otherModel), extra = {}) {
   const after = [], events = eventStream()
@@ -2281,7 +2283,7 @@ async function reminded(body = picking(), models = listed(info(), otherModel), e
     ...extra,
   })
   await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
-  return { ...f, after, emit: events.emit }
+  return { ...f, after, emit: events.emit, send: events.send }
 }
 const BASE = "The model the subagent runs on."
 const subagentTools = (description = BASE) => ({ subagent: { input: { properties: { model: { type: "string", description } } } } })
@@ -2452,6 +2454,34 @@ test("a throwing session ID getter leaves the model note in place and does not r
     await assert.doesNotReject(r.h.hooks.get("context")(event))
     assert.equal(tools.subagent.input.properties.model.description, `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE}`)
     assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(pickID)}`, "the line returns on a readable step")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a throwing model description getter does not reject the hook", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const model = { type: "string" }
+    Object.defineProperty(model, "description", { get() { throw Error("boom") } })
+    await assert.doesNotReject(r.h.hooks.get("context")({ sessionID: "ses_parent", tools: { subagent: { input: { properties: { model } } } } }))
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "a later readable step is noted as usual")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a malformed event does not stop later finishes, and only the two finish events make a pick ready", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    const broken = { type: "session.execution.succeeded" }
+    Object.defineProperty(broken, "data", { get() { throw Error("boom") } })
+    await r.send("session.execution.succeeded", broken)
+    await r.send("session.execution.succeeded", null)
+    // An event of another type that names the child is not a finish.
+    await r.send("session.execution.succeeded", { type: "session.execution.started", data: { sessionID: "ses_child" } })
+    await r.send("session.execution.succeeded", { data: { sessionID: "ses_child" } })
+    assert.equal(await reminderOf(r, "ses_parent"), r.base)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(pickID)}`)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 

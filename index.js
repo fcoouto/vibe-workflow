@@ -462,10 +462,15 @@ export default {
       for await (const event of await ctx.event.subscribe({
         types: ["session.execution.succeeded", "session.execution.failed", "session.deleted"], signal: subscription.signal,
       })) {
-        const sessionID = event?.data?.sessionID
-        if (typeof sessionID !== "string") continue
-        if (event.type === "session.deleted") reminder.forgetSession(sessionID)
-        else reminder.finished(sessionID)
+        // Each event is read on its own: one the host garbles must not end the stream for later finishes.
+        try {
+          const sessionID = event?.data?.sessionID
+          if (typeof sessionID !== "string") continue
+          if (event.type === "session.deleted") reminder.forgetSession(sessionID)
+          else if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed") {
+            reminder.finished(sessionID)
+          }
+        } catch {}
       }
     })().catch(() => {})
     await ctx.tool.transform((editor) => editor.add({
@@ -700,10 +705,13 @@ export default {
       const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (line ? ` ${line}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
     }
+    // Fail-silent: an event the host garbles costs this step its notes, never the step.
     await ctx.session.hook("context", async (event) => {
-      if (closed) return
-      const { state } = await inspectRouter()
-      await noteModel(event, state === "on")
+      try {
+        if (closed) return
+        const { state } = await inspectRouter()
+        await noteModel(event, state === "on")
+      } catch {}
     })
     // HTTP transport fallback; the websocket transport only reports through the event above.
     await ctx.session.hook("http.response", async (event) => {
