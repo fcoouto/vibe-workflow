@@ -147,6 +147,17 @@ test("dispatched children are remembered for at most 256, oldest dropped", () =>
   assert.deepEqual(reminder.pending("ses_parent"), [], "a remembered child's earlier finish is not kept")
 })
 
+test("a resumed child no longer remembered is not ready until the resumed run finishes", () => {
+  const reminder = createRatingReminder({ open })
+  reminder.dispatched("ses_parent", model, "ses_child", [])
+  for (let i = 0; i < 256; i++) reminder.dispatched("ses_parent", model, `ses_u${i}`, [])
+  reminder.finished("ses_child")
+  reminder.dispatched("ses_parent", model, "ses_child", [pick("pick_fresh", 1)], true)
+  assert.deepEqual(reminder.pending("ses_parent"), [], "the earlier run's finish is not the resumed run's")
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_fresh")])
+})
+
 test("a dispatch with no candidates links nothing", () => {
   const reminder = createRatingReminder({ open })
   reminder.dispatched("ses_parent", model, "ses_child", [])

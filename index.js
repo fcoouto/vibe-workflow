@@ -462,7 +462,8 @@ export default {
           const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
             .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
             .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind }))
-          reminder.dispatched(sessionID, ref, child, candidates)
+          // The host puts the child's ID in the tool input only when the caller resumes an existing child.
+          reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
         } catch {}
       })
     } catch {}

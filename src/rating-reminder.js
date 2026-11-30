@@ -67,10 +67,11 @@ export function createRatingReminder({ open }) {
   }
 
   // Every dispatch of a child counts, with or without a pick: a child can be sent new work, and each finish belongs
-  // to the child's latest dispatch only.
-  function dispatched(sessionID, modelRef, childID, candidates) {
-    // Only a child never dispatched before can hold a finish for this run: a synchronous run ends before its link.
-    const finishedAt = early.get(childID)
+  // to the child's latest dispatch only. `resumed` is true when the caller named an existing child to send work to.
+  function dispatched(sessionID, modelRef, childID, candidates, resumed = false) {
+    // Only a newly created child can hold a finish for this run: a synchronous run ends before its link. A resumed
+    // child's earlier finish is another run's, even when the child is no longer in `seen`.
+    const finishedAt = resumed ? undefined : early.get(childID)
     early.delete(childID)
     seen.delete(childID)
     seen.add(childID)

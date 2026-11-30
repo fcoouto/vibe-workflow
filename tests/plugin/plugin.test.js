@@ -2295,8 +2295,10 @@ async function reminderOf(r, sessionID, tools = subagentTools()) {
   return tools.subagent.input.properties.model.description
 }
 // A subagent tool result: execute.after for a completed subagent dispatched with `model`.
-async function dispatch(r, { sessionID = "ses_parent", model = "openai/gpt-x#high", child = "ses_child" } = {}) {
-  for (const handler of r.after) await handler({ tool: "subagent", status: "completed", sessionID, input: { model },
+// `resume` sends the call as the host does for an existing child: the child's ID is in the tool input.
+async function dispatch(r, { sessionID = "ses_parent", model = "openai/gpt-x#high", child = "ses_child", resume = false } = {}) {
+  for (const handler of r.after) await handler({ tool: "subagent", status: "completed", sessionID,
+    input: { model, ...(resume && { sessionID: child }) },
     result: { content: [{ type: "text", text: `Started subagent.\nsessionID: ${child}` }] } })
 }
 // The description with the notes alone, as a step with nothing pending leaves it.
@@ -2468,6 +2470,25 @@ test("an idle child sent new picked work is not ready until that work finishes",
     assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(first)}`)
     await r.emit("session.execution.failed", "ses_child")
     assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(second).replace(". Rate", `; ${first} (openai/gpt-x, review). Rate`)}`)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a resumed child's earlier finish never makes the resumed work ready; a new child's early finish does", async () => {
+  const r = await withBase(await reminded())
+  try {
+    // A run this process saw end, but whose dispatch it does not remember.
+    await r.emit("session.execution.succeeded", "ses_child")
+    const resumed = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r, { resume: true })
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "the resumed run has not finished")
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(resumed)}`)
+    assert.deepEqual(await rate(r, { pick_id: resumed, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+    // A newly created child whose run ended before its call returned: no session ID in the input.
+    await r.emit("session.execution.succeeded", "ses_new")
+    const created = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r, { child: "ses_new" })
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(created)}`)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 

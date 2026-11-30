@@ -388,7 +388,8 @@ the current process can be linked. The design is
 The final review added these rules. A child can be sent new work, so each dispatch of a child
 replaces its link: a ready pick stays pending, a pick whose run never finished can be linked
 again, and a finish counts for the latest dispatch only. A finish seen before a dispatch counts
-only for a child never dispatched before (a synchronous run ends before its link). The newest
+only for a child never dispatched before (a synchronous run ends before its link), and never
+for a child the caller resumes (the `subagent` input carries its `sessionID`). The newest
 pick is the last one made, by the book's order; the creation time serves expiry only. A pick
 whose model reference is not a plain identifier (`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$`) is
 never named in the line, though it stays rateable. A deleted session's picks stay rateable but
