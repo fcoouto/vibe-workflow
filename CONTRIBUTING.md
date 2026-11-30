@@ -8,8 +8,8 @@ Found a security problem? Please don't open an issue; see [SECURITY.md](SECURITY
 
 ## Setup
 
-You need Git, Python 3.11 or later, and Node 22 or later, on macOS or Linux. There is nothing to
-install and no build step.
+You need Git, Python 3.11 or later, and Node 22 or later with npm, on macOS or Linux. There is
+nothing to install and no build step.
 
 ## Checks
 
@@ -24,7 +24,8 @@ python3 -B scripts/package.py --output dist && python3 -B scripts/validate.py --
 ```
 
 The last line exports the package and checks the export. It needs a folder that doesn't exist yet,
-so delete `dist` before running it again.
+so before running it again, remove your earlier export or pick another output folder. `dist` is
+ignored by git and holds only exports.
 
 ## Pull requests
 
