@@ -48,6 +48,7 @@
     "src/council.js",
     "src/claude-limit-events.js",
     "src/security-partners.js",
+    "src/rating-reminder.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",

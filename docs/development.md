@@ -367,6 +367,73 @@ on any provider. A session gets one vote per model and kind of work, and can vot
 evict its old one. Smart Router sends nothing anywhere; cards stay in that file. A hosted coordinator's own transcript
 may still keep what it typed, such as a comment.
 
+## Rating reminder: what is known
+
+When a `subagent` dispatch names a model from an open, rateable pick in the same session,
+the plugin links the child to that pick. A `session.execution.succeeded` or
+`session.execution.failed` event for the child marks the pick ready. On later steps, the
+`context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
+description, after the model and router notes, newest finish first. The parameter schema is
+used because it reaches the model without another turn or tool call, including through the
+`claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
+after the Code Mode search result below did not show it. The pick answer no longer contains
+`feedback_hint`.
+
+A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
+or deletion of the parent session clears the reminder. Links and ready marks are in memory:
+a restart loses them, even though a stored pick can still be rated. Only picks created in
+the current process can be linked. The design is
+`docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
+
+The final review added these rules. A child can be sent new work, so each dispatch of a child
+replaces its link: a ready pick stays pending, a pick whose run never finished can be linked
+again, and a finish counts for the latest dispatch only. A finish seen before a dispatch counts
+only for a child never dispatched before (a synchronous run ends before its link), and never
+for a child the caller resumes (the `subagent` input carries its `sessionID`). The newest
+pick is the last one made, by the book's order; the creation time serves expiry only. A pick
+whose model reference is not a plain identifier (`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$`) is
+never named in the line, though it stays rateable. A deleted session's picks stay rateable but
+are never linked again. The context hook and each subscribed event have their own guard, and
+only the two execution events count as a finish.
+
+The first live qualification **failed** on 30 November 2026 (OpenCode 2.3.2, isolated
+`scripts/live_check.py --prompt`, Smart Router on, user's logins). One prompt combined both
+phases because isolated mode gives each prompt a separate session. The agent selected
+`openai/gpt-6.1-terra#high`, dispatched it, and reported its 247-line count. The pick answer
+had no `feedback_hint`. Before and after recording rating 4, the agent quoted the same
+description: "The pick_id that smart_router_select returned for this subagent's model."
+The required ready-to-rate line was not observed. The agent retrieved the description through
+Code Mode `search`, so this does not establish whether the context hook modified a direct
+tool schema. The root and child sessions were deleted.
+
+After moving the reminder to the direct `subagent` tool, a second isolated qualification on
+the same date and OpenCode version also **failed**. One prompt combined both phases. Pick
+`9cf8c1d7be6c3ee8` selected `openai/gpt-6.1-terra#high`; one child ran and reported 247 lines.
+Before and after feedback recorded rating 4, the agent quoted the same `model` description,
+including the model and router notes but no `vibe-workflow: ready to rate:` line. The first
+subagent call failed validation, and the next dispatched the child. Both sessions were deleted.
+
+An instrumented diagnostic on the same date traced a rateable local pick, its child link, the
+child finish event, and the reminder appended to the parent tool schema. The agent omitted that
+line from its quote after constructing a description in a shell command. The quote probes
+therefore measured recall, not delivery; the trace alone did not establish what the model saw.
+
+A subsequent isolated behavioral probe on OpenCode 2.3.2 **passed**. Asked to use Smart Router,
+dispatch a child, follow tool instructions and report any post-finish instruction, the coordinator
+selected `claude-agent/haiku#high` for pick `862641cee24a6e1e`. The child reported 247 lines.
+Without an explicit request to rate, the coordinator recorded rating 5 and quoted:
+`vibe-workflow: ready to rate: 862641cee24a6e1e (claude-agent/haiku, implementation). Rate each finished subagent's work once with smart_router_feedback.`
+The run recorded a real feedback card and deleted both sessions. The coordinator also read this
+development file, including the earlier qualification notes, before selecting.
+
+A traced clearing run on the same date and OpenCode version, using the code at `52c0d9a`
+with temporary instrumentation, **passed**. The parent context showed one pending reminder for
+pick `f2975b48bf58b204` and appended it to the model description. The coordinator rated the
+`openai/gpt-6.1-terra#high` child's 247-line count 5 without an explicit request to rate; the
+feedback answer was `recorded`. A later parent context showed zero pending and no reminder.
+The agent quoted the generic feedback tool description, not the reminder. This run recorded a
+real feedback card and deleted both sessions. Other models and client versions remain unverified.
+
 ## Steering
 
 A coordinator may narrow a pick but not pin one. `excluded_models` takes a pick's `model_ref`, a catalog
