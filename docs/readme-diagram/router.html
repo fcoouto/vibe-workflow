@@ -84,7 +84,7 @@ const STATES = [
     <div class="rows"><div class="row"><span class="n">1</span>Claude plan<span class="note">clears level 2</span></div>
     <div class="row"><span class="n">2</span>ChatGPT plan<span class="note">clears level 2, nearly equal</span></div></div>`],
   [FIRST, 2, `<h2>Balance your plans</h2>
-    <p>Between near-equal picks, use the allowance that would reset unused. Same level, no extra spend.</p>
+    <p>Of near-equal picks, use the allowance that would reset unused, unless that plan is low. No extra spend.</p>
     <div class="rows"><div class="row first"><span class="n">1</span>ChatGPT plan<span class="note">allowance resets unused in 2 hours</span></div>
     <div class="row"><span class="n">2</span>Claude plan<span class="note">plenty left this week</span></div></div>`],
   [FIRST, 3, `<h2>Your agent rates the work</h2>
@@ -92,9 +92,9 @@ const STATES = [
     <div class="chips"><span class="stars">★★★★<i>★</i></span><span class="arrow">→</span><span class="chip amber">Card saved</span></div>
     <p style="margin-top:18px">A model never rates its own work. Picks change only once ratings come from 3 sessions.</p>`],
   [NEXT, 4, `<h2>The next pick is sharper</h2>
-    <p>Your agent’s ratings move a model up or down, only for the same kind of work.</p>
+    <p>Your agent’s ratings move a model up or down, only for similar work.</p>
     <div class="chips"><span class="chip">Review</span><span class="arrow">→</span><span class="chip on">Tuned by your ratings</span></div>
-    <p style="margin-top:16px;color:var(--text);font-weight:700">The more you use it, the better the picks for the work you do.</p>`],
+    <p style="margin-top:16px;color:var(--text);font-weight:700">The more you use it, the more the picks fit the work you do.</p>`],
 ]
 const [ask, step, card] = STATES[Number(location.hash.slice(1)) || 0]
 document.getElementById("ask").textContent = ask
