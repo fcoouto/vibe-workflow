@@ -676,9 +676,13 @@ export default {
       description: "Run a full security review of this project.",
       line: "Use the vibe-security-review skill for a full review.",
     })
-    // The ready-to-rate line for a session's pending picks, or null. Never throws, so it cannot stop the model note.
-    function readyLine(sessionID) {
-      try { return typeof sessionID === "string" ? reminderLine(reminder.pending(sessionID)) : null } catch { return null }
+    // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
+    // note; the session ID is read inside the same guard.
+    function readyLine(event) {
+      try {
+        const sessionID = event.sessionID
+        return typeof sessionID === "string" ? reminderLine(reminder.pending(sessionID)) : null
+      } catch { return null }
     }
     // The host may hand the same schema object to every step, so the notes and any earlier line are stripped before
     // the description is rebuilt once: bare text, notes, then the ready-to-rate line when a pick is pending.
@@ -691,7 +695,7 @@ export default {
       const on = !closed && await onboarded()
       // Cleanup may run while settings are read; after it, the schema is no longer ours to touch.
       if (closed) return
-      const line = readyLine(event.sessionID)
+      const line = readyLine(event)
       const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (line ? ` ${line}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
     }

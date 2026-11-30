@@ -2418,14 +2418,19 @@ test("event.tools without the subagent model, or with a non-string description, 
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
-test("a throwing feedback schema getter does not stop the model note or the line", async () => {
+test("a throwing session ID getter leaves the model note in place and does not reject the hook", async () => {
   const r = await withBase(await reminded())
   try {
     const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
     await dispatch(r)
     await r.emit("session.execution.succeeded", "ses_child")
-    const tools = { ...subagentTools(), smart_router_feedback: { input: { properties: { pick_id: { get description() { throw Error("boom") } } } } } }
-    assert.equal(await reminderOf(r, "ses_parent", tools), `${r.base} ${readyLine(pickID)}`)
+    // The ready pick would give a line; the throwing getter must cost only that line.
+    const tools = subagentTools()
+    const event = { tools }
+    Object.defineProperty(event, "sessionID", { get() { throw Error("boom") } })
+    await assert.doesNotReject(r.h.hooks.get("context")(event))
+    assert.equal(tools.subagent.input.properties.model.description, `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE}`)
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(pickID)}`, "the line returns on a readable step")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
