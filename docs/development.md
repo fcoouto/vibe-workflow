@@ -385,6 +385,16 @@ a restart loses them, even though a stored pick can still be rated. Only picks c
 the current process can be linked. The design is
 `docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
 
+The final review added these rules. A child can be sent new work, so each dispatch of a child
+replaces its link: a ready pick stays pending, a pick whose run never finished can be linked
+again, and a finish counts for the latest dispatch only. A finish seen before a dispatch counts
+only for a child never dispatched before (a synchronous run ends before its link). The newest
+pick is the last one made, by the book's order; the creation time serves expiry only. A pick
+whose model reference is not a plain identifier (`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$`) is
+never named in the line, though it stays rateable. A deleted session's picks stay rateable but
+are never linked again. The context hook and each subscribed event have their own guard, and
+only the two execution events count as a finish.
+
 The first live qualification **failed** on 30 November 2026 (OpenCode 2.3.2, isolated
 `scripts/live_check.py --prompt`, Smart Router on, user's logins). One prompt combined both
 phases because isolated mode gives each prompt a separate session. The agent selected
