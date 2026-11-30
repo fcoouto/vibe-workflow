@@ -401,7 +401,20 @@ the same date and OpenCode version also **failed**. One prompt combined both pha
 Before and after feedback recorded rating 4, the agent quoted the same `model` description,
 including the model and router notes but no `vibe-workflow: ready to rate:` line. The first
 subagent call failed validation, and the next dispatched the child. Both sessions were deleted.
-Delivery and clearing remain unqualified; other models and client versions are unverified.
+
+An instrumented diagnostic on the same date traced a rateable local pick, its child link, the
+child finish event, and the reminder appended to the parent tool schema. The agent omitted that
+line from its quote after constructing a description in a shell command. The quote probes
+therefore measured recall, not delivery; the trace alone did not establish what the model saw.
+
+A subsequent isolated behavioral probe on OpenCode 2.3.2 **passed**. Asked to use Smart Router,
+dispatch a child, follow tool instructions and report any post-finish instruction, the coordinator
+selected `claude-agent/haiku#high` for pick `862641cee24a6e1e`. The child reported 247 lines.
+Without an explicit request to rate, the coordinator recorded rating 5 and quoted:
+`vibe-workflow: ready to rate: 862641cee24a6e1e (claude-agent/haiku, implementation). Rate each finished subagent's work once with smart_router_feedback.`
+The run recorded a real feedback card and deleted both sessions. The coordinator also read this
+development file, including the earlier qualification notes, before selecting. This one run
+does not independently prove clearing; other models and client versions remain unverified.
 
 ## Steering
 
