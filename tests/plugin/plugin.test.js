@@ -2251,6 +2251,8 @@ test("the session's own worktree is excluded even when its workdir points elsewh
   assert.ok(!skill.result.includes(a), skill.result)
 })
 
+// Rating reminder on the subagent tool's model description, after the model and router notes. The host hands the
+// context hook a fresh schema per step; each helper call makes one.
 // Rating reminder: a host whose execute.after hook and event stream the test drives directly.
 function eventStream() {
   const subscribers = []
@@ -2281,38 +2283,40 @@ async function reminded(body = picking(), models = listed(info(), otherModel), e
   await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
   return { ...f, after, emit: events.emit }
 }
-// A tools object shaped as the host hands it to the context hook; each call gets its own copy of the schema.
-const feedbackTools = (description) => ({ smart_router_feedback: { input: { properties: { pick_id: { type: "string", description } } } } })
+const BASE = "The model the subagent runs on."
+const subagentTools = (description = BASE) => ({ subagent: { input: { properties: { model: { type: "string", description } } } } })
 const readyLine = (pickID) => `vibe-workflow: ready to rate: ${pickID} (openai/gpt-x, review). ` +
   "Rate each finished subagent's work once with smart_router_feedback."
-// The pick_id description the context hook leaves for one session's step.
-async function reminderOf(r, sessionID, tools = feedbackTools(r.base)) {
+// The model description one context step leaves for a session.
+async function reminderOf(r, sessionID, tools = subagentTools()) {
   await r.h.hooks.get("context")({ sessionID, tools })
-  return tools.smart_router_feedback.input.properties.pick_id.description
+  return tools.subagent.input.properties.model.description
 }
 // A subagent tool result: execute.after for a completed subagent dispatched with `model`.
 async function dispatch(r, { sessionID = "ses_parent", model = "openai/gpt-x#high", child = "ses_child" } = {}) {
   for (const handler of r.after) await handler({ tool: "subagent", status: "completed", sessionID, input: { model },
     result: { content: [{ type: "text", text: `Started subagent.\nsessionID: ${child}` }] } })
 }
-// The plugin's own pick_id description, read before any context step has changed it.
+// The description with the notes alone, as a step with nothing pending leaves it.
 async function withBase(r) {
-  r.base = r.h.tools.get("smart_router_feedback").input.properties.pick_id.description
-  assert.equal(typeof r.base, "string")
+  r.base = await reminderOf(r, "ses_idle")
+  assert.equal(r.base, `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE}`)
   return r
 }
 
-test("a finished subagent puts its pick in the pick_id description, once, for its session only", async () => {
+test("a finished subagent puts its pick on the model description after the notes, once, for its session only", async () => {
   const r = await withBase(await reminded())
   try {
     const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
     await dispatch(r)
     assert.equal(await reminderOf(r, "ses_parent"), r.base, "a child still running is not ready")
     await r.emit("session.execution.succeeded", "ses_child")
-    const tools = feedbackTools(r.base)
+    const tools = subagentTools()
     assert.equal(await reminderOf(r, "ses_parent", tools), `${r.base} ${readyLine(pickID)}`)
     assert.equal(await reminderOf(r, "ses_parent", tools), `${r.base} ${readyLine(pickID)}`, "no duplicate line")
     assert.equal(await reminderOf(r, "ses_other"), r.base, "another session gets no line")
+    assert.doesNotMatch(r.h.tools.get("smart_router_feedback").input.properties.pick_id.description, /ready to rate/,
+      "the pick_id description is left as registered")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
@@ -2359,7 +2363,8 @@ test("turning Smart Router off or deleting the parent session clears the reminde
     await off.emit("session.execution.succeeded", "ses_child")
     assert.match(await reminderOf(off, "ses_parent"), /ready to rate/)
     await preference(off.root, false)
-    assert.equal(await reminderOf(off, "ses_parent"), off.base)
+    // The router note goes with Smart Router; the model note stays for an onboarded project.
+    assert.equal(await reminderOf(off, "ses_parent"), `${BASE} ${MODEL_NOTE}`)
   } finally { await off.cleanup?.(); await rm(off.root, { recursive: true }) }
   const deleted = await withBase(await reminded())
   try {
@@ -2388,18 +2393,64 @@ test("a failed child run is ready too; an unlinked model or an unknown child cha
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
-test("event.tools without the feedback schema, or with a non-string description, changes nothing and does not throw", async () => {
+test("the line appears without onboarding notes, and the notes keep their text and order", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE} ${readyLine(pickID)}`)
+    await preference(r.root, "{")
+    assert.equal(await reminderOf(r, "ses_parent"), `${BASE} ${readyLine(pickID)}`)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("event.tools without the subagent model, or with a non-string description, changes nothing and does not throw", async () => {
   const r = await withBase(await reminded())
   try {
     await dispatch(r)
     await r.emit("session.execution.succeeded", "ses_child")
     await r.h.hooks.get("context")({ sessionID: "ses_parent", tools: {} })
     await r.h.hooks.get("context")({ sessionID: "ses_parent" })
-    const weird = { smart_router_feedback: { input: { properties: { pick_id: { description: 5 } } } } }
+    const weird = { subagent: { input: { properties: { model: { description: 5 } } } } }
     await r.h.hooks.get("context")({ sessionID: "ses_parent", tools: weird })
-    assert.equal(weird.smart_router_feedback.input.properties.pick_id.description, 5)
+    assert.equal(weird.subagent.input.properties.model.description, 5)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
+
+test("a throwing feedback schema getter does not stop the model note or the line", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    const tools = { ...subagentTools(), smart_router_feedback: { input: { properties: { pick_id: { get description() { throw Error("boom") } } } } } }
+    assert.equal(await reminderOf(r, "ses_parent", tools), `${r.base} ${readyLine(pickID)}`)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+// Feedback answers come from reply.json, so one test can answer a rating differently from the one before it.
+const replying = `import json, sys
+from pathlib import Path
+sys.stdin.read()
+if "--feedback" in sys.argv:
+    print(Path("reply.json").read_text())
+else:
+    print(Path("answer.json").read_text())
+`
+// A selection whose only model is a different one, so the 64 evicting picks are never candidates for openai/gpt-x.
+const evictor = { ...picked, route: picked.alternatives[0], alternatives: [] }
+// Rates a pick, then selects 64 more so the book evicts it; the pick is now only in storage.
+async function rateThenEvict(r) {
+  await writeFile(join(r.root, "reply.json"), '{"state":"recorded"}')
+  const target = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+  assert.deepEqual(await rate(r, { pick_id: target, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+  await writeFile(join(r.root, "answer.json"), JSON.stringify(evictor))
+  for (let n = 0; n < 64; n += 1) await r.execute(undefined, "ses_parent")
+  await writeFile(join(r.root, "answer.json"), JSON.stringify(picked))
+  await writeFile(join(r.root, "reply.json"), '{"state":"failed"}')
+  return target
+}
 
 test("a rated pick stays out of later dispatches after many unknown pick IDs", async () => {
   const r = await withBase(await reminded())
@@ -2431,39 +2482,6 @@ test("a rated pick stays out of later dispatches after its session is deleted", 
     assert.equal(await reminderOf(r, "ses_parent"), r.base, "a deleted session's rated pick must not come back")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
-
-test("a throwing feedback schema getter does not stop the subagent model note", async () => {
-  const r = await withBase(await reminded())
-  try {
-    const tools = { subagent: { input: { properties: { model: { description: "The model." } } } },
-      smart_router_feedback: { input: { properties: { pick_id: { get description() { throw Error("boom") } } } } } }
-    await r.h.hooks.get("context")({ sessionID: "ses_parent", tools })
-    assert.match(tools.subagent.input.properties.model.description, /vibe-workflow: your human partner asks you to set the subagent tool/)
-  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
-})
-
-// Feedback answers come from reply.json, so one test can answer a rating differently from the one before it.
-const replying = `import json, sys
-from pathlib import Path
-sys.stdin.read()
-if "--feedback" in sys.argv:
-    print(Path("reply.json").read_text())
-else:
-    print(Path("answer.json").read_text())
-`
-// A selection whose only model is a different one, so the 64 evicting picks are never candidates for openai/gpt-x.
-const evictor = { ...picked, route: picked.alternatives[0], alternatives: [] }
-// Rates a pick, then selects 64 more so the book evicts it; the pick is now only in storage.
-async function rateThenEvict(r) {
-  await writeFile(join(r.root, "reply.json"), '{"state":"recorded"}')
-  const target = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
-  assert.deepEqual(await rate(r, { pick_id: target, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
-  await writeFile(join(r.root, "answer.json"), JSON.stringify(evictor))
-  for (let n = 0; n < 64; n += 1) await r.execute(undefined, "ses_parent")
-  await writeFile(join(r.root, "answer.json"), JSON.stringify(picked))
-  await writeFile(join(r.root, "reply.json"), '{"state":"failed"}')
-  return target
-}
 
 test("a pick reloaded from storage is never a dispatch candidate, even when its repeat rating fails", async () => {
   const r = await withBase(await reminded(replying, undefined, { storage: memoryStorage() }))

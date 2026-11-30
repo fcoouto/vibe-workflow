@@ -372,10 +372,12 @@ may still keep what it typed, such as a comment.
 When a `subagent` dispatch names a model from an open, rateable pick in the same session,
 the plugin links the child to that pick. A `session.execution.succeeded` or
 `session.execution.failed` event for the child marks the pick ready. On later steps, the
-`context` hook appends up to three ready picks to the `smart_router_feedback` `pick_id`
-parameter description, newest finish first. The parameter schema is used because it reaches
-the model without another turn or tool call, including through the `claude-agent` bridge.
-The pick answer no longer contains `feedback_hint`.
+`context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
+description, after the model and router notes, newest finish first. The parameter schema is
+used because it reaches the model without another turn or tool call, including through the
+`claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description,
+because a Code Mode `search` reads the tool's description and never the edited schema (see the
+live result below). The pick answer no longer contains `feedback_hint`.
 
 A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
 or deletion of the parent session clears the reminder. Links and ready marks are in memory:

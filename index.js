@@ -676,32 +676,28 @@ export default {
       description: "Run a full security review of this project.",
       line: "Use the vibe-security-review skill for a full review.",
     })
-    // The host may hand the same schema object to every step, so strip the note before deciding to add it.
+    // The ready-to-rate line for a session's pending picks, or null. Never throws, so it cannot stop the model note.
+    function readyLine(sessionID) {
+      try { return typeof sessionID === "string" ? reminderLine(reminder.pending(sessionID)) : null } catch { return null }
+    }
+    // The host may hand the same schema object to every step, so the notes and any earlier line are stripped before
+    // the description is rebuilt once: bare text, notes, then the ready-to-rate line when a pick is pending.
     async function noteModel(event, routerOn) {
       const model = event?.tools?.subagent?.input?.properties?.model
       if (typeof model?.description !== "string") return
-      const bare = model.description.replace(` ${ROUTER_NOTE}`, "").replace(` ${MODEL_NOTE}`, "")
+      const at = model.description.indexOf(` ${REMINDER_PREFIX}`)
+      const bare = (at === -1 ? model.description : model.description.slice(0, at))
+        .replace(` ${ROUTER_NOTE}`, "").replace(` ${MODEL_NOTE}`, "")
       const on = !closed && await onboarded()
       // Cleanup may run while settings are read; after it, the schema is no longer ours to touch.
       if (closed) return
-      const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "")
+      const line = readyLine(event.sessionID)
+      const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (line ? ` ${line}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
-    }
-    // The rating reminder rides on the feedback tool's pick_id description, rebuilt on every step as noteModel does.
-    function notePick(event) {
-      const pickID = event?.tools?.smart_router_feedback?.input?.properties?.pick_id
-      if (typeof pickID?.description !== "string") return
-      const at = pickID.description.indexOf(` ${REMINDER_PREFIX}`)
-      const bare = at === -1 ? pickID.description : pickID.description.slice(0, at)
-      const line = typeof event.sessionID === "string" ? reminderLine(reminder.pending(event.sessionID)) : null
-      const wanted = bare + (line ? ` ${line}` : "")
-      try { if (pickID.description !== wanted) pickID.description = wanted } catch {}
     }
     await ctx.session.hook("context", async (event) => {
       if (closed) return
       const { state } = await inspectRouter()
-      // A reminder failure must never stop the model note below, so the whole reminder step is isolated.
-      try { notePick(event) } catch {}
       await noteModel(event, state === "on")
     })
     // HTTP transport fallback; the websocket transport only reports through the event above.
