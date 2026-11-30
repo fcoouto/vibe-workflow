@@ -285,14 +285,21 @@ export default {
       if (book.size > MAX_PICKS) book.delete(book.keys().next().value)
       if (picks.size > MAX_NOTICE_SESSIONS) picks.delete(picks.keys().next().value)
     }
-    // A pick is open for the rating reminder only if this process selected it (`local`), it is rateable, unexpired and
-    // not settled. A pick loaded from storage is never open, so eviction, reload or deletion cannot revive a rated pick.
+    // A pick is open for the rating reminder only if this process selected it and its session was not deleted since
+    // (`local`), and it is rateable, unexpired and not settled. A pick loaded from storage is never open, so eviction,
+    // reload or deletion cannot revive a rated pick.
     const openPick = (sessionID, pickID) => {
       const pick = picks.get(sessionID)?.get(pickID)
       return Boolean(pick?.local && pick.rateable && !pick.settled && Date.now() - pick.t <= PICK_TTL_MS)
     }
     // Subagent links and ready marks for the rating reminder; memory only.
     const reminder = createRatingReminder({ open: openPick })
+    // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
+    // link one when it completes afterwards.
+    const forgetSession = (sessionID) => {
+      for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
+      reminder.forgetSession(sessionID)
+    }
     let closed = false
     const project = createProjectSettings(directory)
     // The only read of Smart Router's setting: observing off forgets picks here, so no path can skip it.
@@ -467,7 +474,7 @@ export default {
         try {
           const sessionID = event?.data?.sessionID
           if (typeof sessionID !== "string") continue
-          if (event.type === "session.deleted") reminder.forgetSession(sessionID)
+          if (event.type === "session.deleted") forgetSession(sessionID)
           else if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed") {
             reminder.finished(sessionID)
           }

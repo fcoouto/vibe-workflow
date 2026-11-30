@@ -2567,6 +2567,19 @@ test("a rated pick stays out of later dispatches after its session is deleted", 
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
+test("a dispatch that completes after its session was deleted links nothing, and the pick is still rateable", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pick_id = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await r.emit("session.deleted", "ses_parent")
+    // The subagent call was still outstanding when the session went; its callback and the child's finish come late.
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "a deleted session's unrated pick must not be linked")
+    assert.deepEqual(await rate(r, { pick_id, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
 test("a pick reloaded from storage is never a dispatch candidate, even when its repeat rating fails", async () => {
   const r = await withBase(await reminded(replying, undefined, { storage: memoryStorage() }))
   try {
