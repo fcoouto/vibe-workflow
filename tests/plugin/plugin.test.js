@@ -2271,11 +2271,12 @@ function eventStream() {
   }
   return { subscribe, emit }
 }
-async function reminded(body = picking(), models = listed(info(), otherModel)) {
+async function reminded(body = picking(), models = listed(info(), otherModel), extra = {}) {
   const after = [], events = eventStream()
   const f = await fixture(body, models, {
     tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } },
     event: { subscribe: events.subscribe },
+    ...extra,
   })
   await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
   return { ...f, after, emit: events.emit }
@@ -2438,5 +2439,58 @@ test("a throwing feedback schema getter does not stop the subagent model note", 
       smart_router_feedback: { input: { properties: { pick_id: { get description() { throw Error("boom") } } } } } }
     await r.h.hooks.get("context")({ sessionID: "ses_parent", tools })
     assert.match(tools.subagent.input.properties.model.description, /vibe-workflow: your human partner asks you to set the subagent tool/)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+// Feedback answers come from reply.json, so one test can answer a rating differently from the one before it.
+const replying = `import json, sys
+from pathlib import Path
+sys.stdin.read()
+if "--feedback" in sys.argv:
+    print(Path("reply.json").read_text())
+else:
+    print(Path("answer.json").read_text())
+`
+// A selection whose only model is a different one, so the 64 evicting picks are never candidates for openai/gpt-x.
+const evictor = { ...picked, route: picked.alternatives[0], alternatives: [] }
+// Rates a pick, then selects 64 more so the book evicts it; the pick is now only in storage.
+async function rateThenEvict(r) {
+  await writeFile(join(r.root, "reply.json"), '{"state":"recorded"}')
+  const target = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+  assert.deepEqual(await rate(r, { pick_id: target, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+  await writeFile(join(r.root, "answer.json"), JSON.stringify(evictor))
+  for (let n = 0; n < 64; n += 1) await r.execute(undefined, "ses_parent")
+  await writeFile(join(r.root, "answer.json"), JSON.stringify(picked))
+  await writeFile(join(r.root, "reply.json"), '{"state":"failed"}')
+  return target
+}
+
+test("a pick reloaded from storage is never a dispatch candidate, even when its repeat rating fails", async () => {
+  const r = await withBase(await reminded(replying, undefined, { storage: memoryStorage() }))
+  try {
+    const target = await rateThenEvict(r)
+    assert.deepEqual(await rate(r, { pick_id: target, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "failed" })
+    await dispatch(r, { child: "ses_child_2" })
+    await r.emit("session.execution.succeeded", "ses_child_2")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "a reloaded pick must not be reminded")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a pick reloaded from storage is never a dispatch candidate while its repeat rating is in flight", async () => {
+  const r = await withBase(await reminded(replying, undefined, { storage: memoryStorage() }))
+  try {
+    const target = await rateThenEvict(r)
+    // Hold the rating after the reload has put the pick back in the book, before the card is sent.
+    let release
+    const hold = new Promise((resolve) => { release = resolve })
+    r.h.ctx.session.get = async () => { await hold; return undefined }
+    const pending = rate(r, { pick_id: target, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent")
+    for (let n = 0; n < 20; n += 1) await new Promise((resolve) => setImmediate(resolve))
+    await dispatch(r, { child: "ses_child_2" })
+    await r.emit("session.execution.succeeded", "ses_child_2")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "an in-flight reload must not be reminded")
+    release()
+    assert.deepEqual(await pending, { state: "failed" })
+    assert.equal(await reminderOf(r, "ses_parent"), r.base)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })

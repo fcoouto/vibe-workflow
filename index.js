@@ -285,11 +285,11 @@ export default {
       if (book.size > MAX_PICKS) book.delete(book.keys().next().value)
       if (picks.size > MAX_NOTICE_SESSIONS) picks.delete(picks.keys().next().value)
     }
-    // A pick is open for the rating reminder while it is rateable, unexpired and not settled. The settled mark lives on
-    // the pick itself, so book eviction or session deletion can never make a rated pick open again.
+    // A pick is open for the rating reminder only if this process selected it (`local`), it is rateable, unexpired and
+    // not settled. A pick loaded from storage is never open, so eviction, reload or deletion cannot revive a rated pick.
     const openPick = (sessionID, pickID) => {
       const pick = picks.get(sessionID)?.get(pickID)
-      return Boolean(pick?.rateable && !pick.settled && Date.now() - pick.t <= PICK_TTL_MS)
+      return Boolean(pick?.local && pick.rateable && !pick.settled && Date.now() - pick.t <= PICK_TTL_MS)
     }
     // Subagent links and ready marks for the rating reminder; memory only.
     const reminder = createRatingReminder({ open: openPick })
@@ -533,6 +533,8 @@ export default {
               rateable: sized && answer.below_level !== true && refs.size > 0, refs }
             remember(sessionID, pickID, pick)
             storePick(pickID, { v: 1, ...pick, refs: [...refs] })
+            // In memory only, after the stored record was built: a reloaded pick never carries it.
+            pick.local = true
           }
         }
         return { content: JSON.stringify({ ...withModelRef(answer), ...pickFields, notice }) }
