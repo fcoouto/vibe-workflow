@@ -1428,7 +1428,7 @@ const rate = (f, input, sessionID = "ses_test") =>
 const pickOf = async (f) => JSON.parse((await f.execute()).content).pick_id
 const sentFeedback = async (f) => JSON.parse(await readFile(join(f.root, "feedback-stdin"), "utf8"))
 
-test("a selected pick carries a pick_id and the feedback hint; no selection carries neither", async () => {
+test("a selected pick carries a pick_id and no feedback hint; no selection carries neither", async () => {
   const f = await pickFixture()
   try {
     const answer = JSON.parse((await f.execute()).content)
@@ -1638,7 +1638,7 @@ const cardFor = (f, input, sessionID) =>
   f.h.tools.get("smart_router_feedback").execute(input, { signal: new AbortController().signal, sessionID })
     .then((r) => JSON.parse(r.content))
 
-test("a selection without a session still gets a pick_id and the hint, and its card is ignored", async () => {
+test("a selection without a session still gets a pick_id and no hint, and its card is ignored", async () => {
   const f = await pickFixture()
   try {
     const answer = await selectWithoutSession(f)
@@ -2377,6 +2377,33 @@ test("turning Smart Router off or deleting the parent session clears the reminde
     await deleted.emit("session.deleted", "ses_parent")
     assert.equal(await reminderOf(deleted, "ses_parent"), deleted.base)
   } finally { await deleted.cleanup?.(); await rm(deleted.root, { recursive: true }) }
+})
+
+test("a ready pick that expires unrated leaves the description of a reused schema", async (t) => {
+  const r = await withBase(await reminded())
+  try {
+    const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    const tools = subagentTools()
+    assert.equal(await reminderOf(r, "ses_parent", tools), `${r.base} ${readyLine(pickID)}`)
+    const now = Date.now()
+    t.mock.method(Date, "now", () => now + WINDOW_MS + 1000)
+    assert.equal(await reminderOf(r, "ses_parent", tools), r.base, "no feedback call was needed to clear it")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a below-level pick is never reminded, even after its subagent finishes", async () => {
+  const r = await withBase(await reminded())
+  try {
+    await writeFile(join(r.root, "answer.json"), JSON.stringify(belowPick(2)))
+    const answer = JSON.parse((await r.execute(undefined, "ses_parent")).content)
+    assert.match(answer.pick_id, /^[0-9a-f]{16}$/)
+    await dispatch(r)
+    assert.equal(await reminderOf(r, "ses_parent"), r.base)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
 test("a failed child run is ready too; an unlinked model or an unknown child changes nothing", async () => {
