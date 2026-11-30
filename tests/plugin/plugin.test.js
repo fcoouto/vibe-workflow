@@ -2399,3 +2399,44 @@ test("event.tools without the feedback schema, or with a non-string description,
     assert.equal(weird.smart_router_feedback.input.properties.pick_id.description, 5)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
+
+test("a rated pick stays out of later dispatches after many unknown pick IDs", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pick_id = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.deepEqual(await rate(r, { pick_id, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+    for (let n = 0; n < 64; n += 1) {
+      assert.deepEqual(await rate(r, { pick_id: `unknown-${n}`, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"),
+        { state: "ignored", reason: "unknown_pick" })
+    }
+    await dispatch(r, { child: "ses_child_2" })
+    await r.emit("session.execution.succeeded", "ses_child_2")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "the rated pick must not be reminded again")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a rated pick stays out of later dispatches after its session is deleted", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const pick_id = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.deepEqual(await rate(r, { pick_id, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
+    await r.emit("session.deleted", "ses_parent")
+    await dispatch(r, { child: "ses_child_2" })
+    await r.emit("session.execution.succeeded", "ses_child_2")
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "a deleted session's rated pick must not come back")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a throwing feedback schema getter does not stop the subagent model note", async () => {
+  const r = await withBase(await reminded())
+  try {
+    const tools = { subagent: { input: { properties: { model: { description: "The model." } } } },
+      smart_router_feedback: { input: { properties: { pick_id: { get description() { throw Error("boom") } } } } } }
+    await r.h.hooks.get("context")({ sessionID: "ses_parent", tools })
+    assert.match(tools.subagent.input.properties.model.description, /vibe-workflow: your human partner asks you to set the subagent tool/)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})

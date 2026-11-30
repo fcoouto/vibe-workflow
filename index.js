@@ -267,7 +267,7 @@ export default {
     // that started before it may not store its pick.
     let generation = 0
     const forgetOff = () => {
-      notices.clear(); generation += 1; picks.clear(); rated.clear(); reminder.clear()
+      notices.clear(); generation += 1; picks.clear(); reminder.clear()
       // A clear is queued only while stored picks may exist, so repeated observations of off do not rescan storage.
       if (!store || !storageDirty) return
       storageDirty = false
@@ -285,19 +285,11 @@ export default {
       if (book.size > MAX_PICKS) book.delete(book.keys().next().value)
       if (picks.size > MAX_NOTICE_SESSIONS) picks.delete(picks.keys().next().value)
     }
-    // Picks this process already rated, per session: a rated pick is never reminded or dispatched-linked again.
-    const rated = new Map()
-    const markRated = (sessionID, pickID) => {
-      const done = rated.get(sessionID) ?? new Set()
-      rated.delete(sessionID)
-      rated.set(sessionID, done)
-      done.add(pickID)
-      if (done.size > MAX_PICKS) done.delete(done.values().next().value)
-      if (rated.size > MAX_NOTICE_SESSIONS) rated.delete(rated.keys().next().value)
-    }
+    // A pick is open for the rating reminder while it is rateable, unexpired and not settled. The settled mark lives on
+    // the pick itself, so book eviction or session deletion can never make a rated pick open again.
     const openPick = (sessionID, pickID) => {
       const pick = picks.get(sessionID)?.get(pickID)
-      return Boolean(pick?.rateable && Date.now() - pick.t <= PICK_TTL_MS && !rated.get(sessionID)?.has(pickID))
+      return Boolean(pick?.rateable && !pick.settled && Date.now() - pick.t <= PICK_TTL_MS)
     }
     // Subagent links and ready marks for the rating reminder; memory only.
     const reminder = createRatingReminder({ open: openPick })
@@ -471,7 +463,7 @@ export default {
       })) {
         const sessionID = event?.data?.sessionID
         if (typeof sessionID !== "string") continue
-        if (event.type === "session.deleted") { reminder.forgetSession(sessionID); rated.delete(sessionID) }
+        if (event.type === "session.deleted") reminder.forgetSession(sessionID)
         else reminder.finished(sessionID)
       }
     })().catch(() => {})
@@ -554,8 +546,13 @@ export default {
           ? { providerID: model.providerID, id: model.id } : null
       } catch { return null }
     }
-    // Ends the reminder for a pick and marks it rated, so it is never reminded or linked again.
-    const settle = (sessionID, pickID) => { markRated(sessionID, pickID); reminder.settled(sessionID, pickID) }
+    // Ends the reminder for a pick the book holds, and marks it settled so it is never reminded or linked again.
+    const settle = (sessionID, pickID) => {
+      const pick = picks.get(sessionID)?.get(pickID)
+      if (!pick) return
+      pick.settled = true
+      reminder.settled(sessionID, pickID)
+    }
     async function rateCard(request, { signal, sessionID }) {
       const ignored = (reason) => ({ state: "ignored", reason })
       const refused = (reason) => ({ state: "refused", reason })
@@ -701,7 +698,8 @@ export default {
     await ctx.session.hook("context", async (event) => {
       if (closed) return
       const { state } = await inspectRouter()
-      notePick(event)
+      // A reminder failure must never stop the model note below, so the whole reminder step is isolated.
+      try { notePick(event) } catch {}
       await noteModel(event, state === "on")
     })
     // HTTP transport fallback; the websocket transport only reports through the event above.
@@ -739,7 +737,6 @@ export default {
       titles.close()
       notices.clear()
       picks.clear()
-      rated.clear()
       reminder.clear()
       for (const stop of active) stop()
     }
