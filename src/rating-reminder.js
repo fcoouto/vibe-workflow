@@ -5,6 +5,7 @@ const MAX_SESSIONS = 128
 const MAX_EARLY = 256
 const MAX_SEEN = 256
 const CHILD = /sessionID: (ses_[A-Za-z0-9_-]+)/
+const MODEL_REF = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$/
 
 // The first child session named in a string, or in a tool result's `content`: a string or text parts, the shapes
 // `src/advice.js` writes to. Null when none is named.
@@ -19,10 +20,14 @@ export function childSession(result) {
   return null
 }
 
-// The reminder text for the first three picks, newest first as given. Null when nothing is ready.
+// The reminder text for the first three picks, newest first as given. Null when nothing is ready. The line is read as
+// an instruction, and a host catalog may hold a model ID with spaces and punctuation, so a pick whose model reference
+// is not a plain identifier is left out: it stays rateable, it is only never named here.
 export function reminderLine(items) {
-  if (!Array.isArray(items) || items.length === 0) return null
-  const shown = items.slice(0, SHOWN).map(({ pickID, modelRef, workKind }) => `${pickID} (${modelRef}, ${workKind})`)
+  if (!Array.isArray(items)) return null
+  const shown = items.filter(({ modelRef }) => typeof modelRef === "string" && MODEL_REF.test(modelRef)).slice(0, SHOWN)
+    .map(({ pickID, modelRef, workKind }) => `${pickID} (${modelRef}, ${workKind})`)
+  if (shown.length === 0) return null
   return `${REMINDER_PREFIX}${shown.join("; ")}. Rate each finished subagent's work once with smart_router_feedback.`
 }
 
