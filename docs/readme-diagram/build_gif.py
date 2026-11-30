@@ -7,8 +7,8 @@ Run from the repository root (needs the impeccable skill and ImageMagick 7):
     python3 -B docs/readme-diagram/build_gif.py partners   # one diagram
     python3 -B docs/readme-diagram/build_gif.py social     # assets/social-preview.png (upload it in GitHub settings)
 
-Each step in a page's STATES is captured at 2x and held. workflow.gif crossfades between steps, with its title row
-cutting instantly as real titles do; partners.gif cuts like real check output. Corners are rounded for GitHub's
+Each step in a page's STATES is captured at 2x and held. workflow.gif and router.gif crossfade between steps, with
+their top row cutting instantly as real titles do; partners.gif cuts like real check output. Corners are rounded for GitHub's
 light theme.
 """
 import shutil
@@ -24,6 +24,7 @@ DIAGRAMS = {
     # page: (height, hold per step in centiseconds, crossfade frames, height of the row that cuts instantly)
     "workflow": (836, [130, 190, 110, 130, 130, 190, 260], 3, 210),
     "partners": (872, [90, 70, 70, 240, 280], 0, 0),
+    "router": (932, [220, 240, 260, 280, 280], 1, 200),
 }
 
 

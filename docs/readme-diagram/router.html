@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>Vibe Workflow: how Smart Router picks and learns</title>
+<style>
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin.woff2") format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 200 800; src: url("assets/fonts/manrope-latin-ext.woff2") format("woff2"); unicode-range: U+0100-024F; }
+:root {
+  --ink: #0b1019; --panel: #121925; --line: #263042; --chip: #1a2230;
+  --text: #f1f4f8; --muted: #9eabbe; --faint: #5d6a7e; --amber: #f9b54c; --amber-ink: #2a1c05;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 800px; height: 466px; background: var(--ink); overflow: hidden; }
+body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+.frame { padding: 34px 40px 0; height: 100%; }
+
+/* The request the agent hands off */
+.chat { display: flex; align-items: center; gap: 14px; height: 58px; padding: 0 20px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 10px 24px -12px rgb(0 0 0 / .7); }
+.chat svg { flex: none; color: var(--muted); }
+.ask { font-size: 17px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+.where { margin-left: auto; font-size: 13px; color: var(--muted); }
+
+/* The four steps */
+.track { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 26px; }
+.rail { position: absolute; left: 12.5%; right: 12.5%; top: 8px; height: 3px; background: var(--line); border-radius: 2px; }
+.rail b { position: absolute; inset: 0 auto 0 0; width: var(--fill); background: var(--text); border-radius: 2px; }
+.step { display: flex; flex-direction: column; align-items: center; opacity: .42; }
+.step.past, .step.now { opacity: 1; }
+.dot { width: 19px; height: 19px; border-radius: 50%; background: var(--ink); border: 3px solid var(--line); position: relative; z-index: 1; }
+.past .dot { background: var(--text); border-color: var(--text); }
+.now .dot { border-color: var(--text); box-shadow: 0 0 0 6px rgb(241 244 248 / .12); }
+.now.key .dot { border-color: var(--amber); background: var(--amber); box-shadow: 0 0 0 6px rgb(249 181 76 / .18); }
+.step span { font-size: 14px; font-weight: 800; letter-spacing: -.01em; margin-top: 9px; }
+
+/* What the current step decides */
+.card { margin-top: 22px; height: 240px; padding: 20px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.card.key { border-color: var(--amber); background: rgb(249 181 76 / .06); }
+h2 { font-size: 21px; font-weight: 800; letter-spacing: -.02em; }
+p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.chip { font-size: 13px; font-weight: 700; padding: 6px 11px; border-radius: 8px; background: var(--chip); border: 1px solid var(--line); white-space: nowrap; }
+.chip.on { background: var(--text); color: var(--ink); border-color: var(--text); }
+.chip.amber { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); }
+.arrow { color: var(--faint); font-weight: 800; }
+.rows { margin-top: 14px; display: grid; gap: 8px; }
+.row { display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 14px; border-radius: 10px; background: var(--chip); border: 1px solid var(--line); font-size: 14px; font-weight: 700; }
+.row.first { border-color: var(--text); }
+.row .n { width: 18px; color: var(--faint); font-weight: 800; }
+.row .note { margin-left: auto; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.stars { font-size: 22px; letter-spacing: 3px; color: var(--amber); }
+.stars i { font-style: normal; color: var(--line); }
+</style>
+<body>
+<main class="frame">
+  <div class="chat" role="img" aria-label="A request your agent hands to a subagent">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+    <span class="ask" id="ask"></span>
+    <span class="where">Smart Router</span>
+  </div>
+  <div class="track">
+    <div class="rail"><b></b></div>
+    <div class="step"><span class="dot"></span><span>Level</span></div>
+    <div class="step"><span class="dot"></span><span>Pick</span></div>
+    <div class="step"><span class="dot"></span><span>Balance</span></div>
+    <div class="step key"><span class="dot"></span><span>Rate</span></div>
+  </div>
+  <section class="card" id="card"></section>
+</main>
+<script>
+const FIRST = "Review my staged changes for missing tests"
+const NEXT = "Review the retry logic before I merge"
+// Each state: the request, the current step (4 means every step is done), and the card.
+const STATES = [
+  [FIRST, 0, `<h2>Size the task</h2>
+    <p>Review work starts at level 2. More files, a vaguer ask or a riskier change can raise it.</p>
+    <div class="rows"><div class="row"><span class="n">1</span>Small, exact changes</div>
+    <div class="row first"><span class="n">2</span>Reviews and investigations<span class="note">this task: review, 3+ files, shared code</span></div>
+    <div class="row"><span class="n">3</span>Plans and critical changes</div></div>`],
+  [FIRST, 1, `<h2>Pick a model that clears the bar</h2>
+    <p>Only models from plans you already have that are strong enough for level 2.</p>
+    <div class="chips"><span class="chip">Effort: high</span><span class="chip">Prefers a different lab than the code’s author</span></div>
+    <div class="rows"><div class="row"><span class="n">1</span>Claude plan<span class="note">clears level 2</span></div>
+    <div class="row"><span class="n">2</span>ChatGPT plan<span class="note">clears level 2, nearly equal</span></div></div>`],
+  [FIRST, 2, `<h2>Balance your plans</h2>
+    <p>Of near-equal picks, use the allowance that would reset unused, unless that plan is low. No extra spend.</p>
+    <div class="rows"><div class="row first"><span class="n">1</span>ChatGPT plan<span class="note">allowance resets unused in 2 hours</span></div>
+    <div class="row"><span class="n">2</span>Claude plan<span class="note">plenty left this week</span></div></div>`],
+  [FIRST, 3, `<h2>Your agent rates the work</h2>
+    <p>When the subagent finishes, your agent rates it. You don’t have to. The card stays on your machine.</p>
+    <div class="chips"><span class="stars">★★★★<i>★</i></span><span class="arrow">→</span><span class="chip amber">Card saved</span></div>
+    <p style="margin-top:18px">A model never rates its own work. Picks change only once ratings come from 3 sessions.</p>`],
+  [NEXT, 4, `<h2>The next pick is sharper</h2>
+    <p>Your agent’s ratings move a model up or down, only for similar work.</p>
+    <div class="chips"><span class="chip">Review</span><span class="arrow">→</span><span class="chip on">Tuned by your ratings</span></div>
+    <p style="margin-top:16px;color:var(--text);font-weight:700">The more you use it, the more the picks fit the work you do.</p>`],
+]
+const [ask, step, card] = STATES[Number(location.hash.slice(1)) || 0]
+document.getElementById("ask").textContent = ask
+const el = document.getElementById("card")
+el.innerHTML = card
+el.classList.toggle("key", step === 3)
+document.querySelector(".rail b").style.setProperty("--fill", `${(Math.min(step, 3) / 3) * 100}%`)
+document.querySelectorAll(".step").forEach((s, i) => {
+  s.classList.toggle("past", i < step)
+  s.classList.toggle("now", i === step)
+})
+</script>
+</body>
+</html>

@@ -47,8 +47,35 @@ Claude, ChatGPT, or OpenCode Go plan you already have.
 
 > Ask a subagent to review my staged changes for missing tests.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/router.gif" width="800" alt="Smart Router handles “Review my staged changes for missing tests” in four steps. Level: review work starts at level 2, between small exact changes and plans or critical changes. Pick: models from your plans that clear level 2, at high effort, preferring a different lab than the code’s author; a Claude plan and a ChatGPT plan are nearly equal. Balance: the ChatGPT plan can go first because its allowance would reset unused, at the same level and with no extra spend. Rate: your agent rates the finished work four of five stars and saves a card on your machine; picks change only once ratings come from 3 sessions. Next time, a similar review gets a pick tuned by those ratings." />
+</p>
+
+1. **Level.** Smart Router sizes the task. Reviews start at level 2; more
+   files, a vaguer ask or a riskier change can raise it.
+2. **Pick.** It suggests a model strong enough for that level, or the strongest
+   you have when none is. A reviewer comes from a different lab than the code’s
+   author when one qualifies.
+3. **Balance.** When two plans offer near-equal picks, the one whose allowance
+   would otherwise reset unused can go first, unless that plan is running low.
+   Only picks that clear the level are reordered.
+4. **Rate.** When the subagent finishes, your agent rates its work, so you don’t have to.
+   Once ratings come from 3 sessions, they tune later picks for similar work.
+   The more you use vibe-workflow, the more its picks fit the work you do.
+
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
+
+<details>
+<summary><strong>Guardrails</strong></summary>
+
+- A model never rates its own work.
+- Nothing changes until ratings come from at least 3 sessions.
+- Each session gets one vote per model and kind of work.
+- Smart Router keeps ratings on your machine and sends them nowhere.
+- Smart Router never spends money. It only suggests.
+
+</details>
 
 ## Ask the Council
 
