@@ -367,6 +367,33 @@ on any provider. A session gets one vote per model and kind of work, and can vot
 evict its old one. Smart Router sends nothing anywhere; cards stay in that file. A hosted coordinator's own transcript
 may still keep what it typed, such as a comment.
 
+## Rating reminder: what is known
+
+When a `subagent` dispatch names a model from an open, rateable pick in the same session,
+the plugin links the child to that pick. A `session.execution.succeeded` or
+`session.execution.failed` event for the child marks the pick ready. On later steps, the
+`context` hook appends up to three ready picks to the `smart_router_feedback` `pick_id`
+parameter description, newest finish first. The parameter schema is used because it reaches
+the model without another turn or tool call, including through the `claude-agent` bridge.
+The pick answer no longer contains `feedback_hint`.
+
+A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
+or deletion of the parent session clears the reminder. Links and ready marks are in memory:
+a restart loses them, even though a stored pick can still be rated. Only picks created in
+the current process can be linked. The design is
+`docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
+
+Live qualification **failed** on 30 November 2026 (OpenCode 2.3.2, isolated
+`scripts/live_check.py --prompt`, Smart Router on, user's logins). One prompt combined both
+phases because isolated mode gives each prompt a separate session. The agent selected
+`openai/gpt-6.1-terra#high`, dispatched it, and reported its 247-line count. The pick answer
+had no `feedback_hint`. Before and after recording rating 4, the agent quoted the same
+description: "The pick_id that smart_router_select returned for this subagent's model."
+The required ready-to-rate line was not observed. The agent retrieved the description through
+Code Mode `search`, so this does not establish whether the context hook modified a direct
+tool schema; the live delivery and clearing remain unqualified. The root and child sessions
+were deleted. Other models and client versions are unverified.
+
 ## Steering
 
 A coordinator may narrow a pick but not pin one. `excluded_models` takes a pick's `model_ref`, a catalog
