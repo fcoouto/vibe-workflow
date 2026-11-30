@@ -375,9 +375,9 @@ the plugin links the child to that pick. A `session.execution.succeeded` or
 `context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
 description, after the model and router notes, newest finish first. The parameter schema is
 used because it reaches the model without another turn or tool call, including through the
-`claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description,
-because a Code Mode `search` reads the tool's description and never the edited schema (see the
-live result below). The pick answer no longer contains `feedback_hint`.
+`claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
+after the Code Mode search result below did not show it. The pick answer no longer contains
+`feedback_hint`.
 
 A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
 or deletion of the parent session clears the reminder. Links and ready marks are in memory:
@@ -385,7 +385,7 @@ a restart loses them, even though a stored pick can still be rated. Only picks c
 the current process can be linked. The design is
 `docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
 
-Live qualification **failed** on 30 November 2026 (OpenCode 2.3.2, isolated
+The first live qualification **failed** on 30 November 2026 (OpenCode 2.3.2, isolated
 `scripts/live_check.py --prompt`, Smart Router on, user's logins). One prompt combined both
 phases because isolated mode gives each prompt a separate session. The agent selected
 `openai/gpt-6.1-terra#high`, dispatched it, and reported its 247-line count. The pick answer
@@ -393,8 +393,15 @@ had no `feedback_hint`. Before and after recording rating 4, the agent quoted th
 description: "The pick_id that smart_router_select returned for this subagent's model."
 The required ready-to-rate line was not observed. The agent retrieved the description through
 Code Mode `search`, so this does not establish whether the context hook modified a direct
-tool schema; the live delivery and clearing remain unqualified. The root and child sessions
-were deleted. Other models and client versions are unverified.
+tool schema. The root and child sessions were deleted.
+
+After moving the reminder to the direct `subagent` tool, a second isolated qualification on
+the same date and OpenCode version also **failed**. One prompt combined both phases. Pick
+`9cf8c1d7be6c3ee8` selected `openai/gpt-6.1-terra#high`; one child ran and reported 247 lines.
+Before and after feedback recorded rating 4, the agent quoted the same `model` description,
+including the model and router notes but no `vibe-workflow: ready to rate:` line. The first
+subagent call failed validation, and the next dispatched the child. Both sessions were deleted.
+Delivery and clearing remain unqualified; other models and client versions are unverified.
 
 ## Steering
 
