@@ -11,6 +11,8 @@ test("childSession reads the child session from a string or a tool result", () =
   assert.equal(childSession("Done (sessionID: ses_abc123). More text"), "ses_abc123")
   assert.equal(childSession({ content: [{ type: "text", text: "Done (sessionID: ses_abc123)." }] }), "ses_abc123")
   assert.equal(childSession({ content: [{ type: "image" }, { type: "text", text: "sessionID: ses_x9" }] }), "ses_x9")
+  assert.equal(childSession({ content: "Started subagent.\nsessionID: ses_str1" }), "ses_str1")
+  assert.equal(childSession({ content: "no session here" }), null)
   assert.equal(childSession("no session here"), null)
   assert.equal(childSession({ content: [{ type: "image" }] }), null)
   assert.equal(childSession({}), null)

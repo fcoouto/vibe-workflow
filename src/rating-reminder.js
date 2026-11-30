@@ -6,11 +6,13 @@ const MAX_EARLY = 256
 const MAX_SEEN = 256
 const CHILD = /sessionID: (ses_[A-Za-z0-9_-]+)/
 
-// The first child session named in a string, or in the text parts of a tool result. Null when none is named.
-export function childSession(text) {
-  if (typeof text === "string") return CHILD.exec(text)?.[1] ?? null
-  if (!Array.isArray(text?.content)) return null
-  for (const part of text.content) {
+// The first child session named in a string, or in a tool result's `content`: a string or text parts, the shapes
+// `src/advice.js` writes to. Null when none is named.
+export function childSession(result) {
+  const content = typeof result === "string" ? result : result?.content
+  if (typeof content === "string") return CHILD.exec(content)?.[1] ?? null
+  if (!Array.isArray(content)) return null
+  for (const part of content) {
     const found = typeof part?.text === "string" ? CHILD.exec(part.text) : null
     if (found) return found[1]
   }
