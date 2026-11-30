@@ -440,7 +440,8 @@ export default {
         claudeLimit(event)
       }
     })().catch(() => {})
-    // A subagent's dispatch links it to the newest open pick for its model; its run's end makes that pick ready.
+    // A subagent's dispatch links it to the newest open pick for its model, by the book's order; its run's end makes
+    // that pick ready.
     try {
       await ctx.tool.hook("execute.after", async (event) => {
         try {
@@ -453,7 +454,7 @@ export default {
           const ref = typeof model === "string" ? model.split("#")[0] : null
           const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
             .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
-            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind, t: pick.t }))
+            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind }))
           reminder.dispatched(sessionID, ref, child, candidates)
         } catch {}
       })

@@ -76,7 +76,8 @@ export function createRatingReminder({ open }) {
     }
     if (!Array.isArray(candidates)) return
     const picks = sessions.get(sessionID) ?? new Map()
-    const pick = [...candidates].sort((a, b) => b.t - a.t).find((item) => !picks.has(item.pickID))
+    // Candidates arrive oldest first, in the order the picks were made; creation times can tie, so they do not decide.
+    const pick = candidates.findLast((item) => !picks.has(item.pickID))
     if (!pick) return
     if (!sessions.has(sessionID)) {
       sessions.set(sessionID, picks)

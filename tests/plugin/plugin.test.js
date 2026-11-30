@@ -2395,6 +2395,19 @@ test("a failed child run is ready too; an unlinked model or an unknown child cha
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
+test("two picks made in the same millisecond link the later one first", async (t) => {
+  const r = await withBase(await reminded())
+  try {
+    const now = Date.now()
+    t.mock.method(Date, "now", () => now)
+    await r.execute(undefined, "ses_parent")
+    const later = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(later)}`)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
 test("an idle child sent new picked work is not ready until that work finishes", async () => {
   const r = await withBase(await reminded())
   try {

@@ -58,6 +58,15 @@ test("two dispatches of one model link the two candidates, newest first, and lis
   assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_old"), ready("pick_new")])
 })
 
+test("the last candidate given is linked first, whatever its timestamp", () => {
+  for (const [first, last] of [[5, 5], [9, 1]]) {
+    const reminder = createRatingReminder({ open })
+    reminder.dispatched("ses_parent", model, "ses_child", [pick("pick_first", first), pick("pick_last", last)])
+    reminder.finished("ses_child")
+    assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_last")])
+  }
+})
+
 test("an idle child reused with a new pick is not ready until its next finish", () => {
   const reminder = createRatingReminder({ open })
   reminder.dispatched("ses_parent", model, "ses_child", [])
