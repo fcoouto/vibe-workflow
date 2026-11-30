@@ -58,6 +58,70 @@ test("two dispatches of one model link the two candidates, newest first, and lis
   assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_old"), ready("pick_new")])
 })
 
+test("an idle child reused with a new pick is not ready until its next finish", () => {
+  const reminder = createRatingReminder({ open })
+  reminder.dispatched("ses_parent", model, "ses_child", [])
+  reminder.finished("ses_child")
+  reminder.dispatched("ses_parent", model, "ses_child", [pick("pick_1", 1)])
+  assert.deepEqual(reminder.pending("ses_parent"), [], "the earlier run's finish is not this pick's")
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_1")])
+})
+
+test("an idle child whose earlier pick is ready links a new pick, ready only at its next finish", () => {
+  const reminder = createRatingReminder({ open })
+  const candidates = [pick("pick_1", 1)]
+  reminder.dispatched("ses_parent", model, "ses_child", candidates)
+  reminder.finished("ses_child")
+  candidates.push(pick("pick_2", 2))
+  reminder.dispatched("ses_parent", model, "ses_child", candidates)
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_1")])
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_2"), ready("pick_1")])
+  // The earlier pick is still ready and still not a candidate.
+  reminder.dispatched("ses_parent", model, "ses_other", candidates)
+  reminder.finished("ses_other")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_2"), ready("pick_1")])
+})
+
+test("a still-linked child dispatched again links the new pick, and the unfinished pick is a candidate again", () => {
+  const reminder = createRatingReminder({ open })
+  const candidates = [pick("pick_1", 1)]
+  reminder.dispatched("ses_parent", model, "ses_child", candidates)
+  candidates.push(pick("pick_2", 2))
+  reminder.dispatched("ses_parent", model, "ses_child", candidates)
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_2")])
+  reminder.dispatched("ses_parent", model, "ses_other", candidates)
+  reminder.finished("ses_other")
+  assert.deepEqual(reminder.pending("ses_parent"), [ready("pick_1"), ready("pick_2")])
+})
+
+test("a still-linked child dispatched again without a pick drops its link", () => {
+  const reminder = createRatingReminder({ open })
+  reminder.dispatched("ses_parent", model, "ses_child", [pick("pick_1", 1)])
+  reminder.dispatched("ses_parent", model, "ses_child", [])
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_parent"), [], "the finish belongs to the run without a pick")
+})
+
+test("a child linked by another session is relinked by its latest dispatch only", () => {
+  const reminder = createRatingReminder({ open })
+  reminder.dispatched("ses_a", model, "ses_child", [pick("pick_a", 1)])
+  reminder.dispatched("ses_b", model, "ses_child", [pick("pick_b", 1)])
+  reminder.finished("ses_child")
+  assert.deepEqual(reminder.pending("ses_a"), [])
+  assert.deepEqual(reminder.pending("ses_b"), [ready("pick_b")])
+})
+
+test("dispatched children are remembered for at most 256, oldest dropped", () => {
+  const reminder = createRatingReminder({ open })
+  for (let i = 0; i <= 256; i++) reminder.dispatched("ses_parent", model, `ses_d${i}`, [])
+  reminder.finished("ses_d256")
+  reminder.dispatched("ses_parent", model, "ses_d256", [pick("pick_kept", 1)])
+  assert.deepEqual(reminder.pending("ses_parent"), [], "a remembered child's earlier finish is not kept")
+})
+
 test("a dispatch with no candidates links nothing", () => {
   const reminder = createRatingReminder({ open })
   reminder.dispatched("ses_parent", model, "ses_child", [])

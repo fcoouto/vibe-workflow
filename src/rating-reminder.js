@@ -3,6 +3,7 @@ const SHOWN = 3
 const MAX_LINKS = 64
 const MAX_SESSIONS = 128
 const MAX_EARLY = 256
+const MAX_SEEN = 256
 const CHILD = /sessionID: (ses_[A-Za-z0-9_-]+)/
 
 // The first child session named in a string, or in the text parts of a tool result. Null when none is named.
@@ -30,8 +31,9 @@ let finishes = 0
 // Memory only: a restart forgets links and ready marks.
 export function createRatingReminder({ open }) {
   const sessions = new Map() // sessionID -> Map<pickID, link>, oldest first
-  const links = new Map() // childID -> link
-  const early = new Map() // childID -> finish order, for children that finished before their dispatch
+  const links = new Map() // childID -> the link made by the child's latest dispatch
+  const early = new Map() // childID -> finish order, for children that finished before their first dispatch
+  const seen = new Set() // children with a dispatch already observed, oldest first
 
   const isOpen = (sessionID, pickID) => {
     try {
@@ -49,8 +51,30 @@ export function createRatingReminder({ open }) {
     link.order = order
   }
 
+  // Forgets a pick whose run never finished, so a later dispatch can link it again.
+  const release = (link) => {
+    const picks = sessions.get(link.parent)
+    if (picks?.get(link.pickID) !== link) return
+    picks.delete(link.pickID)
+    if (picks.size === 0) sessions.delete(link.parent)
+  }
+
+  // Every dispatch of a child counts, with or without a pick: a child can be sent new work, and each finish belongs
+  // to the child's latest dispatch only.
   function dispatched(sessionID, modelRef, childID, candidates) {
-    if (!Array.isArray(candidates) || links.has(childID)) return
+    // Only a child never dispatched before can hold a finish for this run: a synchronous run ends before its link.
+    const finishedAt = early.get(childID)
+    early.delete(childID)
+    seen.delete(childID)
+    seen.add(childID)
+    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value)
+    // This dispatch replaces the child's earlier link. A ready pick stays pending; an unfinished one is released.
+    const previous = links.get(childID)
+    if (previous) {
+      links.delete(childID)
+      if (!previous.ready) release(previous)
+    }
+    if (!Array.isArray(candidates)) return
     const picks = sessions.get(sessionID) ?? new Map()
     const pick = [...candidates].sort((a, b) => b.t - a.t).find((item) => !picks.has(item.pickID))
     if (!pick) return
@@ -63,20 +87,18 @@ export function createRatingReminder({ open }) {
       unlink(picks.get(oldest))
       picks.delete(oldest)
     }
-    const link = { pickID: pick.pickID, modelRef: pick.modelRef, workKind: pick.workKind, child: childID,
-      ready: false, order: 0 }
+    const link = { pickID: pick.pickID, modelRef: pick.modelRef, workKind: pick.workKind, parent: sessionID,
+      child: childID, ready: false, order: 0 }
     picks.set(link.pickID, link)
     links.set(childID, link)
-    if (early.has(childID)) {
-      markReady(link, early.get(childID))
-      early.delete(childID)
-    }
+    if (finishedAt !== undefined) markReady(link, finishedAt)
   }
 
   function finished(childID) {
     const link = links.get(childID)
     if (link) return markReady(link, ++finishes)
-    if (early.has(childID)) return
+    // A known child with no link ran without a pick: its finish must not wait for a later dispatch.
+    if (seen.has(childID) || early.has(childID)) return
     early.set(childID, ++finishes)
     if (early.size > MAX_EARLY) early.delete(early.keys().next().value)
   }
@@ -109,6 +131,7 @@ export function createRatingReminder({ open }) {
     sessions.clear()
     links.clear()
     early.clear()
+    seen.clear()
   }
 
   return { dispatched, finished, pending, settled, forgetSession, clear }

@@ -446,11 +446,12 @@ export default {
         try {
           if (closed || event?.tool !== "subagent" || event.status !== "completed") return
           const sessionID = event.sessionID, model = event.input?.model
-          if (typeof sessionID !== "string" || typeof model !== "string") return
-          const ref = model.split("#")[0]
+          if (typeof sessionID !== "string") return
           const child = childSession(event.result)
           if (!child) return
-          const candidates = [...(picks.get(sessionID)?.entries() ?? [])]
+          // A dispatch with no model has no candidates, but still counts as the child's latest run.
+          const ref = typeof model === "string" ? model.split("#")[0] : null
+          const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
             .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
             .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind, t: pick.t }))
           reminder.dispatched(sessionID, ref, child, candidates)

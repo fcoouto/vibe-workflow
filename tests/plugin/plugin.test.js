@@ -2393,6 +2393,27 @@ test("a failed child run is ready too; an unlinked model or an unknown child cha
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
+test("an idle child sent new picked work is not ready until that work finishes", async () => {
+  const r = await withBase(await reminded())
+  try {
+    // An earlier run with no model: no pick, but the child is now known and its finish is its own.
+    for (const handler of r.after) await handler({ tool: "subagent", status: "completed", sessionID: "ses_parent", input: {},
+      result: { content: [{ type: "text", text: "Started subagent.\nsessionID: ses_child" }] } })
+    await r.emit("session.execution.succeeded", "ses_child")
+    const first = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    assert.equal(await reminderOf(r, "ses_parent"), r.base, "the earlier run's finish does not make new work ready")
+    await r.emit("session.execution.succeeded", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(first)}`)
+    // The same child again, with a second pick while the first is still unrated.
+    const second = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    await dispatch(r)
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(first)}`)
+    await r.emit("session.execution.failed", "ses_child")
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(second).replace(". Rate", `; ${first} (openai/gpt-x, review). Rate`)}`)
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
 test("the line appears without onboarding notes, and the notes keep their text and order", async () => {
   const r = await withBase(await reminded())
   try {
