@@ -13,7 +13,7 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
-import { childSession, createRatingReminder, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
+import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const MAX_BYTES = 65536
@@ -461,7 +461,8 @@ export default {
           const ref = typeof model === "string" ? model.split("#")[0] : null
           const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
             .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
-            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind }))
+            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
+              voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
           // The host puts the child's ID in the tool input only when the caller resumes an existing child.
           reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
         } catch {}
@@ -611,7 +612,12 @@ export default {
         size_group: pick.size_group, rating: request.rating,
         session: hash,
         ...(typeof request.comment === "string" && { comment: request.comment }) }
-      return runRouter(card, { directory, stateDir: state, signal, operation: "feedback" })
+      const answer = await runRouter(card, { directory, stateDir: state, signal, operation: "feedback" })
+      if (!closed && generation === started &&
+          (answer.state === "recorded" || (answer.state === "refused" && answer.reason === "already_rated"))) {
+        reminder.rated(ratingVoteKey(sessionID, ref.catalog_id, pick.work_kind))
+      }
+      return answer
     }
     await ctx.tool.transform((editor) => editor.add({
       name: "smart_router_feedback",

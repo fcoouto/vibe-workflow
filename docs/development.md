@@ -373,16 +373,19 @@ When a `subagent` dispatch names a model from an open, rateable pick in the same
 the plugin links the child to that pick. A `session.execution.succeeded` or
 `session.execution.failed` event for the child marks the pick ready. On later steps, the
 `context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
-description, after the model and router notes, newest finish first. The parameter schema is
+description, after the model and router notes, newest finish first. It shows one pick per
+parent session, dispatched catalog model and work kind, even across provider aliases. The parameter schema is
 used because it reaches the model without another turn or tool call, including through the
 `claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
 after the Code Mode search result below did not show it. The pick answer no longer contains
 `feedback_hint`.
 
 A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
-or deletion of the parent session clears the reminder. Links and ready marks are in memory:
-a restart loses them, even though a stored pick can still be rated. Only picks created in
-the current process can be linked. The design is
+or deletion of the parent session clears the pick's reminder. A recorded or `already_rated`
+answer also suppresses reminders for that vote key. Links, ready marks and up to 5,000
+confirmed vote keys are in memory; a restart loses them. The ledger still enforces the
+vote limit, and a stored pick can still be rated. Only picks created in the current process
+can be linked. The design is
 `docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
 
 The final review added these rules. A child can be sent new work, so each dispatch of a child
