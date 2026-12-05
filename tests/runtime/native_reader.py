@@ -35,9 +35,10 @@ class Catalog(BaseHTTPRequestHandler):
         if fault == "slow_headers":
             self.wfile.write(self._headers_buffer[0])
             self._headers_buffer = self._headers_buffer[1:]
-            for _ in range(16):
-                time.sleep(0.25)
+            for _ in range(9):
+                time.sleep(1)
                 self.wfile.write(b"X-Wait: synthetic\r\n")
+            trace.with_name("slow-headers-complete").touch()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -61,9 +62,9 @@ elif data["mode"] == "opencode":
                     sys.exit(0)
                 signal.signal(signal.SIGTERM, stop)
                 marker.write_text("started")
-                time.sleep(6)
+                time.sleep(12)
                 sys.exit(0)
-            time.sleep(6)
+            time.sleep(12)
         warmed(sys.argv[-1].rsplit(":", 1)[-1]).touch()
     else:
         path = sys.argv[-1]

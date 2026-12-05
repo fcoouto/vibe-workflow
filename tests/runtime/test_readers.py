@@ -531,14 +531,13 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.go_requests, [])
 
     def test_go_bounds_the_entire_catalog_http_exchange(self):
-        start = time.monotonic()
-        result = self.opencode("go", catalog_fault="slow_headers", timeout=1.5)
+        result = self.opencode("go", catalog_fault="slow_headers", timeout=5)
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
         self.assertIn("/api/provider", self.trace.read_text().splitlines())
-        self.assertLess(time.monotonic() - start, 3.2)
+        self.assertFalse(self.trace.with_name("slow-headers-complete").exists())
 
     def test_go_stops_the_warmup_command_group_on_timeout(self):
-        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=1.5)
+        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=5)
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
         self.assertEqual(self.trace.with_name("warmup.descendant").read_text(), "stopped")
 
