@@ -2287,7 +2287,7 @@ async function reminded(body = picking(), models = listed(info(), otherModel), e
 }
 const BASE = "The model the subagent runs on."
 const subagentTools = (description = BASE) => ({ subagent: { input: { properties: { model: { type: "string", description } } } } })
-const readyLine = (pickID) => `vibe-workflow: ready to rate: ${pickID} (openai/gpt-x, review). ` +
+const readyLine = (pickID, workKind = "review") => `vibe-workflow: ready to rate: ${pickID} (openai/gpt-x, ${workKind}). ` +
   "Rate each finished subagent's work once with smart_router_feedback."
 // The model description one context step leaves for a session.
 async function reminderOf(r, sessionID, tools = subagentTools()) {
@@ -2338,6 +2338,66 @@ test("a recorded rating clears the reminder, and the rated pick is not reminded 
     assert.equal(await reminderOf(r, "ses_parent"), r.base, "a rated pick is never a candidate again")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
+
+for (const [outcome, voted] of [
+  [{ state: "recorded" }, true],
+  [{ state: "refused", reason: "already_rated" }, true],
+  [{ state: "refused", reason: "store_error" }, false],
+]) {
+  test(`${outcome.reason ?? outcome.state} ${voted ? "suppresses" : "keeps"} sibling rating reminders for the same catalog model`, async () => {
+    const r = await withBase(await reminded(picking(JSON.stringify(outcome))))
+    try {
+      const catalog_id = { creator: "anthropic", key: "claude-haiku-5-5", family: "claude-haiku" }
+      const alternatives = [
+        { provider: "claude-agent", model: "haiku", catalog_id },
+        { provider: "opencode-go", model: "claude-haiku-5-5", catalog_id: { ...catalog_id, creator: "~anthropic" } },
+      ]
+      const short = "claude-agent/haiku"
+      const alias = "opencode-go/claude-haiku-5-5"
+      const select = async (sessionID, work_kind) =>
+        JSON.parse((await r.execute(undefined, sessionID, { work_kind })).content).pick_id
+      await writeFile(join(r.root, "answer.json"), JSON.stringify({ ...picked, alternatives }))
+      const review = await select("ses_parent", "review")
+      await dispatch(r, { child: "ses_review", model: `${short}#high` })
+      await r.emit("session.execution.succeeded", "ses_review")
+      assert.match(await reminderOf(r, "ses_parent"), new RegExp(review))
+      const otherKind = await select("ses_parent", "implementation")
+      await dispatch(r, { child: "ses_build", model: short })
+      await r.emit("session.execution.succeeded", "ses_build")
+      const otherSession = await select("ses_other", "review")
+      await dispatch(r, { sessionID: "ses_other", child: "ses_other_child", model: short })
+      await r.emit("session.execution.succeeded", "ses_other_child")
+
+      await writeFile(join(r.root, "answer.json"), JSON.stringify({ ...picked, alternatives, size_group: "long" }))
+      const aliasedReview = await select("ses_parent", "review")
+      await dispatch(r, { child: "ses_alias", model: `${alias}#medium` })
+      await r.emit("session.execution.succeeded", "ses_alias")
+      const before = await reminderOf(r, "ses_parent")
+      assert.match(before, new RegExp(`${aliasedReview} \\(${alias}, review\\)`))
+      assert.doesNotMatch(before, new RegExp(review), "only the latest finished pick for the same vote is shown")
+      assert.match(before, new RegExp(otherKind))
+
+      const otherModelPick = await select("ses_parent", "review")
+      await dispatch(r, { child: "ses_other_model" })
+      await r.emit("session.execution.succeeded", "ses_other_model")
+      assert.deepEqual(await rate(r, { pick_id: aliasedReview, model_ref: `${alias}#medium`, rating: 4 }, "ses_parent"), outcome)
+      const afterRating = await reminderOf(r, "ses_parent")
+      if (voted) assert.doesNotMatch(afterRating, new RegExp(review))
+      else assert.match(afterRating, new RegExp(review), "a sibling pick can still be rated")
+      const later = await select("ses_parent", "review")
+      await dispatch(r, { child: "ses_later", model: short })
+      await r.emit("session.execution.succeeded", "ses_later")
+      const after = await reminderOf(r, "ses_parent")
+      assert.doesNotMatch(after, new RegExp(aliasedReview))
+      assert.doesNotMatch(after, new RegExp(review))
+      if (voted) assert.doesNotMatch(after, new RegExp(later))
+      else assert.match(after, new RegExp(later), "a refusal without a recorded vote does not suppress later reminders")
+      assert.match(after, new RegExp(otherKind))
+      assert.match(after, new RegExp(otherModelPick))
+      assert.match(await reminderOf(r, "ses_other"), new RegExp(otherSession))
+    } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+  })
+}
 
 test("a failed rating keeps the reminder; a refused rating clears it", async () => {
   const failed = await withBase(await reminded(picking('{"state":"failed"}')))
@@ -2469,7 +2529,8 @@ test("an idle child sent new picked work is not ready until that work finishes",
     await dispatch(r)
     assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(first)}`)
     await r.emit("session.execution.failed", "ses_child")
-    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(second).replace(". Rate", `; ${first} (openai/gpt-x, review). Rate`)}`)
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(second)}`,
+      "only the latest finished pick for the same vote is shown")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 
@@ -2486,9 +2547,9 @@ test("a resumed child's earlier finish never makes the resumed work ready; a new
     assert.deepEqual(await rate(r, { pick_id: resumed, model_ref: "openai/gpt-x#high", rating: 4 }, "ses_parent"), { state: "recorded" })
     // A newly created child whose run ended before its call returned: no session ID in the input.
     await r.emit("session.execution.succeeded", "ses_new")
-    const created = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
+    const created = JSON.parse((await r.execute(undefined, "ses_parent", { work_kind: "implementation" })).content).pick_id
     await dispatch(r, { child: "ses_new" })
-    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(created)}`)
+    assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(created, "implementation")}`)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })
 

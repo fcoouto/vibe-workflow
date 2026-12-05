@@ -35,8 +35,9 @@ plugin cannot load) and `PWD` set to the clone (OpenCode takes its directory fro
 process's working directory), with every `OPENCODE*` variable removed (they can point at another
 config or the caller's session). The record holds exactly one model per subscription path in
 `config/routes.json` (`claude-agent`, `openai`, `opencode-go`); a record with another provider, a missing
-path or two models on one path is refused before any prompt. Before running, the check reads OpenCode's
-model list with `opencode api get /api/model --standalone` (no model call). A recorded model that is
+path or two models on one path is refused before any prompt. Before running, the check starts a private
+loopback server, waits for all three subscription catalogs, then reads `/api/model` on that same server
+(no model call). Closing the stdio lease stops only that server. A recorded model that is
 still listed is used as is; one still listed but filtered out (disabled, deprecated, no tool use) stops
 the check without a pick. An unreadable or empty list stops it as `models_unavailable`. The check
 refuses to run unless `config/routes.json` holds exactly the three authorized paths, each billed as
@@ -373,16 +374,19 @@ When a `subagent` dispatch names a model from an open, rateable pick in the same
 the plugin links the child to that pick. A `session.execution.succeeded` or
 `session.execution.failed` event for the child marks the pick ready. On later steps, the
 `context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
-description, after the model and router notes, newest finish first. The parameter schema is
+description, after the model and router notes, newest finish first. It shows one pick per
+parent session, dispatched catalog model and work kind, even across provider aliases. The parameter schema is
 used because it reaches the model without another turn or tool call, including through the
 `claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
 after the Code Mode search result below did not show it. The pick answer no longer contains
 `feedback_hint`.
 
 A recorded card, an ignored or refused feedback answer, expiry, Smart Router turning off,
-or deletion of the parent session clears the reminder. Links and ready marks are in memory:
-a restart loses them, even though a stored pick can still be rated. Only picks created in
-the current process can be linked. The design is
+or deletion of the parent session clears the pick's reminder. A recorded or `already_rated`
+answer also suppresses reminders for that vote key. Links, ready marks and up to 5,000
+confirmed vote keys are in memory; a restart loses them. The ledger still enforces the
+vote limit, and a stored pick can still be rated. Only picks created in the current process
+can be linked. The design is
 `docs/superpowers/specs/2026-11-30-rating-reminder-design.md`.
 
 The final review added these rules. A child can be sent new work, so each dispatch of a child
@@ -433,6 +437,13 @@ pick `f2975b48bf58b204` and appended it to the model description. The coordinato
 feedback answer was `recorded`. A later parent context showed zero pending and no reminder.
 The agent quoted the generic feedback tool description, not the reminder. This run recorded a
 real feedback card and deleted both sessions. Other models and client versions remain unverified.
+
+On 5 December 2026, the standalone OpenCode CLI 2.4.4 passed all four injection probes in
+an isolated database snapshot. A separate probe qualified both provider aliases for the same
+catalog model: two finished implementation picks shared one reminder, a testing pick got its own,
+and recording the implementation rating left only the testing reminder. All three native children
+finished, and the feedback stayed in the disposable store. The installed client and its version
+record were not changed.
 
 ## Steering
 
@@ -766,6 +777,10 @@ Claude Code versions are unverified.
 ## Go quota evidence
 
 On a normal Go account refresh, keep the existing Console workspace check for billing.
+OpenCode 2.4.4 can return an empty provider listing during standalone startup. The
+reader waits for plugin startup with `opencode models` and reads the provider listing
+on that same private server within the existing deadline. It still requires the listing
+to match the selected Console workspace.
 Replace the Console usage lookup with one HTTPS `GET /inference/go/v1/usage` on `opencode.ai`,
 using only the selected Go key. Skip quota reads and decisions for an unverified provider endpoint
 or an alternate authorization header without changing the existing billing proof. The isolated
@@ -783,8 +798,9 @@ next normal refresh can collect new evidence. Go Extra Usage remains outside the
 a pause never falls back to workspace credits.
 
 A one-off read on 26 November 2026 returned the three documented meters using the selected
-Go key, without Console OAuth or inference. The router integration is tested with synthetic
-transports; it was not installed or tested against live credentials.
+Go key, without Console OAuth or inference. The 2.4.4 standalone qualification confirmed
+live account and workspace binding in a private snapshot. Quota exhaustion remains covered
+by synthetic transports only.
 
 ## Subscription usage balance: what is known
 

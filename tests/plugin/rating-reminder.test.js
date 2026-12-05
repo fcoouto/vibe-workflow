@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { REMINDER_PREFIX, childSession, createRatingReminder, reminderLine } from "../../src/rating-reminder.js"
 
 const model = "claude-agent/claude-haiku-5-5"
-const pick = (pickID, t) => ({ pickID, modelRef: model, workKind: "review", t })
+const pick = (pickID, t) => ({ pickID, modelRef: model, workKind: "review", voteKey: pickID, t })
 const ready = (pickID) => ({ pickID, modelRef: model, workKind: "review" })
 const open = () => true
 

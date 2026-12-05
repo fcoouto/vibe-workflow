@@ -4,8 +4,14 @@ const MAX_LINKS = 64
 const MAX_SESSIONS = 128
 const MAX_EARLY = 256
 const MAX_SEEN = 256
+const MAX_VOTES = 5000
 const CHILD = /sessionID: (ses_[A-Za-z0-9_-]+)/
 const MODEL_REF = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$/
+const canName = (modelRef) => typeof modelRef === "string" && MODEL_REF.test(modelRef)
+
+// Match runtime/feedback.py's vote identity, including its normalization of the lab prefix.
+export const ratingVoteKey = (sessionID, { creator, key }, workKind) =>
+  JSON.stringify([sessionID, creator.replace(/^~/, ""), key, workKind])
 
 // The first child session named in a string, or in a tool result's `content`: a string or text parts, the shapes
 // `src/advice.js` writes to. Null when none is named.
@@ -25,7 +31,7 @@ export function childSession(result) {
 // is not a plain identifier is left out: it stays rateable, it is only never named here.
 export function reminderLine(items) {
   if (!Array.isArray(items)) return null
-  const shown = items.filter(({ modelRef }) => typeof modelRef === "string" && MODEL_REF.test(modelRef)).slice(0, SHOWN)
+  const shown = items.filter(({ modelRef }) => canName(modelRef)).slice(0, SHOWN)
     .map(({ pickID, modelRef, workKind }) => `${pickID} (${modelRef}, ${workKind})`)
   if (shown.length === 0) return null
   return `${REMINDER_PREFIX}${shown.join("; ")}. Rate each finished subagent's work once with smart_router_feedback.`
@@ -35,12 +41,13 @@ export function reminderLine(items) {
 let finishes = 0
 
 // Links each dispatched subagent child to a Smart Router pick and marks the pick ready when the child's run ends.
-// Memory only: a restart forgets links and ready marks.
+// Memory only: a restart forgets links, ready marks, and observed votes.
 export function createRatingReminder({ open }) {
   const sessions = new Map() // sessionID -> Map<pickID, link>, oldest first
   const links = new Map() // childID -> the link made by the child's latest dispatch
   const early = new Map() // childID -> finish order, for children that finished before their first dispatch
   const seen = new Set() // children with a dispatch already observed, oldest first
+  const votes = new Set() // vote keys confirmed by the ledger, oldest first
 
   const isOpen = (sessionID, pickID) => {
     try {
@@ -96,7 +103,7 @@ export function createRatingReminder({ open }) {
       unlink(picks.get(oldest))
       picks.delete(oldest)
     }
-    const link = { pickID: pick.pickID, modelRef: pick.modelRef, workKind: pick.workKind, parent: sessionID,
+    const link = { pickID: pick.pickID, modelRef: pick.modelRef, workKind: pick.workKind, voteKey: pick.voteKey, parent: sessionID,
       child: childID, ready: false, order: 0 }
     picks.set(link.pickID, link)
     links.set(childID, link)
@@ -115,10 +122,22 @@ export function createRatingReminder({ open }) {
   function pending(sessionID) {
     const picks = sessions.get(sessionID)
     if (!picks) return []
+    const shown = new Set()
+    // Keep hidden links claimed so a later dispatch cannot reuse them as candidates for new work.
     return [...picks.values()]
-      .filter((link) => link.ready && isOpen(sessionID, link.pickID))
+      .filter((link) => link.ready && !votes.has(link.voteKey) && canName(link.modelRef) && isOpen(sessionID, link.pickID))
       .sort((a, b) => b.order - a.order)
+      .filter(({ voteKey }) => {
+        if (shown.has(voteKey)) return false
+        shown.add(voteKey)
+        return true
+      })
       .map(({ pickID, modelRef, workKind }) => ({ pickID, modelRef, workKind }))
+  }
+
+  function rated(voteKey) {
+    votes.add(voteKey)
+    if (votes.size > MAX_VOTES) votes.delete(votes.values().next().value)
   }
 
   function settled(sessionID, pickID) {
@@ -141,7 +160,8 @@ export function createRatingReminder({ open }) {
     links.clear()
     early.clear()
     seen.clear()
+    votes.clear()
   }
 
-  return { dispatched, finished, pending, settled, forgetSession, clear }
+  return { dispatched, finished, pending, rated, settled, forgetSession, clear }
 }

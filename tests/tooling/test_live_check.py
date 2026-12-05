@@ -352,6 +352,53 @@ def raw_host(*ids):
             for item in ids]
 
 
+class HostModelDiscoveryTest(unittest.TestCase):
+    def private_server(self, url):
+        reader, writer = os.pipe()
+        with os.fdopen(writer, "wb") as ready:
+            ready.write(json.dumps({"url": url}).encode() + b"\n")
+        host = mock.Mock(returncode=0)
+        host.stdout = os.fdopen(reader, "rb")
+        self.addCleanup(host.stdout.close)
+        return host
+
+    def test_waits_for_plugins_and_reads_the_structured_catalog_on_one_private_server(self):
+        project = "/isolated probe/project"
+        fixture = {"data": raw_host(*RECORDED)}
+        cold = {"data": raw_host("openai/gpt-6.1-terra", "opencode-go/claude-haiku-5-5")}
+        host = self.private_server("http://127.0.0.1:49123")
+        answers = [b"", json.dumps(cold).encode(), json.dumps(fixture).encode()]
+
+        with mock.patch.object(live_check.subprocess, "Popen", return_value=host) as spawn, \
+                mock.patch.object(live_check.opencode_account, "_read_command", side_effect=answers) as read:
+            self.assertEqual(live_check.read_host_models({"PWD": project}), fixture)
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0],
+                         ["opencode", "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"])
+        self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+        env = spawn.call_args.kwargs["env"]
+        self.assertTrue(env["OPENCODE_PASSWORD"])
+        warmup, first, second = read.call_args_list
+        self.assertEqual(warmup.args[0], ["opencode", "models", "--server", "http://127.0.0.1:49123"])
+        self.assertEqual(warmup.kwargs["cwd"], project)
+        self.assertEqual(warmup.args[1], env)
+        for request in (first, second):
+            self.assertEqual(request.args[0][-3:-1],
+                             ["49123", "/api/model?location%5Bdirectory%5D=%2Fisolated+probe%2Fproject"])
+            self.assertEqual(request.args[1], {"OPENCODE_PASSWORD": env["OPENCODE_PASSWORD"]})
+            self.assertEqual(request.args[2], warmup.args[2])
+        host.stdin.close.assert_called_once()
+
+    def test_refuses_a_non_loopback_ready_address_and_closes_the_lease(self):
+        host = self.private_server("https://example.invalid:49123")
+        with mock.patch.object(live_check.subprocess, "Popen", return_value=host), \
+                mock.patch.object(live_check.opencode_account, "_read_command") as read:
+            with self.assertRaisesRegex(ValueError, "opencode_output_invalid"):
+                live_check.read_host_models({"PWD": "/isolated"})
+        read.assert_not_called()
+        host.stdin.close.assert_called_once()
+
+
 RECORDED = ["claude-agent/haiku", "openai/gpt-6.1-terra", "opencode-go/claude-haiku-5-5"]
 
 

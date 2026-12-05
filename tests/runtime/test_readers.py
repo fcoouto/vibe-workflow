@@ -85,6 +85,16 @@ class ReaderTest(unittest.TestCase):
         self.trace = self.root / "trace.jsonl"
         self.command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(self.fixture)]
         self.environ = dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+        self.real_catalog = self.openc.read_catalog
+
+        def fixture_catalog(_command, path, _env, _deadline, *, directory):
+            with self.trace.open("a") as out:
+                out.write(path + "\n")
+            return json.loads(self.fixture.read_text())["answers"][path]
+
+        catalog = mock.patch.object(self.openc, "read_catalog", side_effect=fixture_catalog)
+        catalog.start()
+        self.addCleanup(catalog.stop)
         self.write(self.data)
         self.route = dict(route="opencode-claude-subscription:first", provider="claude-agent", model="invented",
                           effort="medium", billing_class="included_subscription",
@@ -101,7 +111,8 @@ class ReaderTest(unittest.TestCase):
         return self.native.refresh(self.settings, command=self.command, environ=self.environ, **kwargs)
 
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
-                 base_url="https://opencode.ai/inference/go/v1", force=False):
+                 base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
+                 catalog_fault=None, timeout=None):
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
         if family == "go":
@@ -112,13 +123,20 @@ class ReaderTest(unittest.TestCase):
         if usage is None:
             usage = {name: go_meter(self.now + 3600, 20) for name in ("rolling", "weekly", "monthly")}
             usage["weekly"] = go_meter(self.now + 3600, weekly, "rate-limited" if weekly == 100 else "ok")
-        self.write(dict(mode="opencode", answers={
+        self.write(dict(mode="opencode", provider_requires_warmup=provider_requires_warmup, catalog_fault=catalog_fault,
+                        answers={
             "/api/credential": dict(data=rows),
             "/api/provider": dict(data=[dict(id="opencode-go", settings=dict(baseURL=base_url),
                                             headers={"x-opencode-org-id": "invented-org"})])}))
-        with mock.patch.object(self.openc, "_go_request", create=True, return_value=dict(usage=usage)) as request:
+        # Billing tests exercise account proof and storage against fixture data. The transport cases
+        # run the synthetic CLI and private HTTP server with a budget for slow runner startup.
+        use_transport = provider_requires_warmup or catalog_fault is not None
+        read_catalog = self.real_catalog if use_transport else self.openc.read_catalog
+        timeout = timeout if timeout is not None else (90 if use_transport else 10)
+        with mock.patch.object(self.openc, "read_catalog", read_catalog), \
+                mock.patch.object(self.openc, "_go_request", create=True, return_value=dict(usage=usage)) as request:
             result = self.openc.refresh(self.settings, families=(family,), command=self.command,
-                                        environ=self.environ, force=force)
+                                        environ=self.environ, force=force, timeout=timeout)
         self.go_requests = [call.args[0] for call in request.call_args_list]
         return result
 
@@ -511,6 +529,57 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.billing_fact(self.settings, self.go_route, self.now)["paid_crossover"], "unknown")
         self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
         self.assertNotIn("CREDENTIAL-SENTINEL", "".join(p.read_text() for p in self.settings.parent.glob("*.json")))
+
+    def test_go_proves_its_workspace_after_the_private_provider_catalog_is_ready(self):
+        result = self.opencode("go", provider_requires_warmup=True)
+        self.assertEqual(result, dict(state="stored", reason=None, families={"go": None}))
+        self.assertEqual(self.go_requests, ["CREDENTIAL-SENTINEL"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
+
+    def test_go_refuses_a_catalog_without_authentication(self):
+        result = self.opencode("go", catalog_fault="no_auth")
+        self.assertEqual(result["families"], {"go": "opencode_output_invalid"})
+        self.assertEqual(self.go_requests, [])
+
+    def test_go_refuses_complete_json_in_a_truncated_http_response(self):
+        result = self.opencode("go", catalog_fault="short_body")
+        self.assertEqual(result["families"], {"go": "opencode_output_invalid"})
+        self.assertEqual(self.go_requests, [])
+
+    def expire_catalog_at(self, fault, marker, matches):
+        """Expire the synthetic deadline only after the target child reaches its blocking operation."""
+        popen = subprocess.Popen
+        deadline = 90
+        ready = self.trace.with_name(marker)
+        reached = False
+
+        def spawn(argv, **kwargs):
+            nonlocal reached
+            child = popen(argv, **kwargs)
+            if matches(argv):
+                end = time.monotonic() + 60
+                while not ready.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                reached = ready.exists()
+            return child
+
+        with mock.patch.object(self.openc, "time", wraps=time) as clock, \
+                mock.patch.object(self.openc.subprocess, "Popen", side_effect=spawn):
+            clock.monotonic.side_effect = lambda: time.monotonic() + (deadline if reached else 0)
+            result = self.opencode("go", catalog_fault=fault, timeout=deadline)
+        self.assertTrue(reached, f"synthetic transport did not reach {marker}")
+        return result
+
+    def test_go_bounds_the_entire_catalog_http_exchange(self):
+        result = self.expire_catalog_at("slow_headers", "headers-started",
+                                        lambda argv: len(argv) > 4 and "_catalog_child(" in argv[4])
+        self.assertEqual(result["families"], {"go": "opencode_timeout"})
+        self.assertEqual(self.go_requests, [])
+
+    def test_go_stops_the_warmup_command_group_on_timeout(self):
+        result = self.expire_catalog_at("warmup_hangs", "warmup.descendant", lambda argv: "models" in argv)
+        self.assertEqual(result["families"], {"go": "opencode_timeout"})
+        self.assertEqual(self.trace.with_name("warmup.descendant").read_text(), "stopped")
 
     def test_go_partial_meters_pause_until_reset_not_the_old_sixty_second_cutoff(self):
         reset = self.now + 800
