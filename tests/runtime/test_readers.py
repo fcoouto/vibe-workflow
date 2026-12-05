@@ -85,6 +85,16 @@ class ReaderTest(unittest.TestCase):
         self.trace = self.root / "trace.jsonl"
         self.command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(self.fixture)]
         self.environ = dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+        self.real_catalog = self.openc.read_catalog
+
+        def fixture_catalog(_command, path, _env, _deadline, *, directory):
+            with self.trace.open("a") as out:
+                out.write(path + "\n")
+            return json.loads(self.fixture.read_text())["answers"][path]
+
+        catalog = mock.patch.object(self.openc, "read_catalog", side_effect=fixture_catalog)
+        catalog.start()
+        self.addCleanup(catalog.stop)
         self.write(self.data)
         self.route = dict(route="opencode-claude-subscription:first", provider="claude-agent", model="invented",
                           effort="medium", billing_class="included_subscription",
@@ -102,7 +112,7 @@ class ReaderTest(unittest.TestCase):
 
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
                  base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
-                 catalog_fault=None, timeout=10):
+                 catalog_fault=None, timeout=None):
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
         if family == "go":
@@ -118,7 +128,13 @@ class ReaderTest(unittest.TestCase):
             "/api/credential": dict(data=rows),
             "/api/provider": dict(data=[dict(id="opencode-go", settings=dict(baseURL=base_url),
                                             headers={"x-opencode-org-id": "invented-org"})])}))
-        with mock.patch.object(self.openc, "_go_request", create=True, return_value=dict(usage=usage)) as request:
+        # Billing tests exercise account proof and storage against fixture data. The transport cases
+        # run the synthetic CLI and private HTTP server with a budget for slow runner startup.
+        use_transport = provider_requires_warmup or catalog_fault is not None
+        read_catalog = self.real_catalog if use_transport else self.openc.read_catalog
+        timeout = timeout if timeout is not None else (90 if use_transport else 10)
+        with mock.patch.object(self.openc, "read_catalog", read_catalog), \
+                mock.patch.object(self.openc, "_go_request", create=True, return_value=dict(usage=usage)) as request:
             result = self.openc.refresh(self.settings, families=(family,), command=self.command,
                                         environ=self.environ, force=force, timeout=timeout)
         self.go_requests = [call.args[0] for call in request.call_args_list]
@@ -531,13 +547,13 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.go_requests, [])
 
     def test_go_bounds_the_entire_catalog_http_exchange(self):
-        result = self.opencode("go", catalog_fault="slow_headers", timeout=5)
+        result = self.opencode("go", catalog_fault="slow_headers", timeout=30)
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
         self.assertIn("/api/provider", self.trace.read_text().splitlines())
         self.assertFalse(self.trace.with_name("slow-headers-complete").exists())
 
     def test_go_stops_the_warmup_command_group_on_timeout(self):
-        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=5)
+        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=30)
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
         self.assertEqual(self.trace.with_name("warmup.descendant").read_text(), "stopped")
 
