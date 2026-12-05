@@ -1,8 +1,8 @@
 """OpenCode selected-account identity for the three OpenCode subscription paths (Claude, ChatGPT, Go).
 
-LocalSource selects it by exact path only. One bounded `opencode api GET /api/credential` (plus, for Go only, the
-provider listing `GET /api/provider`) reads the selected connections, each with `--standalone`: a private
-server of this CLI version that never uses or starts the background service. The credential answer carries full
+LocalSource selects it by exact path only. One bounded `opencode api --standalone GET /api/credential` reads the
+selected connections. Go also reads `GET /api/provider` on a private server after its catalog is ready.
+Neither read uses or starts the background service. The credential answer carries full
 tokens: it is parsed in memory and dropped; only domain-separated digests, a random generation per family (kept only
 across proved continuity of the same key, exactly as `codex_account`) and fixed reasons persist, in a private 0600
 store.
@@ -33,12 +33,14 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlencode
 
 from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, processes as lifecycle, routing, \
     routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance
@@ -99,16 +101,74 @@ def default_command(environ):
 
 
 def _api(command, path, environ, deadline):
-    """One `opencode api --standalone GET <path>`: a private server of this CLI version, never the background service
-    (plain `opencode api` uses whichever service runs, possibly another version), with the launcher's flags (no
-    project config, auto-update or models fetch) and an empty private OPENCODE_CONFIG_DIR made for this call and
-    removed after. User-global config is an unobserved residual, as for launches. Stdout capped, stderr discarded,
-    the group stopped after."""
+    """Private server only, with project config, auto-update and model fetch disabled."""
     folder = tempfile.mkdtemp(prefix='vibe-opencode-account-')  # 0700 and empty
     try:
-        return _call(command, path, dict(child_env(environ), **LAUNCH_FLAGS, OPENCODE_CONFIG_DIR=folder), deadline)
+        env = dict(child_env(environ), **LAUNCH_FLAGS, OPENCODE_CONFIG_DIR=folder)
+        if path == PROVIDER:
+            return read_catalog(command, path, env, deadline, directory=folder)
+        return _call(command, path, env, deadline)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTPUT, wait_for=None):
+    """Wait for plugins and read a catalog on one authenticated loopback server under a single deadline."""
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ReadError('opencode_timeout')
+        return left
+
+    password = secrets.token_urlsafe(32)
+    no_proxy = ','.join(filter(None, (env.get('NO_PROXY') or env.get('no_proxy'), '127.0.0.1')))
+    env = dict(env, OPENCODE_PASSWORD=password, NO_PROXY=no_proxy)
+    remaining()
+    try:
+        server = subprocess.Popen([*command, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
+                                  cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        raise ReadError('opencode_unavailable') from None
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(server.stdout, selectors.EVENT_READ)
+            if not selector.select(remaining()):
+                raise ReadError('opencode_timeout')
+            raw = os.read(server.stdout.fileno(), 4096).split(b'\n', 1)[0]
+        ready = json.loads(raw)
+        url = ready.get('url') if isinstance(ready, dict) else None
+        match = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})', url) if isinstance(url, str) else None
+        if not match or int(match[1]) > 65535:
+            raise ReadError('opencode_output_invalid')
+        # A cold location can return an empty provider/model listing before its plugins finish loading.
+        subprocess.run([*command, 'models', '--server', url], cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=remaining(), check=True)
+        path += '?' + urlencode({'location[directory]': directory})
+        auth = base64.b64encode(f'opencode:{password}'.encode()).decode('ascii')
+        # A direct read avoids a second CLI's separate health check and cannot follow a redirect.
+        while True:
+            with closing(http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=remaining())) as client:
+                client.request('GET', path, headers={'Authorization': f'Basic {auth}'})
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        raise ReadError('opencode_exited')
+                    body = response.read(max_output + 1)
+            remaining()
+            if len(body) > max_output:
+                raise ReadError('opencode_output_invalid')
+            value = json.loads(body)
+            if wait_for is None or wait_for(value):
+                return value
+            time.sleep(min(0.5, remaining()))  # Only the development check waits for every subscription path.
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise ReadError('opencode_timeout') from None
+    except subprocess.CalledProcessError:
+        raise ReadError('opencode_exited') from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ReadError('opencode_output_invalid') from None
+    finally:
+        lifecycle._stop(server, True)  # Closes the lease, and can signal only this private process group.
 
 
 def _call(command, path, env, deadline):

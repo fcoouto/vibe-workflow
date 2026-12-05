@@ -101,7 +101,7 @@ class ReaderTest(unittest.TestCase):
         return self.native.refresh(self.settings, command=self.command, environ=self.environ, **kwargs)
 
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
-                 base_url="https://opencode.ai/inference/go/v1", force=False):
+                 base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False):
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
         if family == "go":
@@ -112,7 +112,7 @@ class ReaderTest(unittest.TestCase):
         if usage is None:
             usage = {name: go_meter(self.now + 3600, 20) for name in ("rolling", "weekly", "monthly")}
             usage["weekly"] = go_meter(self.now + 3600, weekly, "rate-limited" if weekly == 100 else "ok")
-        self.write(dict(mode="opencode", answers={
+        self.write(dict(mode="opencode", provider_requires_warmup=provider_requires_warmup, answers={
             "/api/credential": dict(data=rows),
             "/api/provider": dict(data=[dict(id="opencode-go", settings=dict(baseURL=base_url),
                                             headers={"x-opencode-org-id": "invented-org"})])}))
@@ -511,6 +511,12 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.billing_fact(self.settings, self.go_route, self.now)["paid_crossover"], "unknown")
         self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
         self.assertNotIn("CREDENTIAL-SENTINEL", "".join(p.read_text() for p in self.settings.parent.glob("*.json")))
+
+    def test_go_proves_its_workspace_after_the_private_provider_catalog_is_ready(self):
+        result = self.opencode("go", provider_requires_warmup=True)
+        self.assertEqual(result, dict(state="stored", reason=None, families={"go": None}))
+        self.assertEqual(self.go_requests, ["CREDENTIAL-SENTINEL"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
 
     def test_go_partial_meters_pause_until_reset_not_the_old_sixty_second_cutoff(self):
         reset = self.now + 800

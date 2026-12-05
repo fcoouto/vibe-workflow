@@ -1,20 +1,53 @@
 """Synthetic native transports. Never discovers or calls an installed client."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import signal
 import sys
+from threading import Thread
 import time
 
 data = json.loads(Path(sys.argv[1]).read_text())
 trace = Path(data["trace"])
+
+
+def warmed(port):
+    return trace.with_name(f"catalog-{port}")
+
+
+class Catalog(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        with trace.open("a") as out:
+            out.write(path + "\n")
+        ready = warmed(self.server.server_port).is_file()
+        answer = {"data": []} if data.get("provider_requires_warmup") and not ready else data["answers"][path]
+        raw = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
 if data["mode"] == "hang":
     trace.write_text("started")
     sys.stdin.read()  # no response; closing the native transport releases the fake
 elif data["mode"] == "opencode":
-    with trace.open("a") as out:
-        out.write(sys.argv[-1] + "\n")
-    print(json.dumps(data["answers"][sys.argv[-1]]))
+    if sys.argv[2] == "serve":
+        with HTTPServer(("127.0.0.1", 0), Catalog) as server:
+            Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+            print(json.dumps({"url": f"http://127.0.0.1:{server.server_port}"}), flush=True)
+            sys.stdin.read()
+            server.shutdown()
+    elif sys.argv[2] == "models":
+        warmed(sys.argv[-1].rsplit(":", 1)[-1]).touch()
+    else:
+        path = sys.argv[-1]
+        with trace.open("a") as out:
+            out.write(path + "\n")
+        answer = {"data": []} if path == "/api/provider" and data.get("provider_requires_warmup") else data["answers"][path]
+        print(json.dumps(answer))
 else:
     for i, line in enumerate(sys.stdin):
         request = json.loads(line)

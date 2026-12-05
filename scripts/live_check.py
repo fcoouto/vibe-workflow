@@ -20,10 +20,14 @@ from pathlib import Path  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
+import time  # noqa: E402
 import unicodedata  # noqa: E402
 import os  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from runtime import opencode_account  # noqa: E402
+
 PLUGIN_ID = 'id: "vibe-workflow",'
 LIVE_ID = 'id: "vibe-workflow-live",'
 RECORD = ROOT / "tests" / "tooling" / "opencode-verified.json"
@@ -280,9 +284,17 @@ def reduce_models(raw):
 
 
 def read_host_models(env):
-    """OpenCode's raw model list without a model call, from a private server in the clone (env carries PWD)."""
-    out = _run(["opencode", "api", "get", "/api/model", "--standalone"], cwd=env["PWD"], timeout=120, data="", env=env)
-    return json.loads(out)
+    """Wait for catalog startup and read model metadata on the same private server, without inference."""
+    def paths_ready(answer):
+        seen = {row["providerID"] for row in _host_list(answer)
+                if isinstance(row, dict) and row.get("providerID") in AUTHORIZED}
+        return seen == set(AUTHORIZED)
+
+    try:
+        return opencode_account.read_catalog(["opencode"], "/api/model", env, time.monotonic() + 120,
+                                             directory=env["PWD"], max_output=8 << 20, wait_for=paths_ready)
+    except opencode_account.ReadError as error:
+        raise ValueError(f"private OpenCode model discovery: {error}") from None
 
 
 def pick_for_path(provider, models):
