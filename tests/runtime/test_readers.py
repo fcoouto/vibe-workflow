@@ -101,7 +101,8 @@ class ReaderTest(unittest.TestCase):
         return self.native.refresh(self.settings, command=self.command, environ=self.environ, **kwargs)
 
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
-                 base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False):
+                 base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
+                 catalog_fault=None, timeout=10):
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
         if family == "go":
@@ -112,13 +113,14 @@ class ReaderTest(unittest.TestCase):
         if usage is None:
             usage = {name: go_meter(self.now + 3600, 20) for name in ("rolling", "weekly", "monthly")}
             usage["weekly"] = go_meter(self.now + 3600, weekly, "rate-limited" if weekly == 100 else "ok")
-        self.write(dict(mode="opencode", provider_requires_warmup=provider_requires_warmup, answers={
+        self.write(dict(mode="opencode", provider_requires_warmup=provider_requires_warmup, catalog_fault=catalog_fault,
+                        answers={
             "/api/credential": dict(data=rows),
             "/api/provider": dict(data=[dict(id="opencode-go", settings=dict(baseURL=base_url),
                                             headers={"x-opencode-org-id": "invented-org"})])}))
         with mock.patch.object(self.openc, "_go_request", create=True, return_value=dict(usage=usage)) as request:
             result = self.openc.refresh(self.settings, families=(family,), command=self.command,
-                                        environ=self.environ, force=force)
+                                        environ=self.environ, force=force, timeout=timeout)
         self.go_requests = [call.args[0] for call in request.call_args_list]
         return result
 
@@ -517,6 +519,28 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result, dict(state="stored", reason=None, families={"go": None}))
         self.assertEqual(self.go_requests, ["CREDENTIAL-SENTINEL"])
         self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
+
+    def test_go_refuses_a_catalog_without_authentication(self):
+        result = self.opencode("go", catalog_fault="no_auth")
+        self.assertEqual(result["families"], {"go": "opencode_output_invalid"})
+        self.assertEqual(self.go_requests, [])
+
+    def test_go_refuses_complete_json_in_a_truncated_http_response(self):
+        result = self.opencode("go", catalog_fault="short_body")
+        self.assertEqual(result["families"], {"go": "opencode_output_invalid"})
+        self.assertEqual(self.go_requests, [])
+
+    def test_go_bounds_the_entire_catalog_http_exchange(self):
+        start = time.monotonic()
+        result = self.opencode("go", catalog_fault="slow_headers", timeout=1.5)
+        self.assertEqual(result["families"], {"go": "opencode_timeout"})
+        self.assertIn("/api/provider", self.trace.read_text().splitlines())
+        self.assertLess(time.monotonic() - start, 3.2)
+
+    def test_go_stops_the_warmup_command_group_on_timeout(self):
+        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=1.5)
+        self.assertEqual(result["families"], {"go": "opencode_timeout"})
+        self.assertEqual(self.trace.with_name("warmup.descendant").read_text(), "stopped")
 
     def test_go_partial_meters_pause_until_reset_not_the_old_sixty_second_cutoff(self):
         reset = self.now + 800

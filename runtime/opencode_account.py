@@ -142,39 +142,53 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
         if not match or int(match[1]) > 65535:
             raise ReadError('opencode_output_invalid')
         # A cold location can return an empty provider/model listing before its plugins finish loading.
-        subprocess.run([*command, 'models', '--server', url], cwd=directory, env=env, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=remaining(), check=True)
+        _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory)
         path += '?' + urlencode({'location[directory]': directory})
-        auth = base64.b64encode(f'opencode:{password}'.encode()).decode('ascii')
-        # A direct read avoids a second CLI's separate health check and cannot follow a redirect.
+        boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_account import _catalog_child; ' \
+               '_catalog_child(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))'
+        http = [sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[1]),
+                match[1], path, str(max_output)]
         while True:
-            with closing(http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=remaining())) as client:
-                client.request('GET', path, headers={'Authorization': f'Basic {auth}'})
-                with client.getresponse() as response:
-                    if response.status != 200:
-                        raise ReadError('opencode_exited')
-                    body = response.read(max_output + 1)
+            # A bounded child covers headers and body. A direct HTTP read does not follow redirects.
+            body = _read_command(http, {'OPENCODE_PASSWORD': password}, deadline, max_output=max_output)
             remaining()
-            if len(body) > max_output:
-                raise ReadError('opencode_output_invalid')
             value = json.loads(body)
             if wait_for is None or wait_for(value):
                 return value
             time.sleep(min(0.5, remaining()))  # Only the development check waits for every subscription path.
-    except (TimeoutError, subprocess.TimeoutExpired):
-        raise ReadError('opencode_timeout') from None
-    except subprocess.CalledProcessError:
-        raise ReadError('opencode_exited') from None
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, ValueError, RecursionError):
         raise ReadError('opencode_output_invalid') from None
     finally:
         lifecycle._stop(server, True)  # Closes the lease, and can signal only this private process group.
 
 
-def _call(command, path, env, deadline):
+def _catalog_child(port, path, max_output):
+    """Write a complete catalog only after the private server proves it requires authentication."""
     try:
-        process = subprocess.Popen([*command, 'api', '--standalone', 'GET', path], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd='/',
+        with closing(http.client.HTTPConnection('127.0.0.1', port)) as client:
+            client.request('GET', path)
+            with client.getresponse() as response:
+                if response.status not in (401, 403):
+                    return
+        auth = base64.b64encode(f"opencode:{os.environ['OPENCODE_PASSWORD']}".encode()).decode('ascii')
+        with closing(http.client.HTTPConnection('127.0.0.1', port)) as client:
+            client.request('GET', path, headers={'Authorization': f'Basic {auth}'})
+            with client.getresponse() as response:
+                if response.status != 200:
+                    return
+                body = response.read(max_output + 1)
+                if len(body) <= max_output and response.length in (None, 0):
+                    sys.stdout.buffer.write(body)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+
+
+def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
+    if time.monotonic() >= deadline:
+        raise ReadError('opencode_timeout')
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=cwd,
                                    start_new_session=True, close_fds=True)
     except OSError:
         raise ReadError('opencode_unavailable') from None
@@ -191,7 +205,7 @@ def _call(command, path, env, deadline):
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > MAX_OUTPUT:
+                if size > max_output:
                     raise ReadError('opencode_output_invalid')
                 chunks.append(chunk)
         normal = True
@@ -199,8 +213,12 @@ def _call(command, path, env, deadline):
         lifecycle._stop(process, normal)  # signals only the still-unreaped group, then reaps it
     if process.returncode != 0:
         raise ReadError('opencode_exited')
+    return b''.join(chunks)
+
+
+def _call(command, path, env, deadline):
     try:
-        return json.loads(b''.join(chunks))
+        return json.loads(_read_command([*command, 'api', '--standalone', 'GET', path], env, deadline))
     except ValueError:
         raise ReadError('opencode_output_invalid') from None
 

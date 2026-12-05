@@ -1,4 +1,5 @@
 """Synthetic native transports. Never discovers or calls an installed client."""
+import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -19,13 +20,24 @@ def warmed(port):
 class Catalog(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
+        fault = data.get("catalog_fault")
+        expected = "Basic " + base64.b64encode(f"opencode:{os.environ['OPENCODE_PASSWORD']}".encode()).decode()
+        if fault != "no_auth" and self.headers.get("Authorization") != expected:
+            self.send_error(401)
+            return
         with trace.open("a") as out:
             out.write(path + "\n")
         ready = warmed(self.server.server_port).is_file()
         answer = {"data": []} if data.get("provider_requires_warmup") and not ready else data["answers"][path]
         raw = json.dumps(answer).encode()
         self.send_response(200)
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Length", str(len(raw) + (100 if fault == "short_body" else 0)))
+        if fault == "slow_headers":
+            self.wfile.write(self._headers_buffer[0])
+            self._headers_buffer = self._headers_buffer[1:]
+            for _ in range(16):
+                time.sleep(0.25)
+                self.wfile.write(b"X-Wait: synthetic\r\n")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -41,6 +53,17 @@ elif data["mode"] == "opencode":
             sys.stdin.read()
             server.shutdown()
     elif sys.argv[2] == "models":
+        if data.get("catalog_fault") == "warmup_hangs":
+            marker = trace.with_name("warmup.descendant")
+            if os.fork() == 0:
+                def stop(_signal, _frame):
+                    marker.write_text("stopped")
+                    sys.exit(0)
+                signal.signal(signal.SIGTERM, stop)
+                marker.write_text("started")
+                time.sleep(6)
+                sys.exit(0)
+            time.sleep(6)
         warmed(sys.argv[-1].rsplit(":", 1)[-1]).touch()
     else:
         path = sys.argv[-1]

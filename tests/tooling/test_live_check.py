@@ -1,5 +1,4 @@
 """Pure parts of the dev-only live-check script; never runs OpenCode."""
-import base64
 import contextlib
 import importlib.util
 import io
@@ -368,15 +367,10 @@ class HostModelDiscoveryTest(unittest.TestCase):
         fixture = {"data": raw_host(*RECORDED)}
         cold = {"data": raw_host("openai/gpt-6.1-terra", "opencode-go/claude-haiku-5-5")}
         host = self.private_server("http://127.0.0.1:49123")
-        client = mock.Mock()
-        response = client.getresponse.return_value = mock.MagicMock()
-        response.__enter__.return_value = response
-        response.status = 200
-        response.read.side_effect = [json.dumps(answer).encode() for answer in (cold, fixture)]
+        answers = [b"", json.dumps(cold).encode(), json.dumps(fixture).encode()]
 
         with mock.patch.object(live_check.subprocess, "Popen", return_value=host) as spawn, \
-                mock.patch.object(live_check.subprocess, "run") as run, \
-                mock.patch("http.client.HTTPConnection", return_value=client) as connect:
+                mock.patch.object(live_check.opencode_account, "_read_command", side_effect=answers) as read:
             self.assertEqual(live_check.read_host_models({"PWD": project}), fixture)
         spawn.assert_called_once()
         self.assertEqual(spawn.call_args.args[0],
@@ -384,28 +378,24 @@ class HostModelDiscoveryTest(unittest.TestCase):
         self.assertTrue(spawn.call_args.kwargs["start_new_session"])
         env = spawn.call_args.kwargs["env"]
         self.assertTrue(env["OPENCODE_PASSWORD"])
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0], ["opencode", "models", "--server", "http://127.0.0.1:49123"])
-        self.assertEqual(run.call_args.kwargs["cwd"], project)
-        self.assertEqual(run.call_args.kwargs["env"], env)
-        self.assertEqual([call.args for call in connect.call_args_list], [("127.0.0.1", 49123)] * 2)
-        self.assertEqual(client.request.call_count, 2)
-        self.assertEqual(client.request.call_args.args,
-                         ("GET", "/api/model?location%5Bdirectory%5D=%2Fisolated+probe%2Fproject"))
-        auth = client.request.call_args.kwargs["headers"]["Authorization"].split()
-        self.assertEqual(auth[0], "Basic")
-        self.assertEqual(base64.b64decode(auth[1]).decode(), "opencode:" + env["OPENCODE_PASSWORD"])
-        self.assertEqual(client.close.call_count, 2)
+        warmup, first, second = read.call_args_list
+        self.assertEqual(warmup.args[0], ["opencode", "models", "--server", "http://127.0.0.1:49123"])
+        self.assertEqual(warmup.kwargs["cwd"], project)
+        self.assertEqual(warmup.args[1], env)
+        for request in (first, second):
+            self.assertEqual(request.args[0][-3:-1],
+                             ["49123", "/api/model?location%5Bdirectory%5D=%2Fisolated+probe%2Fproject"])
+            self.assertEqual(request.args[1], {"OPENCODE_PASSWORD": env["OPENCODE_PASSWORD"]})
+            self.assertEqual(request.args[2], warmup.args[2])
         host.stdin.close.assert_called_once()
 
     def test_refuses_a_non_loopback_ready_address_and_closes_the_lease(self):
         host = self.private_server("https://example.invalid:49123")
         with mock.patch.object(live_check.subprocess, "Popen", return_value=host), \
-                mock.patch.object(live_check.subprocess, "run") as run, mock.patch("http.client.HTTPConnection") as connect:
+                mock.patch.object(live_check.opencode_account, "_read_command") as read:
             with self.assertRaisesRegex(ValueError, "opencode_output_invalid"):
                 live_check.read_host_models({"PWD": "/isolated"})
-        run.assert_not_called()
-        connect.assert_not_called()
+        read.assert_not_called()
         host.stdin.close.assert_called_once()
 
 
