@@ -546,14 +546,38 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result["families"], {"go": "opencode_output_invalid"})
         self.assertEqual(self.go_requests, [])
 
+    def expire_catalog_at(self, fault, marker, matches):
+        """Expire the synthetic deadline only after the target child reaches its blocking operation."""
+        popen = subprocess.Popen
+        deadline = 90
+        ready = self.trace.with_name(marker)
+        reached = False
+
+        def spawn(argv, **kwargs):
+            nonlocal reached
+            child = popen(argv, **kwargs)
+            if matches(argv):
+                end = time.monotonic() + 60
+                while not ready.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                reached = ready.exists()
+            return child
+
+        with mock.patch.object(self.openc, "time", wraps=time) as clock, \
+                mock.patch.object(self.openc.subprocess, "Popen", side_effect=spawn):
+            clock.monotonic.side_effect = lambda: time.monotonic() + (deadline if reached else 0)
+            result = self.opencode("go", catalog_fault=fault, timeout=deadline)
+        self.assertTrue(reached, f"synthetic transport did not reach {marker}")
+        return result
+
     def test_go_bounds_the_entire_catalog_http_exchange(self):
-        result = self.opencode("go", catalog_fault="slow_headers", timeout=30)
+        result = self.expire_catalog_at("slow_headers", "headers-started",
+                                        lambda argv: len(argv) > 4 and "_catalog_child(" in argv[4])
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
-        self.assertIn("/api/provider", self.trace.read_text().splitlines())
-        self.assertFalse(self.trace.with_name("slow-headers-complete").exists())
+        self.assertEqual(self.go_requests, [])
 
     def test_go_stops_the_warmup_command_group_on_timeout(self):
-        result = self.opencode("go", catalog_fault="warmup_hangs", timeout=30)
+        result = self.expire_catalog_at("warmup_hangs", "warmup.descendant", lambda argv: "models" in argv)
         self.assertEqual(result["families"], {"go": "opencode_timeout"})
         self.assertEqual(self.trace.with_name("warmup.descendant").read_text(), "stopped")
 
