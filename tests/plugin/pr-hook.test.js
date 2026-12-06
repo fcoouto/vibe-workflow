@@ -73,6 +73,7 @@ const TEST_WORKTREE = SIZED + "For the baseline, run only tests that already exi
 const TEST_FINISH = SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
   "`ci <jobs>`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request first if none exists, push when the work is ready, not per task, and require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
   `does not count. Otherwise run \`${RUN}\` with the plan's full command, unmodified and with no pipe or \`;\` that hides its exit status, on a clean tree (\`git status --porcelain\` empty before and after), and keep its output as the readiness evidence. ` +
+  "Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " +
   "If CI runs the full suite on every push and does not cancel superseded runs, propose that to your human " +
   "partner; never edit CI yourself. " + FAILED + LAST
 const WORKTREE = "vibe-workflow: your human partner's declared worktree preference, set during onboarding: always work " +
