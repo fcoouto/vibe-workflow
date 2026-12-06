@@ -4,8 +4,10 @@ import fsp, { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import plugin from "../../index.js"
+import { shellQuote } from "../../src/skill-advice.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
   "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe", encoding: "utf8" })
@@ -56,6 +58,25 @@ async function fixture(t, { hook = true, settings = { enabled: true, agent_merge
 }
 
 const create = 'gh pr create --draft --title "[BLOCKED] a"'
+const LAST = "An explicit request from your human partner in this session overrides this."
+const QUEUE = fileURLToPath(new URL("../../scripts/run_queued.py", import.meta.url))
+const SIZED = "vibe-workflow: your human partner asks for test runs sized to the change. "
+const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
+const FAILED = "If the full gate fails: rerun the failing test once to rule out a flaky test; run it on the merge base, " +
+  "and if it fails there, report it as predating the branch; if the branch added the test, the task that added it " +
+  "owns the failure; otherwise run `git bisect run <failing test command>` over the branch to find the task that " +
+  "broke it. "
+const TEST_WORKTREE = SIZED + "For the baseline, run only tests that already exist for the modules the plan " +
+  "touches, never a test the plan will add; or, when the plan's full gate is `ci <jobs>`, use those jobs' result " +
+  `on the base commit. Without a plan, run the full suite as \`python3 -B ${shellQuote(QUEUE)} --deadline-minutes 60 -- sh ` +
+  "-c '<command>'`. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " + LAST
+const TEST_FINISH = SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
+  "`ci <jobs>`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request first if none exists, push when the work is ready, not per task, and require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
+  `does not count. Otherwise run \`${RUN}\` with the plan's full command, unmodified and with no pipe or \`;\` that hides its exit status, on a clean tree (\`git status --porcelain\` empty before and after), and keep its output as the readiness evidence. ` +
+  "If CI runs the full suite on every push and does not cancel superseded runs, propose that to your human " +
+  "partner; never edit CI yourself. " + FAILED + LAST
+const WORKTREE = "vibe-workflow: your human partner's declared worktree preference, set during onboarding: always work " +
+  "in a worktree, never in the primary checkout. Do not ask for consent. " + LAST
 
 test("registers only when the host provides tool.hook", async (t) => {
   const { hooks, registrations } = await fixture(t)
@@ -213,6 +234,7 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
   assert.equal(array.content.length, 2)
   assert.match(array.content[1].text, /^\n\nvibe-workflow: your human partner's declared integration choice/)
   assert.match(array.content[1].text, /You may merge it yourself once it is \[READY\]/)
+  assert.ok(array.content[1].text.includes("\n" + TEST_FINISH + "\nvibe-workflow: before you open or ready the pull request"))
   assert.match(await skill(hooks, "finishing-a-development-branch", "menu"), /^menu\n\nvibe-workflow: your human partner's declared integration choice/)
   const untouched = () => ({ content: [{ type: "text", text: "menu" }] })
   assert.deepEqual(await skill(hooks, "superpowers:finishing-a-development-branch", untouched(), "error"), untouched())
@@ -223,7 +245,7 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
   const off = await fixture(t, { settings: { enabled: false, agent_merge: false } })
   const offResult = await skill(off.hooks, "superpowers:finishing-a-development-branch", untouched())
   assert.deepEqual(offResult.content[0], { type: "text", text: "menu" })
-  assert.equal(offResult.content[1].text, "\n\nvibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
+  assert.equal(offResult.content[1].text, "\n\n" + TEST_FINISH + "\nvibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
     "check covers the current head and its Security section is in the body; run it if not. " +
     "An explicit request from your human partner in this session overrides this.")
 })
@@ -237,11 +259,12 @@ test("a worktree-skill load gets the declared worktree preference only when the 
   }
   const { hooks } = await fixture(t, { settings: { enabled: true, agent_merge: false } })
   const result = await load(hooks)
-  assert.match(result.content[1].text, /^\n\nvibe-workflow: your human partner's declared worktree preference/)
-  assert.match(result.content[1].text, /Do not ask for consent\./)
+  assert.equal(result.content[1].text, "\n\n" + WORKTREE + "\n" + TEST_WORKTREE)
   assert.equal((await load(hooks, "error")).content.length, 1)
   const off = await fixture(t, { settings: { enabled: false, agent_merge: false } })
-  assert.equal((await load(off.hooks)).content.length, 1)
+  const offResult = await load(off.hooks)
+  assert.equal(offResult.content.length, 2)
+  assert.equal(offResult.content[1].text, "\n\n" + TEST_WORKTREE)
 })
 
 test("a writing-plans load gets the method pre-approval when any feature is onboarded, never in a fresh project", async (t) => {
