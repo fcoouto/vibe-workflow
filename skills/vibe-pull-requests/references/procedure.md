@@ -36,8 +36,8 @@ A pull request is ready only when, for its current head and base: every required
 check passed (skipped, cancelled, timed-out and absent checks do not count);
 when the plan names the CI jobs that run the full suite, each of them counts as
 required here, whatever the repository marks as required; when the plan's full gate
-is local, a full run through the vibe-workflow queue on this head, whose passing
-output you observed, is required;
+is local, a run of the plan's full command, unmodified, through the vibe-workflow
+queue on this head with a clean tree, whose passing output you observed, is required;
 review findings are resolved or recorded with a reason; and nothing was pushed
 since the evidence was gathered. Evidence is output observed on this head, never a
 recollection and never a prefix. A rebase, conflict fix, base update or new commit

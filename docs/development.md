@@ -1032,8 +1032,12 @@ The local full-run wrapper is
 the command's exit code, `128+n` for a signal, `124` for a deadline, `127` when
 the command is not found, and `2` for usage or an unsafe state directory. The
 exclusive `flock` on `run.lock` passes to the command, retaining the slot if
-the wrapper is killed. Locked, rename-published `<time_ns>-<pid>` tickets order
-waiters; unlocked tickets are reclaimed. At the deadline the command's process
+the wrapper is killed; the wrapper explicitly unlocks after the command exits.
+`run.lock` records wrapper and command PIDs for slot waiters. SIGINT, SIGTERM and
+SIGHUP cancel a run. Locked, rename-published tickets matching `^\d{20}-\d+$`
+and consisting of regular files order waiters; unlocked tickets are reclaimed.
+CI gates publish only when the git workflow requires a pull request or the human
+partner approved publishing; otherwise the full gate runs locally. At the deadline the command's process
 group receives SIGTERM, then SIGKILL if it is still alive after the five-second
 grace period. As above, `--injection` does not cover skill-load notes.
 
