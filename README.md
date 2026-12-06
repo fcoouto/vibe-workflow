@@ -125,9 +125,6 @@ AI company when possible, so the work isn’t just checked by its own author.
 - It happens on its own once your project is set up.
 - You only hear about what needs your decision.
 
-In onboarded projects, agents run affected tests per task and the full suite once
-per branch. Local full runs wait in a queue.
-
 ## Security Review
 
 **A security check sized to each change.**
@@ -250,6 +247,9 @@ Answer up to six short questions: turn on Smart Router and Security Review,
 choose who merges pull requests, and turn on Cleanup and Title Sync. Your
 choices are saved in a small settings file you can review before merging.
 Run it again anytime to change them.
+
+In onboarded projects, agents run affected tests per task and the full suite once
+per branch. Local full runs wait in a queue.
 
 ---
 

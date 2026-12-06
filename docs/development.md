@@ -1023,7 +1023,8 @@ Test scope notes, as built (`src/skill-advice.js`): `writing-plans`,
 `using-git-worktrees` and `finishing-a-development-branch` receive test-scope
 notes only when `onboarded()` is `true`. Existing skill notes, including any
 sweep line, come first, then test-scope notes, then ship notes, joined by newlines.
-`PLAN_REVIEW` asks for "task test commands that do not cover the task's changes".
+The `writing-plans` note's `PLAN_REVIEW` asks for "task test commands that do not
+cover the task's changes".
 The local full-run wrapper is
 `python3 -B scripts/run_queued.py [--deadline-minutes M] [--state-dir DIR] -- COMMAND [ARGS...]`.
 `M` is finite and positive, default 60; `DIR` defaults to
@@ -1033,8 +1034,8 @@ the command is not found, and `2` for usage or an unsafe state directory. The
 exclusive `flock` on `run.lock` passes to the command, retaining the slot if
 the wrapper is killed. Locked, rename-published `<time_ns>-<pid>` tickets order
 waiters; unlocked tickets are reclaimed. At the deadline the command's process
-group receives SIGTERM, then SIGKILL after five seconds. As above, `--injection`
-does not cover skill-load notes.
+group receives SIGTERM, then SIGKILL if it is still alive after the five-second
+grace period. As above, `--injection` does not cover skill-load notes.
 
 Observed live after the build, 27 November 2026, OpenCode 2.3.2, branch at `eea423c`. Every
 run used a throwaway `live_check.py` clone with this branch's package as a project-local
