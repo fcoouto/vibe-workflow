@@ -16,11 +16,8 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 FROZEN = "import time; time.time_ns=lambda:1\n" + RUN_SCRIPT
-IGNORE_SIGCHLD = """
-import os, signal, sys
-signal.signal(signal.SIGCHLD, signal.SIG_IGN)
-os.execv(sys.executable, [sys.executable, "-B", *sys.argv[1:]])
-"""
+EXEC_WRAPPER = "import os, sys; os.execv(sys.executable, [sys.executable, '-B', *sys.argv[1:]])"
+IGNORE_SIGCHLD = "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n" + EXEC_WRAPPER
 CHILD = """
 import os,sys,time
 from pathlib import Path
@@ -82,6 +79,15 @@ class QueueTest(unittest.TestCase):
             time.sleep(.02)
         self.fail("timed out waiting for fixture")
 
+    def sleeper(self, options=(), launcher=None):
+        pidfile = self.root / "hung.pid"
+        p = self.start(["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(pidfile)],
+                       options, launcher=launcher)
+        self.pidfiles[p] = pidfile
+        self.orphaned.add(p)
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        return p, int(pidfile.read_text())
+
     def finish(self, proc):
         result = proc.communicate(timeout=20)
         self.pidfiles.pop(proc, None)
@@ -115,6 +121,17 @@ class QueueTest(unittest.TestCase):
         self.assertIn("waiting, 1 run(s) ahead", first)
         self.assertIn("started after waiting", err)
         self.assertEqual([x.split()[:2] for x in self.lines()], [["start", "a"], ["end", "a"], ["start", "b"], ["end", "b"]])
+
+    def test_closed_stdin_never_aliases_run_lock(self):
+        code = ("import os, sys; from pathlib import Path; "
+                "alias = os.path.samestat(os.fstat(0), os.stat(sys.argv[1])); "
+                "Path(sys.argv[2]).write_text('aliased' if alias else 'clean')")
+        marker = self.root / "stdin"
+        p = self.start([sys.executable, "-c", code, str(self.root / "test-queue/run.lock"), str(marker)],
+                       launcher="import os; os.close(0)\n" + EXEC_WRAPPER)
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(marker.read_text(), "clean")
 
     def test_arrival_order(self):
         a = self.child("a", "release")
@@ -195,16 +212,18 @@ class QueueTest(unittest.TestCase):
                 self.assertEqual(p.returncode, 3, err)
 
     def test_deadline_stops_command_when_parent_ignores_sigchld(self):
-        pidfile = self.root / "hung.pid"
-        p = self.start(["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(pidfile)],
-                       ["--deadline-minutes", "0.01"], launcher=IGNORE_SIGCHLD)
-        self.pidfiles[p] = pidfile
-        self.orphaned.add(p)
-        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        p, pid = self.sleeper(["--deadline-minutes", "0.01"], launcher=IGNORE_SIGCHLD)
         _, err = self.finish(p)
         self.assertEqual(p.returncode, 124, err)
         with self.assertRaises(ProcessLookupError):
-            os.kill(int(pidfile.read_text()), 0)
+            os.kill(pid, 0)
+
+    def test_stop_does_not_wait_full_grace_when_command_exits_on_term(self):
+        start = time.monotonic()
+        p, _ = self.sleeper(["--deadline-minutes", "0.01"])
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 124, err)
+        self.assertLess(time.monotonic() - start, 0.6 + 5 - 2)
 
     def test_deadline_kills_term_ignoring_group(self):
         code = ("import os,signal,subprocess,sys,time; from pathlib import Path; "
@@ -250,6 +269,43 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(p.returncode, 127)
         self.assertIn("command not found: vibe-no-such-command-xyz", err)
         self.assert_no_tickets()
+
+    def test_cancel_racing_command_exit_returns_signal_status(self):
+        launcher = """
+import os, signal, subprocess, time
+poll = subprocess.Popen.poll
+def cancel_before_reaping(process):
+    subprocess.Popen.poll = poll
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        state = subprocess.check_output(["ps", "-o", "stat=", "-p", str(process.pid)], timeout=5)
+        if state.strip().startswith(b"Z"):
+            break
+        time.sleep(0.02)
+    else:
+        raise RuntimeError("command did not exit")
+    os.kill(os.getpid(), signal.SIGTERM)
+    return None
+subprocess.Popen.poll = cancel_before_reaping
+""" + RUN_SCRIPT
+        p = self.start(["sh", "-c", "exit 0"], launcher=launcher)
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, err)
+        self.assertNotIn("Traceback", err)
+        self.assert_no_tickets()
+        following = self.start(["true"])
+        _, err = self.finish(following)
+        self.assertEqual(following.returncode, 0, err)
+        self.assertNotIn("waiting", err)
+
+    def test_inherited_blocked_signals_still_cancel(self):
+        launcher = "import signal; signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n" + EXEC_WRAPPER
+        p, pid = self.sleeper(launcher=launcher)
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=15), 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.finish(p)
 
     def test_finished_command_releases_inherited_lock(self):
         helper = self.root / "helper.pid"
@@ -466,7 +522,7 @@ os.pwrite = no_space
                     self.assertEqual(list((state / "test-queue").iterdir()), [])
 
     def test_usage_errors(self):
-        for value in ("0", "-1", "inf", "nan"):
+        for value in ("0", "-1", "inf", "nan", "1e308"):
             p = self.start(["true"], ["--deadline-minutes", value])
             self.finish(p)
             self.assertEqual(p.returncode, 2)

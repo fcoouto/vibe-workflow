@@ -39,14 +39,16 @@ def private_directory(path):
 def stop_group(process):
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         process.wait()
         return
     deadline = time.monotonic() + GRACE
     while time.monotonic() < deadline:
         if hasattr(os, "waitid"):
             try:
-                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if exited is not None and exited.si_pid == process.pid:
+                    break
             except ChildProcessError:
                 pass
         try:
@@ -63,6 +65,11 @@ def stop_group(process):
 
 def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    for fd in range(3):
+        try:
+            os.fstat(fd)
+        except OSError:
+            os.set_inheritable(os.open(os.devnull, os.O_RDWR), True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--deadline-minutes", type=float, default=60)
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/vibe-workflow")
@@ -70,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.deadline_minutes) or args.deadline_minutes <= 0:
         parser.error("--deadline-minutes must be finite and positive")
+    seconds = args.deadline_minutes * 60
+    if not math.isfinite(seconds):
+        parser.error("--deadline-minutes is too large to represent in seconds")
     if not args.command or args.command[0] != "--" or len(args.command) < 2:
         parser.error("expected -- COMMAND [ARGS...]")
     command = args.command[1:]
@@ -78,9 +88,11 @@ def main(argv: list[str] | None = None) -> int:
     ticket = None
     process = None
     acquired = False
+    timed_out = False
     try:
         for sig in SIGNALS:
             signal.signal(sig, interrupt)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
         try:
             private_directory(args.state_dir)
             private_directory(queue)
@@ -156,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 128 + cancel_signal
                 process = subprocess.Popen(command, start_new_session=True, pass_fds=(run_fd,),
                                            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask))
+                deadline = time.monotonic() + seconds
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         except FileNotFoundError:
@@ -166,7 +179,6 @@ def main(argv: list[str] | None = None) -> int:
             os.pwrite(run_fd, f"wrapper={os.getpid()} command={process.pid}".encode(), 0)
         except OSError:
             pass
-        deadline = time.monotonic() + args.deadline_minutes * 60
         while True:
             if cancel_signal is not None:
                 return 128 + cancel_signal
@@ -175,9 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                 process = None
                 return 128 - result if result < 0 else result
             if time.monotonic() >= deadline:
-                stop_group(process)
-                process = None
-                print(f"{PREFIX}stopped after {args.deadline_minutes:g} minutes as a hang", file=sys.stderr)
+                timed_out = True
                 return 124
             time.sleep(0.05)
     finally:
@@ -194,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
             if acquired:
                 fcntl.flock(run_fd, fcntl.LOCK_UN)
             os.close(run_fd)
+        if timed_out:
+            print(f"{PREFIX}stopped after {args.deadline_minutes:g} minutes as a hang", file=sys.stderr)
 
 
 if __name__ == "__main__":
