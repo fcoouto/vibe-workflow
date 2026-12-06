@@ -4,6 +4,7 @@ import fcntl
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 sys.path = [entry for entry in sys.path if Path(entry or ".").resolve() != Path(__file__).resolve().parent]
@@ -13,6 +14,8 @@ import time
 
 GRACE = 5
 PREFIX = "vibe-workflow queue: "
+SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+TICKET = re.compile(r"[0-9]{20}-[0-9]+\Z")
 
 
 class Interrupted(Exception):
@@ -43,7 +46,8 @@ def stop_group(process):
         return
     deadline = time.monotonic() + GRACE
     while time.monotonic() < deadline:
-        process.poll()
+        if hasattr(os, "waitid"):
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
         try:
             os.killpg(process.pid, 0)
         except (ProcessLookupError, PermissionError):
@@ -71,9 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     run_fd = ticket_fd = None
     ticket = None
     process = None
+    acquired = False
     try:
-        signal.signal(signal.SIGINT, interrupt)
-        signal.signal(signal.SIGTERM, interrupt)
+        for sig in SIGNALS:
+            signal.signal(sig, interrupt)
         try:
             private_directory(args.state_dir)
             private_directory(queue)
@@ -93,18 +98,22 @@ def main(argv: list[str] | None = None) -> int:
         while True:
             ahead = 0
             for entry in sorted(queue.iterdir()):
-                if entry.name.startswith(".") or entry.name in ("run.lock", name):
+                if entry.name == name or not TICKET.fullmatch(entry.name):
                     continue
                 try:
                     fd = os.open(entry, os.O_RDWR | os.O_NOFOLLOW)
-                except FileNotFoundError:
+                except OSError:
                     continue
                 try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        continue
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
                         if entry.name < name:
                             ahead += 1
+                    except OSError:
+                        continue
                     else:
                         try:
                             entry.unlink()
@@ -120,10 +129,16 @@ def main(argv: list[str] | None = None) -> int:
                 last_ahead = 0
                 try:
                     fcntl.flock(run_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
                     break
                 except BlockingIOError:
                     if not slot_reported:
-                        print(f"{PREFIX}waiting for the running slot ({run_path})", file=sys.stderr, flush=True)
+                        try:
+                            holder = os.pread(run_fd, 256, 0).decode().strip()
+                        except (OSError, UnicodeError):
+                            holder = ""
+                        suffix = f" (holder: {holder})" if holder else ""
+                        print(f"{PREFIX}waiting for the running slot ({run_path}){suffix}", file=sys.stderr, flush=True)
                         slot_reported = True
             if wait_started is None:
                 wait_started = time.monotonic()
@@ -131,22 +146,42 @@ def main(argv: list[str] | None = None) -> int:
         if wait_started is not None:
             print(f"{PREFIX}started after waiting {time.monotonic() - wait_started:.0f}s", file=sys.stderr, flush=True)
         try:
-            process = subprocess.Popen(command, start_new_session=True, pass_fds=(run_fd,))
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+            try:
+                process = subprocess.Popen(command, start_new_session=True, pass_fds=(run_fd,),
+                                           preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask))
+                os.ftruncate(run_fd, 0)
+                os.pwrite(run_fd, f"wrapper={os.getpid()} command={process.pid}".encode(), 0)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         except FileNotFoundError:
             print(f"{PREFIX}command not found: {command[0]}", file=sys.stderr)
             return 127
-        try:
-            result = process.wait(timeout=args.deadline_minutes * 60)
-        except subprocess.TimeoutExpired:
-            stop_group(process)
-            print(f"{PREFIX}stopped after {args.deadline_minutes:g} minutes as a hang", file=sys.stderr)
-            return 124
-        return 128 - result if result < 0 else result
+        deadline = time.monotonic() + args.deadline_minutes * 60
+        while True:
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+            try:
+                result = process.poll()
+                if result is not None:
+                    process = None
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            if result is not None:
+                return 128 - result if result < 0 else result
+            if time.monotonic() >= deadline:
+                signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                stop_group(process)
+                process = None
+                print(f"{PREFIX}stopped after {args.deadline_minutes:g} minutes as a hang", file=sys.stderr)
+                return 124
+            time.sleep(0.05)
     except Interrupted as exc:
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         if process is not None:
             stop_group(process)
         return 128 + exc.signum
     finally:
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         if ticket is not None:
             try:
                 ticket.unlink()
@@ -155,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         if ticket_fd is not None:
             os.close(ticket_fd)
         if run_fd is not None:
+            if acquired:
+                fcntl.flock(run_fd, fcntl.LOCK_UN)
             os.close(run_fd)
 
 

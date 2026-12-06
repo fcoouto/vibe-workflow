@@ -28,18 +28,25 @@ class QueueTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.processes = []
+        self.pidfiles = {}
+        self.releases = set()
+        self.orphaned = set()
         self.addCleanup(self.cleanup_processes)
 
     def cleanup_processes(self):
+        for path in self.releases:
+            path.touch()
+        for proc, path in self.pidfiles.items():
+            if (proc.poll() is None or proc in self.orphaned) and path.exists():
+                for value in path.read_text().split():
+                    try:
+                        os.kill(int(value), signal.SIGKILL)
+                    except (ProcessLookupError, ValueError):
+                        pass
         for proc in self.processes:
             if proc.poll() is None:
                 proc.kill()
             proc.communicate(timeout=10)
-        for path in self.root.glob("*.pid"):
-            try:
-                os.kill(int(path.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
 
     def start(self, command, options=(), frozen=False):
         prefix = [sys.executable, "-B"]
@@ -51,7 +58,11 @@ class QueueTest(unittest.TestCase):
         return proc
 
     def child(self, name, release="", frozen=False):
-        return self.start([sys.executable, "-c", CHILD, str(self.root), name, release], frozen=frozen)
+        proc = self.start([sys.executable, "-c", CHILD, str(self.root), name, release], frozen=frozen)
+        self.pidfiles[proc] = self.root / (name + ".pid")
+        if release:
+            self.releases.add(self.root / release)
+        return proc
 
     def wait_for(self, predicate, timeout=20):
         end = time.monotonic() + timeout
@@ -62,7 +73,9 @@ class QueueTest(unittest.TestCase):
         self.fail("timed out waiting for fixture")
 
     def finish(self, proc):
-        return proc.communicate(timeout=20)
+        result = proc.communicate(timeout=20)
+        self.pidfiles.pop(proc, None)
+        return result
 
     def assert_no_tickets(self):
         self.assertEqual([p.name for p in (self.root / "test-queue").iterdir()
@@ -128,6 +141,7 @@ class QueueTest(unittest.TestCase):
         a = self.child("a", "release")
         self.wait_for(lambda: (self.root / "a.pid").exists())
         a.kill()
+        self.orphaned.add(a)
         a.wait(timeout=10)
         b = self.child("b")
         self.assertIn("waiting for the running slot", self.wait_stderr(b))
@@ -152,6 +166,7 @@ class QueueTest(unittest.TestCase):
         code = ("import os,sys,time; from pathlib import Path; "
                 "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)")
         p = self.start([sys.executable, "-c", code, str(pidfile)], ["--deadline-minutes", "0.01"])
+        self.pidfiles[p] = pidfile
         self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
         pid = int(pidfile.read_text())
         _, err = self.finish(p)
@@ -168,9 +183,11 @@ class QueueTest(unittest.TestCase):
         pidfile = self.root / "group-pids"
         started = time.monotonic()
         p = self.start([sys.executable, "-c", code, str(pidfile)], ["--deadline-minutes", "0.01"])
+        self.pidfiles[p] = pidfile
         self.wait_for(lambda: pidfile.exists() and len(pidfile.read_text().split()) == 2, timeout=15)
         pids = [int(value) for value in pidfile.read_text().split()]
         _, err = p.communicate(timeout=max(0.01, 15 - (time.monotonic() - started)))
+        self.pidfiles.pop(p, None)
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(p.returncode, 124)
         self.assertIn("stopped after 0.01 minutes", err)
@@ -201,6 +218,115 @@ class QueueTest(unittest.TestCase):
         _, err = self.finish(p)
         self.assertEqual(p.returncode, 127)
         self.assertIn("command not found: vibe-no-such-command-xyz", err)
+        self.assert_no_tickets()
+
+    def test_finished_command_releases_inherited_lock(self):
+        helper = self.root / "helper.pid"
+        script = f"sleep 30 >/dev/null 2>&1 & echo $! > '{helper}'"
+        a = self.start(["sh", "-c", script])
+        self.finish(a)
+        self.wait_for(lambda: helper.exists() and helper.read_text().strip())
+        pid = int(helper.read_text())
+        try:
+            b = self.start([sys.executable, "-c", "pass"])
+            _, err = b.communicate(timeout=3)
+            self.assertEqual(b.returncode, 0)
+            self.assertNotIn("waiting", err)
+        finally:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_repeated_signal_does_not_interrupt_cleanup(self):
+        marker = self.root / "term-seen"
+        pidfile = self.root / "ignore.pid"
+        code = ("import os,signal,sys,time; from pathlib import Path; "
+                "signal.signal(signal.SIGTERM,lambda *_: Path(sys.argv[2]).touch()); "
+                "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)")
+        p = self.start([sys.executable, "-c", code, str(pidfile), str(marker)])
+        self.pidfiles[p] = pidfile
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        pid = int(pidfile.read_text())
+        p.send_signal(signal.SIGTERM)
+        self.wait_for(marker.exists)
+        p.send_signal(signal.SIGTERM)
+        self.finish(p)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assert_no_tickets()
+        q = self.start([sys.executable, "-c", "pass"])
+        _, err = self.finish(q)
+        self.assertEqual(q.returncode, 0)
+        self.assertNotIn("waiting", err)
+
+    def test_sighup_stops_child_and_frees_slot(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists() and (self.root / "a.pid").read_text().strip())
+        pid = int((self.root / "a.pid").read_text())
+        a.send_signal(signal.SIGHUP)
+        self.finish(a)
+        self.assertEqual(a.returncode, 128 + signal.SIGHUP)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assert_no_tickets()
+
+    def test_non_ticket_entries_survive(self):
+        queue = self.root / "test-queue"
+        queue.mkdir()
+        (queue / "notes.txt").write_text("keep")
+        (queue / "folder").mkdir()
+        (queue / "00000000000000000001-1").symlink_to(queue / "notes.txt")
+        p = self.start([sys.executable, "-c", "pass"])
+        self.finish(p)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual((queue / "notes.txt").read_text(), "keep")
+        self.assertTrue((queue / "folder").is_dir())
+        self.assertTrue((queue / "00000000000000000001-1").is_symlink())
+
+    def test_holder_message_includes_process_ids(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists() and (self.root / "a.pid").read_text().strip())
+        pid = int((self.root / "a.pid").read_text())
+        b = self.child("b", frozen=True)
+        line = self.wait_stderr(b)
+        self.assertIn(f"(holder: wrapper={a.pid} command={pid})", line)
+        (self.root / "release").touch()
+        self.finish(a)
+        self.finish(b)
+
+    def test_compound_command_keeps_slot_for_second_part(self):
+        start = self.root / "compound-start"
+        release = self.root / "release"
+        marker = self.root / "compound-end"
+        self.releases.add(release)
+        command = f"touch '{start}' && while [ ! -f '{release}' ]; do sleep 0.02; done && touch '{marker}'"
+        a = self.start(["sh", "-c", command])
+        self.wait_for(start.exists)
+        b = self.child("b")
+        self.assertIn("waiting", self.wait_stderr(b))
+        self.assertFalse(marker.exists())
+        release.touch()
+        self.finish(a)
+        self.finish(b)
+        self.assertTrue(marker.exists())
+        self.assertLessEqual(marker.stat().st_mtime_ns, (self.root / "b.pid").stat().st_mtime_ns)
+
+    def test_signal_while_waiting_does_not_disturb_holder(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        b = self.child("b")
+        self.assertIn("waiting", self.wait_stderr(b))
+        b.send_signal(signal.SIGTERM)
+        self.finish(b)
+        self.assertEqual(b.returncode, 128 + signal.SIGTERM)
+        self.assertIsNone(a.poll())
+        self.assertEqual(len([p for p in (self.root / "test-queue").iterdir()
+                              if p.name != "run.lock"]), 1)
+        (self.root / "release").touch()
+        self.finish(a)
+        self.assertEqual(a.returncode, 0)
         self.assert_no_tickets()
 
     def test_unsafe_state_dir_refused(self):
@@ -239,5 +365,8 @@ class QueueTest(unittest.TestCase):
             self.finish(p)
             self.assertEqual(p.returncode, 2)
         p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.root)],
+                           capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, 2)
+        p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.root), "--"],
                            capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 2)
