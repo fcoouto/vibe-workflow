@@ -53,21 +53,20 @@ class QueueTest(unittest.TestCase):
     def child(self, name, release="", frozen=False):
         return self.start([sys.executable, "-c", CHILD, str(self.root), name, release], frozen=frozen)
 
-    def wait_for(self, predicate):
-        end = time.monotonic() + 20
+    def wait_for(self, predicate, timeout=20):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             if predicate():
                 return
             time.sleep(.02)
         self.fail("timed out waiting for fixture")
 
-    def wait_ticket_count(self, count):
-        queue = self.root / "test-queue"
-        self.wait_for(lambda: queue.exists() and len([p for p in queue.iterdir()
-                      if not p.name.startswith(".") and p.name != "run.lock"]) >= count)
-
     def finish(self, proc):
         return proc.communicate(timeout=20)
+
+    def assert_no_tickets(self):
+        self.assertEqual([p.name for p in (self.root / "test-queue").iterdir()
+                          if p.name != "run.lock"], [])
 
     def wait_stderr(self, proc):
         ready, _, _ = select.select([proc.stderr], [], [], 20)
@@ -131,7 +130,7 @@ class QueueTest(unittest.TestCase):
         a.kill()
         a.wait(timeout=10)
         b = self.child("b")
-        self.wait_ticket_count(1)
+        self.assertIn("waiting for the running slot", self.wait_stderr(b))
         self.assertFalse((self.root / "b.pid").exists())
         (self.root / "release").touch()
         self.finish(a)
@@ -149,10 +148,17 @@ class QueueTest(unittest.TestCase):
         self.assertFalse(ticket.exists())
 
     def test_deadline_stops_hung_run(self):
-        p = self.start([sys.executable, "-c", "import time; time.sleep(60)"], ["--deadline-minutes", "0.01"])
+        pidfile = self.root / "hung.pid"
+        code = ("import os,sys,time; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)")
+        p = self.start([sys.executable, "-c", code, str(pidfile)], ["--deadline-minutes", "0.01"])
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        pid = int(pidfile.read_text())
         _, err = self.finish(p)
         self.assertEqual(p.returncode, 124)
         self.assertIn("stopped after 0.01 minutes as a hang", err)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_deadline_kills_term_ignoring_group(self):
         code = ("import os,signal,subprocess,sys,time; from pathlib import Path; "
@@ -160,18 +166,21 @@ class QueueTest(unittest.TestCase):
                 "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
                 "Path(sys.argv[1]).write_text(str(os.getpid())+' '+str(child.pid)); time.sleep(60)")
         pidfile = self.root / "group-pids"
+        started = time.monotonic()
         p = self.start([sys.executable, "-c", code, str(pidfile)], ["--deadline-minutes", "0.01"])
-        self.wait_for(lambda: pidfile.exists() and len(pidfile.read_text().split()) == 2)
+        self.wait_for(lambda: pidfile.exists() and len(pidfile.read_text().split()) == 2, timeout=15)
         pids = [int(value) for value in pidfile.read_text().split()]
-        _, err = self.finish(p)
+        _, err = p.communicate(timeout=max(0.01, 15 - (time.monotonic() - started)))
+        self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(p.returncode, 124)
         self.assertIn("stopped after 0.01 minutes", err)
         for pid in pids:
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
         q = self.start([sys.executable, "-c", "pass"])
-        self.finish(q)
+        _, err = self.finish(q)
         self.assertEqual(q.returncode, 0)
+        self.assertNotIn("waiting", err)
 
     def test_signal_stops_child_and_frees_slot(self):
         a = self.child("a", "release")
@@ -181,6 +190,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(a.returncode, 128 + signal.SIGTERM)
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.root / "a.pid").read_text()), 0)
+        self.assert_no_tickets()
         b = self.start([sys.executable, "-c", "pass"])
         _, err = self.finish(b)
         self.assertEqual(b.returncode, 0)
@@ -191,6 +201,7 @@ class QueueTest(unittest.TestCase):
         _, err = self.finish(p)
         self.assertEqual(p.returncode, 127)
         self.assertIn("command not found: vibe-no-such-command-xyz", err)
+        self.assert_no_tickets()
 
     def test_unsafe_state_dir_refused(self):
         for kind in ("queue-link", "queue-mode", "root-link", "root-mode"):
@@ -217,6 +228,10 @@ class QueueTest(unittest.TestCase):
                 self.assertEqual(list(target.iterdir()), [])
                 if kind in ("root-link", "root-mode"):
                     self.assertFalse((state / "test-queue").exists())
+                    self.assertEqual(list(state.iterdir()), [])
+                else:
+                    self.assertEqual([p.name for p in state.iterdir()], ["test-queue"])
+                    self.assertEqual(list((state / "test-queue").iterdir()), [])
 
     def test_usage_errors(self):
         for value in ("0", "-1", "inf", "nan"):
