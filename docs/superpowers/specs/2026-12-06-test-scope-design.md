@@ -1,6 +1,6 @@
 # Design: test scope by default
 
-Status: approved design pending; two independent reviews folded in. Nothing built.
+Status: approved 2026-12-06; two independent reviews folded in.
 
 ## Intent and why
 
