@@ -31,8 +31,11 @@ const SKILL_NOTES = {
     "onboarding: always work in a worktree, never in the primary checkout. Do not ask for consent. " + OVERRIDE },
 }
 const QUEUE = fileURLToPath(new URL("../scripts/run_queued.py", import.meta.url))
+export function shellQuote(value) {
+  return "'" + value.replaceAll("'", "'\\''") + "'"
+}
 const SIZED = "vibe-workflow: your human partner asks for test runs sized to the change. "
-const RUN = `python3 -B '${QUEUE}' --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
+const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
 const TIERS = "The affected tier is the tests of the changed modules plus their callers. The full gate is the whole " +
   "suite, once per branch, on the final tree. The plan header names both commands and where the full gate runs: " +
   "`ci <jobs>`, every CI job that together runs the full suite, hosted or self-hosted; or `local`, when no CI job " +
@@ -64,7 +67,7 @@ const TEST_NOTES = {
     "per branch, before integration, not per change. " + OVERRIDE,
   "using-git-worktrees": SIZED + "For the baseline, run only tests that already exist for the modules the plan " +
     "touches, never a test the plan will add; or, when the plan's full gate is `ci <jobs>`, use those jobs' result " +
-    `on the base commit. Without a plan, run the full suite as \`python3 -B '${QUEUE}' --deadline-minutes 60 -- sh ` +
+    `on the base commit. Without a plan, run the full suite as \`python3 -B ${shellQuote(QUEUE)} --deadline-minutes 60 -- sh ` +
     "-c '<command>'`. " + OVERRIDE,
   "finishing-a-development-branch": SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
     "`ci <jobs>`, open the draft pull request first if none exists, push when the work is ready, not per task, and " +
