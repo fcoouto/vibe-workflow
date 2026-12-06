@@ -248,6 +248,9 @@ choose who merges pull requests, and turn on Cleanup and Title Sync. Your
 choices are saved in a small settings file you can review before merging.
 Run it again anytime to change them.
 
+In onboarded projects, agents run affected tests per task and the full suite once
+per branch. Local full runs wait in a queue.
+
 ---
 
 ## Settings and Privacy

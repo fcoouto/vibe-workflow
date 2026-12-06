@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createSkillAdvisor } from "../../src/skill-advice.js"
+import { fileURLToPath } from "node:url"
+import { createSkillAdvisor, shellQuote } from "../../src/skill-advice.js"
 
 const on = { state: "on", agent_merge: false }
 function advisor(settings = on, extra = {}) {
@@ -17,7 +18,7 @@ test("disabled, not onboarded, unreadable or failing settings add no skill note 
   for (const settings of [{ state: "off", agent_merge: false }, { state: "not_onboarded", agent_merge: null },
     { state: "blocked", reason: "project_settings_invalid" }, new Error("boom"), null]) {
     assert.equal(await advisor(settings, { isOnboarded: false, shipCheck: async () => false }).skillNote("finishing-a-development-branch"), null)
-    assert.equal(await advisor(settings).skillNote("using-git-worktrees"), null)
+    assert.equal(await advisor(settings).skillNote("using-git-worktrees"), TEST_WORKTREE)
   }
 })
 
@@ -38,12 +39,12 @@ test("skillNote states the onboarding decision for the finishing and worktree sk
   const merges = advisor({ state: "on", agent_merge: true, worktree_cleanup: true })
   assert.equal(await merges.skillNote("superpowers:finishing-a-development-branch"), LEAD +
     "You may merge it yourself once it is [READY] and its evidence is current. " +
-    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + LAST + "\n" + SHIP_FINISH)
+    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   assert.equal(await user.skillNote("finishing-a-development-branch"), LEAD +
-    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST + "\n" + SHIP_FINISH)
-  assert.equal(await merges.skillNote("superpowers:using-git-worktrees"), WORKTREE)
-  assert.equal(await user.skillNote("using-git-worktrees"), WORKTREE)
+    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await merges.skillNote("superpowers:using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
+  assert.equal(await user.skillNote("using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   const { skillNote, calls } = advisor()
   for (const skill of ["brainstorming-old", "finishing-a-development-branch-old", "using-git-worktrees-x", undefined, 7]) {
     assert.equal(await skillNote(skill), null)
@@ -53,7 +54,7 @@ test("skillNote states the onboarding decision for the finishing and worktree sk
 
 const PLAN_STEP = "After your self-review and before you ask for theirs, unless the plan's risk is reversible, dispatch one " +
   "fresh reviewer, once, with the spec and plan paths only. Ask it for, ranked: spec requirements with no task, misordered " +
-  "tasks, failure modes no test covers (for statistics, numerics or calibration, a missing known-answer or reference-value test), and steps a cheap implementer could misread; \"nothing important\" is a valid " +
+  "tasks, failure modes no test covers (for statistics, numerics or calibration, a missing known-answer or reference-value test), and steps a cheap implementer could misread; task test commands that do not cover the task's changes; \"nothing important\" is a valid " +
   "answer. Set its model as planning work (level 3); without Smart Router, the top tier. Fix what it finds yourself, " +
   "without a second review; bring your human partner only what they must decide."
 const PLAN = "vibe-workflow: your human partner pre-approved the execution method you recommend; treat it as already " +
@@ -67,6 +68,47 @@ const DESIGN = "vibe-workflow: your human partner asks that the design check mat
   "\"Then list up to five flaws in the approach that would cost most: a wrong choice, a gap, an unhandled risk. No " +
   "rewrites.\" Give the reviewer the document path only, for one pass, and sort its flaws into the same three piles. " +
   "Set its model as planning work (level 3); without Smart Router, the top tier. " + LAST
+const QUEUE = fileURLToPath(new URL("../../scripts/run_queued.py", import.meta.url))
+const SIZED = "vibe-workflow: your human partner asks for test runs sized to the change. "
+const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
+const TIERS = "The affected tier is the tests of the changed modules plus their callers. The full gate is the whole " +
+  "suite, once per branch, on the final tree. The plan header names both commands and where the full gate runs: " +
+  "`ci <jobs>`, every CI job that together runs the full suite, hosted or self-hosted; or `local`, when no CI job " +
+  "runs it. Running the full gate means: with `ci`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request if none exists, push, and wait for every named job on the pushed head, and otherwise run it locally as below; " +
+  `with \`local\`, run \`${RUN}\`, which waits for other sessions' full ` +
+  "runs and stops a hung run. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. "
+const FAILED = "If the full gate fails: rerun the failing test once to rule out a flaky test; run it on the merge base, " +
+  "and if it fails there, report it as predating the branch; if the branch added the test, the task that added it " +
+  "owns the failure; otherwise run `git bisect run <failing test command>` over the branch to find the task that " +
+  "broke it. "
+const GATE = "After the final review and its fix pass, the full gate runs once, as finishing-a-development-branch's " +
+  "Step 1. Keep this plan's workspace and ledger until that gate passes; if it fails, return to the fix pass. "
+const TEST_PLAN = SIZED + TIERS + "Before writing tasks, read the project's test config, package scripts and CI " +
+  "workflows, and write in the plan header: the affected-tier command form, the full command, where the full gate " +
+  "runs, the expected full-run duration when known, and whether a per-test timeout stops hung tests; if none does, " +
+  "propose one to your human partner when you hand over the plan, and do not wait for the answer. Each task names " +
+  "its affected command as its test command. A task that touches shared test fixtures, test setup files, config, " +
+  "schemas or test infrastructure names the full command, run through the queue. The final task names its " +
+  "affected command too: the full gate is not a task. " + LAST
+const TEST_EXEC = SIZED + TIERS + "Each task's task-done runs the command its brief names, not the full suite. In " +
+  "the fix pass after the final review, each fix runs its affected tests. " + GATE + FAILED + LAST
+const TEST_SDD = SIZED + TIERS + "Write into each implementer's brief, in these words: \"Run " +
+  "`<the task's test command>` before committing. Run the full suite only if that is the command the task names, " +
+  "and then only as written, through the queue.\" The implementer template otherwise asks for a full run before " +
+  "each commit, and implementers never see this note. " + GATE + FAILED + LAST
+const TEST_TDD = SIZED + "Before you call a change done, run the affected tier: the tests of the " +
+  "changed modules plus their callers. Inside a plan, run the command the task names. The full suite runs once " +
+  "per branch, before integration, not per change. " + LAST
+const TEST_WORKTREE = SIZED + "For the baseline, run only tests that already exist for the modules the plan " +
+  "touches, never a test the plan will add; or, when the plan's full gate is `ci <jobs>`, use those jobs' result " +
+  `on the base commit. Without a plan, run the full suite as \`python3 -B ${shellQuote(QUEUE)} --deadline-minutes 60 -- sh ` +
+  "-c '<command>'`. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " + LAST
+const TEST_FINISH = SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
+  "`ci <jobs>`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request first if none exists, push when the work is ready, not per task, and require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
+  `does not count. Otherwise run \`${RUN}\` with the plan's full command, unmodified and with no pipe or \`;\` that hides its exit status, on a clean tree (\`git status --porcelain\` empty before and after), and keep its output as the readiness evidence. ` +
+  "Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " +
+  "If CI runs the full suite on every push and does not cancel superseded runs, propose that to your human " +
+  "partner; never edit CI yourself. " + FAILED + LAST
 const MODEL_NAME = /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i
 
 test("skillNote sends the ship check on review and final-review skills only when the security review is on", async () => {
@@ -74,23 +116,23 @@ test("skillNote sends the ship check on review and final-review skills only when
   for (const settings of [on, { state: "off" }, null]) {
     const { skillNote } = advisor(settings)
     assert.equal(await skillNote("superpowers:requesting-code-review"), SHIP_REVIEW)
-    assert.equal(await skillNote("subagent-driven-development"), SHIP_FINAL)
+    assert.equal(await skillNote("subagent-driven-development"), TEST_SDD + "\n" + SHIP_FINAL)
   }
   const off = advisor(on, { shipCheck: async () => false })
   assert.equal(await off.skillNote("requesting-code-review"), null)
-  assert.equal(await off.skillNote("subagent-driven-development"), null)
+  assert.equal(await off.skillNote("subagent-driven-development"), TEST_SDD)
   assert.equal(await advisor(on, { isOnboarded: false, shipCheck: async () => true }).skillNote("requesting-code-review"), SHIP_REVIEW)
   assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
 })
 
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
-  assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), SHIP_FINISH)
+  assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   const workflow = LEAD + "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST
-  assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + SHIP_FINISH)
-  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), null)
-  assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), SHIP_FINISH)
-  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow)
+  assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), TEST_FINISH)
+  assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH)
   assert.equal(await advisor({ state: "off" }, { onboarded: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), SHIP_FINISH)
 })
 
@@ -98,8 +140,8 @@ test("skillNote pre-approves the recommended execution method in any onboarded p
   assert.doesNotMatch(PLAN, MODEL_NAME)
   for (const settings of [on, { state: "off" }, { state: "not_onboarded" }, null]) {
     const { skillNote } = advisor(settings)
-    assert.equal(await skillNote("superpowers:writing-plans"), PLAN)
-    assert.equal(await skillNote("writing-plans"), PLAN)
+    assert.equal(await skillNote("superpowers:writing-plans"), PLAN + "\n" + TEST_PLAN)
+    assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
   }
   const fresh = advisor(on, { isOnboarded: false })
   assert.equal(await fresh.skillNote("writing-plans"), null)
@@ -134,18 +176,18 @@ const CLEANUP = { state: "on", agent_merge: false, worktree_cleanup: true }
 
 test("the worktree note adds the sweep list when cleanup is on", async () => {
   const sweep = sweepFake(SWEEP_LINE)
-  assert.equal(await advisor(CLEANUP, { sweep }).skillNote("using-git-worktrees"), WORKTREE + "\n" + SWEEP_LINE)
+  assert.equal(await advisor(CLEANUP, { sweep }).skillNote("using-git-worktrees"), WORKTREE + "\n" + SWEEP_LINE + "\n" + TEST_WORKTREE)
   assert.deepEqual(sweep.calls, [{ exclude: [] }])
   for (const worktree_cleanup of [false, null]) {
     const off = sweepFake(SWEEP_LINE)
-    assert.equal(await advisor({ ...CLEANUP, worktree_cleanup }, { sweep: off }).skillNote("using-git-worktrees"), WORKTREE)
+    assert.equal(await advisor({ ...CLEANUP, worktree_cleanup }, { sweep: off }).skillNote("using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
     assert.deepEqual(off.calls, [])
   }
   const disabled = sweepFake(SWEEP_LINE)
-  assert.equal(await advisor({ ...CLEANUP, state: "off" }, { sweep: disabled }).skillNote("using-git-worktrees"), null)
+  assert.equal(await advisor({ ...CLEANUP, state: "off" }, { sweep: disabled }).skillNote("using-git-worktrees"), TEST_WORKTREE)
   assert.deepEqual(disabled.calls, [])
   for (const result of [null, new Error("boom")]) {
-    assert.equal(await advisor(CLEANUP, { sweep: sweepFake(result) }).skillNote("using-git-worktrees"), WORKTREE)
+    assert.equal(await advisor(CLEANUP, { sweep: sweepFake(result) }).skillNote("using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   }
 })
 
@@ -154,4 +196,42 @@ test("other skills never read the sweep", async () => {
   const { skillNote } = advisor(CLEANUP, { sweep })
   for (const skill of ["finishing-a-development-branch", "writing-plans", "brainstorming"]) await skillNote(skill)
   assert.deepEqual(sweep.calls, [])
+})
+
+test("test-scope notes reach the six skills in any onboarded project", async () => {
+  for (const settings of [on, { state: "off" }, { state: "not_onboarded" }, null]) {
+    const { skillNote } = advisor(settings, { shipCheck: async () => false })
+    assert.equal(await skillNote("test-driven-development"), TEST_TDD)
+    assert.equal(await skillNote("superpowers:test-driven-development"), TEST_TDD)
+    assert.equal(await skillNote("executing-plans"), TEST_EXEC)
+    assert.equal(await skillNote("superpowers:executing-plans"), TEST_EXEC)
+    assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
+  }
+})
+
+test("test-scope notes need an onboarded project", async () => {
+  const fresh = advisor(on, { isOnboarded: false })
+  const failing = advisor(on, { onboarded: async () => { throw new Error("boom") } })
+  for (const { skillNote } of [fresh, failing]) {
+    for (const skill of ["test-driven-development", "executing-plans", "writing-plans"]) assert.equal(await skillNote(skill), null)
+  }
+})
+
+test("test-scope notes name the quoted queue path and no model", async () => {
+  for (const note of [TEST_PLAN, TEST_EXEC, TEST_SDD, TEST_TDD, TEST_WORKTREE, TEST_FINISH]) assert.doesNotMatch(note.replaceAll(shellQuote(QUEUE), ""), MODEL_NAME)
+  for (const note of [TEST_EXEC, TEST_WORKTREE, TEST_FINISH]) assert.ok(note.includes(shellQuote(QUEUE)))
+  assert.ok(QUEUE.startsWith("/") && QUEUE.endsWith("/scripts/run_queued.py"))
+})
+
+test("shellQuote escapes apostrophes for POSIX shells", () => {
+  assert.equal(shellQuote("/a/O'Brien/run.py"), "'/a/O'\\''Brien/run.py'")
+  assert.equal(shellQuote("/plain/x.py"), "'/plain/x.py'")
+})
+
+test("onboarded is read once per skillNote", async () => {
+  for (const skill of ["writing-plans", "finishing-a-development-branch", "using-git-worktrees", "test-driven-development"]) {
+    const { skillNote, calls } = advisor(on)
+    await skillNote(skill)
+    assert.equal(calls.onboarded, 1, skill)
+  }
 })

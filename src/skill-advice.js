@@ -1,8 +1,9 @@
+import { fileURLToPath } from "node:url"
 // Notes sent when a skill loads in an onboarded project. The hook that delivers them is in advice.js.
 const OVERRIDE = "An explicit request from your human partner in this session overrides this."
 const PLAN_REVIEW = "After your self-review and before you ask for theirs, unless the plan's risk is reversible, dispatch one " +
   "fresh reviewer, once, with the spec and plan paths only. Ask it for, ranked: spec requirements with no task, misordered " +
-  "tasks, failure modes no test covers (for statistics, numerics or calibration, a missing known-answer or reference-value test), and steps a cheap implementer could misread; \"nothing important\" is a valid " +
+  "tasks, failure modes no test covers (for statistics, numerics or calibration, a missing known-answer or reference-value test), and steps a cheap implementer could misread; task test commands that do not cover the task's changes; \"nothing important\" is a valid " +
   "answer. Set its model as planning work (level 3); without Smart Router, the top tier. Fix what it finds yourself, " +
   "without a second review; bring your human partner only what they must decide."
 const DESIGN_REVIEW = "vibe-workflow: your human partner asks that the design check match the stakes. Run the builder check " +
@@ -29,6 +30,52 @@ const SKILL_NOTES = {
   "using-git-worktrees": { gate: "git_workflow", note: () => "vibe-workflow: your human partner's declared worktree preference, set during " +
     "onboarding: always work in a worktree, never in the primary checkout. Do not ask for consent. " + OVERRIDE },
 }
+const QUEUE = fileURLToPath(new URL("../scripts/run_queued.py", import.meta.url))
+export function shellQuote(value) {
+  return "'" + value.replaceAll("'", "'\\''") + "'"
+}
+const SIZED = "vibe-workflow: your human partner asks for test runs sized to the change. "
+const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
+const TIERS = "The affected tier is the tests of the changed modules plus their callers. The full gate is the whole " +
+  "suite, once per branch, on the final tree. The plan header names both commands and where the full gate runs: " +
+  "`ci <jobs>`, every CI job that together runs the full suite, hosted or self-hosted; or `local`, when no CI job " +
+  "runs it. Running the full gate means: with `ci`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request if none exists, push, and wait for every named job on the pushed head, and otherwise run it locally as below; " +
+  `with \`local\`, run \`${RUN}\`, which waits for other sessions' full ` +
+  "runs and stops a hung run. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. "
+const FAILED = "If the full gate fails: rerun the failing test once to rule out a flaky test; run it on the merge base, " +
+  "and if it fails there, report it as predating the branch; if the branch added the test, the task that added it " +
+  "owns the failure; otherwise run `git bisect run <failing test command>` over the branch to find the task that " +
+  "broke it. "
+const GATE = "After the final review and its fix pass, the full gate runs once, as finishing-a-development-branch's " +
+  "Step 1. Keep this plan's workspace and ledger until that gate passes; if it fails, return to the fix pass. "
+const TEST_NOTES = {
+  "writing-plans": SIZED + TIERS + "Before writing tasks, read the project's test config, package scripts and CI " +
+    "workflows, and write in the plan header: the affected-tier command form, the full command, where the full gate " +
+    "runs, the expected full-run duration when known, and whether a per-test timeout stops hung tests; if none does, " +
+    "propose one to your human partner when you hand over the plan, and do not wait for the answer. Each task names " +
+    "its affected command as its test command. A task that touches shared test fixtures, test setup files, config, " +
+    "schemas or test infrastructure names the full command, run through the queue. The final task names its " +
+    "affected command too: the full gate is not a task. " + OVERRIDE,
+  "executing-plans": SIZED + TIERS + "Each task's task-done runs the command its brief names, not the full suite. In " +
+    "the fix pass after the final review, each fix runs its affected tests. " + GATE + FAILED + OVERRIDE,
+  "subagent-driven-development": SIZED + TIERS + "Write into each implementer's brief, in these words: \"Run " +
+    "`<the task's test command>` before committing. Run the full suite only if that is the command the task names, " +
+    "and then only as written, through the queue.\" The implementer template otherwise asks for a full run before " +
+    "each commit, and implementers never see this note. " + GATE + FAILED + OVERRIDE,
+  "test-driven-development": SIZED + "Before you call a change done, run the affected tier: the tests of the " +
+    "changed modules plus their callers. Inside a plan, run the command the task names. The full suite runs once " +
+    "per branch, before integration, not per change. " + OVERRIDE,
+  "using-git-worktrees": SIZED + "For the baseline, run only tests that already exist for the modules the plan " +
+    "touches, never a test the plan will add; or, when the plan's full gate is `ci <jobs>`, use those jobs' result " +
+    `on the base commit. Without a plan, run the full suite as \`python3 -B ${shellQuote(QUEUE)} --deadline-minutes 60 -- sh ` +
+    "-c '<command>'`. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " + OVERRIDE,
+  "finishing-a-development-branch": SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
+    "`ci <jobs>`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request first if none exists, push when the work is ready, not per task, and require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
+    `does not count. Otherwise run \`${RUN}\` with the plan's full command, unmodified and with no pipe or \`;\` that hides its exit status, on a clean tree (\`git status --porcelain\` empty before and after), and keep its output as the readiness evidence. ` +
+    "Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " +
+    "If CI runs the full suite on every push and does not cancel superseded runs, propose that to your human " +
+    "partner; never edit CI yourself. " + FAILED + OVERRIDE,
+}
 const SHIP_NOTES = {
   "requesting-code-review": "vibe-workflow: your human partner asks for a security check sized to the change. Before you " +
     "dispatch the code reviewer, follow the vibe-security-review skill's ship check: pick the change's tier, add its " +
@@ -45,10 +92,14 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
       if (typeof skill !== "string") return null
       const key = skill.split(/[:/]/).pop()
       const entry = Object.hasOwn(SKILL_NOTES, key) && SKILL_NOTES[key]
-      let note = null, ship = null
+      const scoped = Object.hasOwn(TEST_NOTES, key)
+      let note = null, scope = null, ship = null, isOnboarded = false
+      try {
+        if (scoped || entry?.gate === "onboarded") isOnboarded = await onboarded() === true
+      } catch {}
       try {
         if (entry?.gate === "onboarded") {
-          if (await onboarded() === true) note = entry.note()
+          if (isOnboarded) note = entry.note()
         } else if (entry) {
           const state = await settings()
           if (state?.state === "on") note = entry.note(state)
@@ -57,10 +108,11 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
           }
         }
       } catch {}
+      if (scoped && isOnboarded) scope = TEST_NOTES[key]
       try {
         if (Object.hasOwn(SHIP_NOTES, key) && await shipCheck() === true) ship = SHIP_NOTES[key]
       } catch {}
-      return [note, ship].filter(Boolean).join("\n") || null
+      return [note, scope, ship].filter(Boolean).join("\n") || null
     },
   }
 }
