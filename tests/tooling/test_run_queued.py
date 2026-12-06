@@ -1,0 +1,228 @@
+"""Exercise the queue with isolated state and real child processes."""
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/run_queued.py"
+FROZEN = "import runpy,sys,time; time.time_ns=lambda:1; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+CHILD = """
+import os,sys,time
+from pathlib import Path
+root=Path(sys.argv[1]); name=sys.argv[2]; release=sys.argv[3]
+with (root/'log').open('a') as f: f.write('start '+name+' '+str(time.monotonic_ns())+'\\n')
+(root/(name+'.pid')).write_text(str(os.getpid()))
+while release and not (root/release).exists(): time.sleep(.02)
+with (root/'log').open('a') as f: f.write('end '+name+' '+str(time.monotonic_ns())+'\\n')
+"""
+
+
+class QueueTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.processes = []
+        self.addCleanup(self.cleanup_processes)
+
+    def cleanup_processes(self):
+        for proc in self.processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=10)
+        for path in self.root.glob("*.pid"):
+            try:
+                os.kill(int(path.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def start(self, command, options=(), frozen=False):
+        prefix = [sys.executable, "-B"]
+        if frozen:
+            prefix += ["-c", FROZEN]
+        proc = subprocess.Popen(prefix + [str(SCRIPT), "--state-dir", str(self.root), *options, "--", *command],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.processes.append(proc)
+        return proc
+
+    def child(self, name, release="", frozen=False):
+        return self.start([sys.executable, "-c", CHILD, str(self.root), name, release], frozen=frozen)
+
+    def wait_for(self, predicate):
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            if predicate():
+                return
+            time.sleep(.02)
+        self.fail("timed out waiting for fixture")
+
+    def wait_ticket_count(self, count):
+        queue = self.root / "test-queue"
+        self.wait_for(lambda: queue.exists() and len([p for p in queue.iterdir()
+                      if not p.name.startswith(".") and p.name != "run.lock"]) >= count)
+
+    def finish(self, proc):
+        return proc.communicate(timeout=20)
+
+    def wait_stderr(self, proc):
+        ready, _, _ = select.select([proc.stderr], [], [], 20)
+        self.assertTrue(ready, "timed out waiting for queue message")
+        return proc.stderr.readline()
+
+    def lines(self):
+        return (self.root / "log").read_text().splitlines()
+
+    def test_passes_exit_code_and_output(self):
+        p = self.start([sys.executable, "-c", "print('hello'); raise SystemExit(3)"])
+        out, _ = self.finish(p)
+        self.assertEqual((p.returncode, out), (3, "hello\n"))
+
+    def test_second_run_waits_for_first(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        b = self.child("b")
+        first = self.wait_stderr(b)
+        (self.root / "release").touch()
+        self.finish(a)
+        _, err = self.finish(b)
+        self.assertIn("waiting, 1 run(s) ahead", first)
+        self.assertIn("started after waiting", err)
+        self.assertEqual([x.split()[:2] for x in self.lines()], [["start", "a"], ["end", "a"], ["start", "b"], ["end", "b"]])
+
+    def test_arrival_order(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        b = self.child("b")
+        self.assertIn("waiting", self.wait_stderr(b))
+        c = self.child("c")
+        self.assertIn("waiting", self.wait_stderr(c))
+        (self.root / "release").touch()
+        for p in (a, b, c):
+            self.finish(p)
+        self.assertEqual([x.split()[1] for x in self.lines() if x.startswith("start")], ["a", "b", "c"])
+
+    def test_simultaneous_runs_never_overlap(self):
+        code = CHILD.replace("while release and not (root/release).exists(): time.sleep(.02)", "time.sleep(.3)")
+        ps = [self.start([sys.executable, "-c", code, str(self.root), str(i), ""]) for i in range(3)]
+        for p in ps:
+            self.finish(p)
+        self.assertEqual([x.split()[0] for x in self.lines()], ["start", "end"] * 3)
+
+    def test_early_ticket_never_preempts_running_slot(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        c = self.child("c", frozen=True)
+        first = self.wait_stderr(c)
+        self.assertFalse((self.root / "c.pid").exists())
+        (self.root / "release").touch()
+        self.finish(a)
+        _, err = self.finish(c)
+        self.assertIn("waiting for the running slot", first)
+        self.assertEqual([x.split()[:2] for x in self.lines()], [["start", "a"], ["end", "a"], ["start", "c"], ["end", "c"]])
+
+    def test_sigkilled_wrapper_keeps_slot_until_command_exits(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        a.kill()
+        a.wait(timeout=10)
+        b = self.child("b")
+        self.wait_ticket_count(1)
+        self.assertFalse((self.root / "b.pid").exists())
+        (self.root / "release").touch()
+        self.finish(a)
+        self.finish(b)
+        self.assertEqual([x.split()[:2] for x in self.lines()], [["start", "a"], ["end", "a"], ["start", "b"], ["end", "b"]])
+
+    def test_dead_ticket_is_reclaimed(self):
+        queue = self.root / "test-queue"
+        queue.mkdir()
+        ticket = queue / "00000000000000000001-1"
+        ticket.touch()
+        p = self.start([sys.executable, "-c", "pass"])
+        self.finish(p)
+        self.assertEqual(p.returncode, 0)
+        self.assertFalse(ticket.exists())
+
+    def test_deadline_stops_hung_run(self):
+        p = self.start([sys.executable, "-c", "import time; time.sleep(60)"], ["--deadline-minutes", "0.01"])
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 124)
+        self.assertIn("stopped after 0.01 minutes as a hang", err)
+
+    def test_deadline_kills_term_ignoring_group(self):
+        code = ("import os,signal,subprocess,sys,time; from pathlib import Path; "
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+                "Path(sys.argv[1]).write_text(str(os.getpid())+' '+str(child.pid)); time.sleep(60)")
+        pidfile = self.root / "group-pids"
+        p = self.start([sys.executable, "-c", code, str(pidfile)], ["--deadline-minutes", "0.01"])
+        self.wait_for(lambda: pidfile.exists() and len(pidfile.read_text().split()) == 2)
+        pids = [int(value) for value in pidfile.read_text().split()]
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 124)
+        self.assertIn("stopped after 0.01 minutes", err)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        q = self.start([sys.executable, "-c", "pass"])
+        self.finish(q)
+        self.assertEqual(q.returncode, 0)
+
+    def test_signal_stops_child_and_frees_slot(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        a.send_signal(signal.SIGTERM)
+        self.finish(a)
+        self.assertEqual(a.returncode, 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "a.pid").read_text()), 0)
+        b = self.start([sys.executable, "-c", "pass"])
+        _, err = self.finish(b)
+        self.assertEqual(b.returncode, 0)
+        self.assertNotIn("waiting", err)
+
+    def test_missing_command(self):
+        p = self.start(["vibe-no-such-command-xyz"])
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 127)
+        self.assertIn("command not found: vibe-no-such-command-xyz", err)
+
+    def test_unsafe_state_dir_refused(self):
+        for kind in ("queue-link", "queue-mode", "root-link", "root-mode"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                parent = Path(tmp)
+                state = parent / "state"
+                target = parent / "target"
+                target.mkdir(mode=0o700)
+                if kind == "root-link":
+                    state.symlink_to(target, target_is_directory=True)
+                else:
+                    state.mkdir(mode=0o700)
+                if kind == "root-mode":
+                    state.chmod(0o777)
+                if kind == "queue-link":
+                    (state / "test-queue").symlink_to(target, target_is_directory=True)
+                if kind == "queue-mode":
+                    (state / "test-queue").mkdir(mode=0o777)
+                    (state / "test-queue").chmod(0o777)
+                p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(state), "--", "true"],
+                                   capture_output=True, text=True, timeout=20)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("unsafe state directory", p.stderr)
+                self.assertEqual(list(target.iterdir()), [])
+                if kind in ("root-link", "root-mode"):
+                    self.assertFalse((state / "test-queue").exists())
+
+    def test_usage_errors(self):
+        for value in ("0", "-1", "inf", "nan"):
+            p = self.start(["true"], ["--deadline-minutes", value])
+            self.finish(p)
+            self.assertEqual(p.returncode, 2)
+        p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.root)],
+                           capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, 2)
