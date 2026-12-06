@@ -39,9 +39,9 @@ const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expec
 const TIERS = "The affected tier is the tests of the changed modules plus their callers. The full gate is the whole " +
   "suite, once per branch, on the final tree. The plan header names both commands and where the full gate runs: " +
   "`ci <jobs>`, every CI job that together runs the full suite, hosted or self-hosted; or `local`, when no CI job " +
-  "runs it. Running the full gate means: with `ci`, open the draft pull request if none exists, push, and wait " +
-  `for every named job on the pushed head; with \`local\`, run \`${RUN}\`, which waits for other sessions' full ` +
-  "runs and stops a hung run. "
+  "runs it. Running the full gate means: with `ci`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request if none exists, push, and wait for every named job on the pushed head, and otherwise run it locally as below; " +
+  `with \`local\`, run \`${RUN}\`, which waits for other sessions' full ` +
+  "runs and stops a hung run. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. "
 const FAILED = "If the full gate fails: rerun the failing test once to rule out a flaky test; run it on the merge base, " +
   "and if it fails there, report it as predating the branch; if the branch added the test, the task that added it " +
   "owns the failure; otherwise run `git bisect run <failing test command>` over the branch to find the task that " +
@@ -68,11 +68,10 @@ const TEST_NOTES = {
   "using-git-worktrees": SIZED + "For the baseline, run only tests that already exist for the modules the plan " +
     "touches, never a test the plan will add; or, when the plan's full gate is `ci <jobs>`, use those jobs' result " +
     `on the base commit. Without a plan, run the full suite as \`python3 -B ${shellQuote(QUEUE)} --deadline-minutes 60 -- sh ` +
-    "-c '<command>'`. " + OVERRIDE,
+    "-c '<command>'`. Quote the command as one shell word for `sh -c`, escaping any single quote as '\\''. " + OVERRIDE,
   "finishing-a-development-branch": SIZED + "Step 1's full suite is the plan's full gate, run once per branch. With " +
-    "`ci <jobs>`, open the draft pull request first if none exists, push when the work is ready, not per task, and " +
-    "require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
-    `does not count. Otherwise run \`${RUN}\` on the current head and keep its output as the readiness evidence. ` +
+    "`ci <jobs>`, when the git workflow note says to open a pull request or your human partner approved publishing this branch, open the draft pull request first if none exists, push when the work is ready, not per task, and require every named job to pass on the current head; a green check that does not run the suite, such as lint, " +
+    `does not count. Otherwise run \`${RUN}\` with the plan's full command, unmodified and with no pipe or \`;\` that hides its exit status, on a clean tree (\`git status --porcelain\` empty before and after), and keep its output as the readiness evidence. ` +
     "If CI runs the full suite on every push and does not cancel superseded runs, propose that to your human " +
     "partner; never edit CI yourself. " + FAILED + OVERRIDE,
 }
