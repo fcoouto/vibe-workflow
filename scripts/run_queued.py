@@ -16,15 +16,13 @@ GRACE = 5
 PREFIX = "vibe-workflow queue: "
 SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 TICKET = re.compile(r"[0-9]{20}-[0-9]+\Z")
-
-
-class Interrupted(Exception):
-    def __init__(self, signum):
-        self.signum = signum
+cancel_signal = None
 
 
 def interrupt(signum, _frame):
-    raise Interrupted(signum)
+    global cancel_signal
+    if cancel_signal is None:
+        cancel_signal = signum
 
 
 def private_directory(path):
@@ -47,7 +45,10 @@ def stop_group(process):
     deadline = time.monotonic() + GRACE
     while time.monotonic() < deadline:
         if hasattr(os, "waitid"):
-            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            try:
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                pass
         try:
             os.killpg(process.pid, 0)
         except (ProcessLookupError, PermissionError):
@@ -61,6 +62,7 @@ def stop_group(process):
 
 
 def main(argv: list[str] | None = None) -> int:
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     parser = argparse.ArgumentParser()
     parser.add_argument("--deadline-minutes", type=float, default=60)
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/vibe-workflow")
@@ -96,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         last_ahead = None
         slot_reported = False
         while True:
+            if cancel_signal is not None:
+                return 128 + cancel_signal
             ahead = 0
             for entry in sorted(queue.iterdir()):
                 if entry.name == name or not TICKET.fullmatch(entry.name):
@@ -148,40 +152,37 @@ def main(argv: list[str] | None = None) -> int:
         try:
             old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
             try:
+                if cancel_signal is not None:
+                    return 128 + cancel_signal
                 process = subprocess.Popen(command, start_new_session=True, pass_fds=(run_fd,),
                                            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask))
-                os.ftruncate(run_fd, 0)
-                os.pwrite(run_fd, f"wrapper={os.getpid()} command={process.pid}".encode(), 0)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         except FileNotFoundError:
             print(f"{PREFIX}command not found: {command[0]}", file=sys.stderr)
             return 127
+        try:
+            os.ftruncate(run_fd, 0)
+            os.pwrite(run_fd, f"wrapper={os.getpid()} command={process.pid}".encode(), 0)
+        except OSError:
+            pass
         deadline = time.monotonic() + args.deadline_minutes * 60
         while True:
-            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-            try:
-                result = process.poll()
-                if result is not None:
-                    process = None
-            finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            if cancel_signal is not None:
+                return 128 + cancel_signal
+            result = process.poll()
             if result is not None:
+                process = None
                 return 128 - result if result < 0 else result
             if time.monotonic() >= deadline:
-                signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
                 stop_group(process)
                 process = None
                 print(f"{PREFIX}stopped after {args.deadline_minutes:g} minutes as a hang", file=sys.stderr)
                 return 124
             time.sleep(0.05)
-    except Interrupted as exc:
-        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    finally:
         if process is not None:
             stop_group(process)
-        return 128 + exc.signum
-    finally:
-        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         if ticket is not None:
             try:
                 ticket.unlink()
@@ -196,4 +197,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    status = main()
+    sys.exit(128 + cancel_signal if cancel_signal is not None else status)

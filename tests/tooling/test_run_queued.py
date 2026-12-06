@@ -10,7 +10,17 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/run_queued.py"
-FROZEN = "import runpy,sys,time; time.time_ns=lambda:1; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+RUN_SCRIPT = """
+import runpy, sys
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+FROZEN = "import time; time.time_ns=lambda:1\n" + RUN_SCRIPT
+IGNORE_SIGCHLD = """
+import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.executable, [sys.executable, "-B", *sys.argv[1:]])
+"""
 CHILD = """
 import os,sys,time
 from pathlib import Path
@@ -48,17 +58,17 @@ class QueueTest(unittest.TestCase):
                 proc.kill()
             proc.communicate(timeout=10)
 
-    def start(self, command, options=(), frozen=False):
+    def start(self, command, options=(), launcher=None):
         prefix = [sys.executable, "-B"]
-        if frozen:
-            prefix += ["-c", FROZEN]
+        if launcher:
+            prefix += ["-c", launcher]
         proc = subprocess.Popen(prefix + [str(SCRIPT), "--state-dir", str(self.root), *options, "--", *command],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.processes.append(proc)
         return proc
 
-    def child(self, name, release="", frozen=False):
-        proc = self.start([sys.executable, "-c", CHILD, str(self.root), name, release], frozen=frozen)
+    def child(self, name, release="", launcher=None):
+        proc = self.start([sys.executable, "-c", CHILD, str(self.root), name, release], launcher=launcher)
         self.pidfiles[proc] = self.root / (name + ".pid")
         if release:
             self.releases.add(self.root / release)
@@ -128,7 +138,7 @@ class QueueTest(unittest.TestCase):
     def test_early_ticket_never_preempts_running_slot(self):
         a = self.child("a", "release")
         self.wait_for(lambda: (self.root / "a.pid").exists())
-        c = self.child("c", frozen=True)
+        c = self.child("c", launcher=FROZEN)
         first = self.wait_stderr(c)
         self.assertFalse((self.root / "c.pid").exists())
         (self.root / "release").touch()
@@ -174,6 +184,27 @@ class QueueTest(unittest.TestCase):
         self.assertIn("stopped after 0.01 minutes as a hang", err)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+    def test_failing_command_fails_when_parent_ignores_sigchld(self):
+        # Some kernels preserve SIG_IGN across exec without enabling auto-reap.
+        ignore_in_wrapper = "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n" + RUN_SCRIPT
+        for launcher in (IGNORE_SIGCHLD, ignore_in_wrapper):
+            with self.subTest(launcher=launcher):
+                p = self.start(["sh", "-c", "exit 3"], launcher=launcher)
+                _, err = self.finish(p)
+                self.assertEqual(p.returncode, 3, err)
+
+    def test_deadline_stops_command_when_parent_ignores_sigchld(self):
+        pidfile = self.root / "hung.pid"
+        p = self.start(["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(pidfile)],
+                       ["--deadline-minutes", "0.01"], launcher=IGNORE_SIGCHLD)
+        self.pidfiles[p] = pidfile
+        self.orphaned.add(p)
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        _, err = self.finish(p)
+        self.assertEqual(p.returncode, 124, err)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
 
     def test_deadline_kills_term_ignoring_group(self):
         code = ("import os,signal,subprocess,sys,time; from pathlib import Path; "
@@ -261,6 +292,61 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(q.returncode, 0)
         self.assertNotIn("waiting", err)
 
+    def test_repeated_signals_during_launch_and_stop_never_release_a_live_run(self):
+        # Standard signals can coalesce. Deliver another TERM at the old exception-to-mask gap.
+        launcher = """
+import os, signal, sys
+mask = signal.pthread_sigmask
+def mask_during_cleanup(how, signals):
+    if how == signal.SIG_BLOCK and sys.exception() is not None:
+        signal.pthread_sigmask = mask
+        os.kill(os.getpid(), signal.SIGTERM)
+    return mask(how, signals)
+signal.pthread_sigmask = mask_during_cleanup
+""" + RUN_SCRIPT
+        pidfile = self.root / "a.pid"
+        a = self.start(["sh", "-c", """trap '' TERM; echo $$ > "$1"; exec sleep 60""", "sh", str(pidfile)],
+                       launcher=launcher)
+        self.pidfiles[a] = pidfile
+        self.orphaned.add(a)
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        pid = int(pidfile.read_text())
+        for _ in range(3):
+            os.kill(a.pid, signal.SIGTERM)
+        check_pid = """
+import os, sys
+try:
+    os.kill(int(sys.argv[1]), 0)
+except ProcessLookupError:
+    print("gone")
+else:
+    print("alive")
+"""
+        b = self.start([sys.executable, "-c", check_pid, str(pid)])
+        out, err = self.finish(b)
+        self.assertEqual(out.strip(), "gone", err)
+        self.assertIn("waiting", err)
+        self.assertEqual(b.returncode, 0)
+        self.finish(a)
+        self.assertEqual(a.returncode, 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assert_no_tickets()
+
+    def test_signal_before_command_registered(self):
+        a = self.child("a", "release")
+        self.wait_for(lambda: (self.root / "a.pid").exists())
+        b = self.child("b")
+        self.assertIn("waiting", self.wait_stderr(b))
+        b.send_signal(signal.SIGTERM)
+        (self.root / "release").touch()
+        self.finish(b)
+        self.finish(a)
+        self.assertEqual(b.returncode, 128 + signal.SIGTERM)
+        self.assertFalse((self.root / "b.pid").exists())
+        self.assertEqual(a.returncode, 0)
+        self.assert_no_tickets()
+
     def test_sighup_stops_child_and_frees_slot(self):
         a = self.child("a", "release")
         self.wait_for(lambda: (self.root / "a.pid").exists() and (self.root / "a.pid").read_text().strip())
@@ -289,12 +375,32 @@ class QueueTest(unittest.TestCase):
         a = self.child("a", "release")
         self.wait_for(lambda: (self.root / "a.pid").exists() and (self.root / "a.pid").read_text().strip())
         pid = int((self.root / "a.pid").read_text())
-        b = self.child("b", frozen=True)
+        b = self.child("b", launcher=FROZEN)
         line = self.wait_stderr(b)
         self.assertIn(f"(holder: wrapper={a.pid} command={pid})", line)
         (self.root / "release").touch()
         self.finish(a)
         self.finish(b)
+
+    def test_holder_record_failure_keeps_slot_and_runs(self):
+        launcher = """
+import errno, os
+def no_space(*args):
+    raise OSError(errno.ENOSPC, "No space left on device")
+os.pwrite = no_space
+""" + RUN_SCRIPT
+        a = self.child("a", "release", launcher=launcher)
+        self.wait_for(lambda: (self.root / "a.pid").exists() or a.poll() is not None)
+        b = self.child("b", launcher=FROZEN)
+        first = self.wait_stderr(b)
+        (self.root / "release").touch()
+        _, err = self.finish(a)
+        self.finish(b)
+        self.assertEqual(a.returncode, 0, err)
+        self.assertEqual(b.returncode, 0)
+        self.assertIn("waiting for the running slot", first)
+        self.assertEqual([x.split()[:2] for x in self.lines()],
+                         [["start", "a"], ["end", "a"], ["start", "b"], ["end", "b"]])
 
     def test_compound_command_keeps_slot_for_second_part(self):
         start = self.root / "compound-start"
