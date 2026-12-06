@@ -1018,6 +1018,24 @@ skills. It proves only that the `execute.after` hook, which they share, still ap
 tool results. `SHIP_PR` is not in it either: its shell probe runs a branch switch, not a
 `gh` command. Tests cover the note texts and gates with synthetic settings.
 
+Test scope notes, as built (`src/skill-advice.js`): `writing-plans`,
+`executing-plans`, `subagent-driven-development`, `test-driven-development`,
+`using-git-worktrees` and `finishing-a-development-branch` receive test-scope
+notes only when `onboarded()` is `true`. Existing skill notes, including any
+sweep line, come first, then test-scope notes, then ship notes, joined by newlines.
+`PLAN_REVIEW` asks for "task test commands that do not cover the task's changes".
+The local full-run wrapper is
+`python3 -B scripts/run_queued.py [--deadline-minutes M] [--state-dir DIR] -- COMMAND [ARGS...]`.
+`M` is finite and positive, default 60; `DIR` defaults to
+`~/.local/state/vibe-workflow`, with the queue in `DIR/test-queue/`. It returns
+the command's exit code, `128+n` for a signal, `124` for a deadline, `127` when
+the command is not found, and `2` for usage or an unsafe state directory. The
+exclusive `flock` on `run.lock` passes to the command, retaining the slot if
+the wrapper is killed. Locked, rename-published `<time_ns>-<pid>` tickets order
+waiters; unlocked tickets are reclaimed. At the deadline the command's process
+group receives SIGTERM, then SIGKILL after five seconds. As above, `--injection`
+does not cover skill-load notes.
+
 Observed live after the build, 27 November 2026, OpenCode 2.3.2, branch at `eea423c`. Every
 run used a throwaway `live_check.py` clone with this branch's package as a project-local
 plugin, onboarded with Smart Router saved as off, and an `origin` set to a throwaway local
