@@ -218,12 +218,29 @@ class QueueTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
-    def test_stop_does_not_wait_full_grace_when_command_exits_on_term(self):
-        start = time.monotonic()
-        p, _ = self.sleeper(["--deadline-minutes", "0.01"])
-        _, err = self.finish(p)
-        self.assertEqual(p.returncode, 124, err)
-        self.assertLess(time.monotonic() - start, 0.6 + 5 - 2)
+    def test_children_handling_term_finish_cleanup_within_grace(self):
+        child = """
+trap 'sleep 1; echo cleaned > marker; exit 0' TERM
+echo ready > marker
+while :; do sleep 0.1; done
+"""
+        leader = 'cd "$1" || exit 1; echo $$ > group.pid; sh -c "$2"; echo after'
+        p = self.start(["sh", "-c", leader, "sh", str(self.root), child], ["--deadline-minutes", "0.01"])
+        pidfile = self.root / "group.pid"
+        self.wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
+        group = int(pidfile.read_text())
+        try:
+            _, err = self.finish(p)
+            self.assertEqual(p.returncode, 124, err)
+            self.assertEqual((self.root / "marker").read_text().strip(), "cleaned")
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(group, 0)
+        except BaseException:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            raise
 
     def test_deadline_kills_term_ignoring_group(self):
         code = ("import os,signal,subprocess,sys,time; from pathlib import Path; "

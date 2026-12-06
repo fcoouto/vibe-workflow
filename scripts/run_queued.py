@@ -46,9 +46,7 @@ def stop_group(process):
     while time.monotonic() < deadline:
         if hasattr(os, "waitid"):
             try:
-                exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                if exited is not None and exited.si_pid == process.pid:
-                    break
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             except ChildProcessError:
                 pass
         try:
