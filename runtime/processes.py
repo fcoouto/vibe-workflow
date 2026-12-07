@@ -1,8 +1,9 @@
 """Shared native-reader lifecycle only; no native Codex protocol or model calls."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import os
 from pathlib import Path
+import select
 import signal
 import stat
 import subprocess
@@ -33,11 +34,34 @@ def _private_dir(value):
         and info.st_mode & 0o022 == 0
 
 
+def _exited_without_waitid(pid, seconds):
+    end = time.monotonic() + seconds
+    if hasattr(select, 'kqueue'):
+        try:
+            with closing(select.kqueue()) as queue:
+                event = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT)
+                queue.control([event], 0, 0)
+                return bool(queue.control(None, 1, max(0, end - time.monotonic())))
+        except ProcessLookupError:
+            # macOS won't attach to a zombie, but signal 0 can still find it until it is reaped.
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError as error:
+                raise ChildProcessError(error.errno, error.strerror) from error
+            except PermissionError:
+                pass
+            else:
+                return True
+        except OSError:
+            pass
+    time.sleep(max(0, end - time.monotonic()))
+    return False
+
+
 def _exited(pid, seconds):
     # Never reap before signaling the group: its id must not be reused.
     if not hasattr(os, 'waitid'):
-        time.sleep(seconds)
-        return False
+        return _exited_without_waitid(pid, seconds)
     end = time.monotonic() + seconds
     while True:
         if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:

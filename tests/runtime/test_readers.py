@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -1800,9 +1801,19 @@ print(json.dumps([gone, child.returncode is not None]), file=sys.stderr)
                 self.assertEqual(self.quota_state(), before)
                 self.assert_probe_lock_free()
 
+    @unittest.skipUnless(hasattr(select, "kqueue") and not hasattr(os, "waitid"), "needs macOS without waitid")
+    def test_normal_shutdown_does_not_signal_an_exited_child_without_waitid(self):
+        with subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=self.environ, start_new_session=True) as child:
+            self.assertEqual(child.stdout.read(), b"")
+            with mock.patch("os.killpg") as signal_group:
+                self.native.lifecycle._stop(child, True)
+            signal_group.assert_not_called()
+            self.assertEqual(child.returncode, 0)
+
     def test_group_shutdown_never_signals_a_reaped_leader(self):
-        for reap in ("popen", "waitid"):
-            if reap == "waitid" and not hasattr(os, "waitid"):
+        for reap in ("popen", "waitpid"):
+            if reap == "waitpid" and not (hasattr(os, "waitid") or hasattr(select, "kqueue")):
                 continue
             with self.subTest(reap=reap):
                 with subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE,

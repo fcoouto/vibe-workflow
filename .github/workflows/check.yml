@@ -41,20 +41,7 @@ jobs:
         run: python3 -B scripts/validate.py
 
       - name: Python tests
-        run: |
-          python3 -VV
-          ulimit -n
-          python3 -B - <<'PY'
-          import subprocess
-          import sys
-          import time
-
-          start = time.perf_counter()
-          for _ in range(10):
-              subprocess.run([sys.executable, "-B", "-c", "pass"], check=True)
-          print(f"10 Python subprocesses: {time.perf_counter() - start:.3f}s")
-          PY
-          python3 -B -u -m unittest discover -s tests -t . -v
+        run: python3 -B -m unittest discover -s tests -t .
 
       - name: Node tests
         run: node --test "tests/**/*.test.js"
