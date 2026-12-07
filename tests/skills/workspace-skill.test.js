@@ -28,7 +28,12 @@ test("registers the workspace skill after onboarding with its bundled files", as
   assert.match(skill.path, /skills\/vibe-prepare-my-workspace\/SKILL\.md$/)
   assert.ok(skill.description.length > 0 && !/\n/.test(skill.description))
   assert.ok(skill.content.includes("references/procedure.md"))
-  assert.equal((await readFile(skill.path, "utf8")).includes(skill.content), true)
+  const [, originalBody] = (await readFile(skill.path, "utf8")).split("\n---\n", 2)
+  const prefix = `${originalBody.trimEnd()}\n\n`
+  assert.equal(skill.content.slice(0, prefix.length), prefix)
+  const guidance = skill.content.slice(prefix.length)
+  assert.match(guidance, /native question tool \(`question` in OpenCode\) when available/)
+  assert.match(guidance, /Put the question and its choices in the tool, then wait for the user's answer/)
 })
 
 test("procedure keeps the approval, Python-first and backup rules", async () => {

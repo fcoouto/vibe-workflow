@@ -235,6 +235,7 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
   assert.equal(array.content.length, 2)
   assert.match(array.content[1].text, /^\n\nvibe-workflow: your human partner's declared integration choice/)
   assert.match(array.content[1].text, /You may merge it yourself once it is \[READY\]/)
+  assert.match(array.content[1].text, /native question tool \(`question` in OpenCode\)/)
   assert.ok(array.content[1].text.includes("\n" + TEST_FINISH + "\nvibe-workflow: before you open or ready the pull request"))
   assert.match(await skill(hooks, "finishing-a-development-branch", "menu"), /^menu\n\nvibe-workflow: your human partner's declared integration choice/)
   const untouched = () => ({ content: [{ type: "text", text: "menu" }] })

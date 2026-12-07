@@ -185,6 +185,13 @@ When cleanup is on ("When") and your session works in a linked worktree, sort th
 worktree before you mark its pull request `[READY]`. This is part of readiness, whoever
 merges. It only reads.
 
+Use the client's native question tool (`question` in OpenCode) for every cleanup choice
+or approval in this procedure. Chat can explain the findings; put the question and
+its choices in the tool, and wait for an explicit answer. If the tool is unavailable
+or cancelled, or the answer is unclear, stop and report the blocker in chat. Leave an
+unready pull request in draft and leave cleanup pending. Do not treat silence or a
+recommendation as approval.
+
 - **The sort fails or refuses**: the pull request stays a `[BLOCKED]` draft. Report the
   refusal. The user either settles what it names (moves or removes a `.git` entry, clears
   a mark on a tracked file), and you sort again, or answers **Keep the worktree** for the
@@ -193,10 +200,10 @@ merges. It only reads.
   and the worktree and its branch stay.
 - **No row, or only rebuildable rows**: there is no question. Cleanup runs after the merge.
 - **Any real work**: the pull request stays a `[BLOCKED]` draft until the user has answered.
-  Ask in a message of its own, never at the end of a report. List every real-work path. For
-  each untracked or ignored one, run its manifest and show its rows as the file list,
-  because git prints a folder as one row and the user must see what they decide. If a
-  manifest fails, that path gets **Keep the worktree** only.
+  List every real-work path. For each untracked or ignored one, run its manifest and show
+  its rows as the file list, because git prints a folder as one row and the user must see
+  what they decide. Ask one single-choice question per exact path, naming the worktree and
+  path in the question. If a manifest fails, that path gets **Keep the worktree** only.
 
 Offer these choices. The user may always answer **Keep the worktree** instead. Offer
 **Archive** or **Discard** only for a path whose digest row has `"tracked": 0`,
@@ -214,7 +221,8 @@ Offer these choices. The user may always answer **Keep the worktree** instead. O
   committing one needs forced staging, which you never use.
 - **Archive**: after the merge, the path moves into the primary checkout's archive folder
   ("Archive" below).
-- **Discard**: after the merge, the path is deleted.
+- **Discard**: after the merge, the path is permanently deleted. Say this in the choice
+  description.
 - **Keep the worktree**: nothing changes. After the merge, cleanup is blocked, and the
   worktree and its branch stay. Tracked files have no Archive choice: moving the visible
   file would lose a different staged version, and a staged deletion has nothing to move.
@@ -278,7 +286,8 @@ Build and test outputs (`dist/`, `build/`, `coverage/`, `.test-artifacts/`):
    - Stage each approved path by its literal name: `git add -- ':(literal)<path>'`. Never
      stage with `.`, `-A` or a pattern.
    - `git diff --cached --no-renames --name-only -z` must now list exactly the approved
-     paths (for a folder, the files inside it). If anything else is staged, stop and ask:
+      paths (for a folder, the files inside it). If anything else is staged, stop and ask
+      with the native question tool:
      it was staged before you started, and the commit would publish it. Keep
      `--no-renames` in both checks: without it, git can show an unrelated staged deletion
      as a rename into an approved path, and list only that path.
@@ -345,8 +354,8 @@ nothing if any does:
      check the result from the main project folder <primary path> afterwards."
    - If the client cannot move a session and the session is in this worktree, also say this
      chat will stop working once the worktree is removed and a new chat in <primary path>
-     will be needed, then ask before removing, before step 3 changes anything. If the user
-     declines, stop; nothing has changed.
+      will be needed. Use the native question tool to ask before removing, and do so
+      before step 3 changes anything. If the user does not approve, stop; nothing has changed.
    - The session's own directory disappears at the end, so the chat must leave it first.
    - If check 4 found files to archive, discard or delete, add one sentence that names
      them: "First I will archive <paths>, discard <paths> and delete the tool caches
@@ -390,9 +399,10 @@ nothing if any does:
      already deleted and the worktree remains, detached. Leave the worktree in place.
    - If the client has no way to move a session, tell the user this chat will stop working
      once the worktree is removed and that they will need a new chat in <primary path>.
-     Then ask before removing. Step 1 does this before anything changes; if it did not,
-     do it now, and if the user declines, stop, report that the local branch is already
-     deleted and the worktree remains, detached, and leave it in place.
+      Then ask before removing with the native question tool. Step 1 does this before
+      anything changes; if it did not, do it now. If the user does not approve, stop,
+      report that the local branch is already deleted and the worktree remains, detached,
+      and leave it in place.
 6. Remove the worktree as the last action that changes anything, with the client's own
    mechanism and never with force (table below). Do this only after step 5 confirmed the
    move, found none was needed, the removal tool itself makes the move, or the user

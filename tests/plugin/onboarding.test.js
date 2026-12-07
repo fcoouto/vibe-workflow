@@ -56,6 +56,10 @@ test("preview registers bundled onboarding, defaults on and writes nothing", asy
   assert.equal(preview.enabled, true)
   assert.equal(preview.readiness.state, "setup_needed")
   assert.deepEqual([...skills.keys()], ["vibe-onboard-project", "vibe-prepare-my-workspace", "vibe-pull-requests", "vibe-council", "vibe-project-layout", "vibe-security-review"])
+  for (const { id, content } of skills.values()) {
+    assert.match(content, /native question tool \(`question` in OpenCode\)/, id)
+    assert.match(content, /wait for the user's answer/, id)
+  }
   const skill = skills.get("vibe-onboard-project")
   assert.equal(skill.id, "vibe-onboard-project")
   assert.match(tool.get("vibe_workflow_onboard").description, /\bvibe-onboard-project\b/)
