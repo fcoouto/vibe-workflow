@@ -308,7 +308,7 @@ test("below-level answers get one notice per session and level", async () => {
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-const SAME_LAB = "vibe-workflow: No reviewer from a different lab than the reviewed work reaches this task's level; Smart Router recommended the usual pick."
+const SAME_LAB = "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."
 // A rateable below-level pick: the picked fixture plus the below-level fields.
 const belowPick = (level) => ({ ...picked, below_level: true, level })
 
@@ -318,7 +318,10 @@ test("a same-lab review gets one notice per session, kept through an ordinary pi
   const execute = async (id) => JSON.parse((await f.execute(undefined, id, { reviewing: "openai/gpt-x#high" })).content)
   try {
     await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: false }))
-    assert.equal((await execute("one")).notice, SAME_LAB)
+    const answer = await execute("one")
+    assert.equal(answer.state, "selected")
+    assert.equal(answer.route.model_ref, "openai/gpt-x#high")
+    assert.equal(answer.notice, SAME_LAB)
     assert.equal((await execute("one")).notice, null)
     await writeFile(answerFile, JSON.stringify(picked))
     assert.equal((await execute("one")).notice, null)
@@ -347,7 +350,7 @@ test("a below-level answer shows only the below-level notice even when the revie
     await writeFile(answerFile, JSON.stringify({ ...belowPick(2), reviewer_independent: false }))
     const answer = JSON.parse((await f.execute(undefined, "one", { reviewing: "openai/gpt-x#high" })).content)
     assert.match(answer.notice, /^vibe-workflow: Smart Router could not confirm a level 2 match/)
-    assert.doesNotMatch(answer.notice, /No reviewer from a different lab/)
+    assert.doesNotMatch(answer.notice, /different lab/i)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -1620,8 +1623,8 @@ test("the select schema bounds the hours, lists only excluded_models and takes r
   assert.deepEqual(Object.keys(properties.constraints.properties), ["excluded_models"])
   assert.deepEqual(properties.constraints.properties.excluded_models, { type: "array", items: { type: "string" },
     description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." })
-  assert.deepEqual(properties.reviewing, { type: "string",
-    description: "For a review: the model_ref of the model whose work is reviewed (provider/model, or provider/creator/model for a routed model); the router prefers a reviewer from another lab, never at a lower level." })
+  assert.equal(properties.reviewing.type, "string")
+  assert.match(properties.reviewing.description, /Do not exclude models solely because they share the author's lab/)
   assert.deepEqual(Object.keys(properties).sort(), ["constraints", "reviewing", "task", "v", "work_kind"])
   assert.doesNotMatch(JSON.stringify(properties), /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
   const feedback = h.tools.get("smart_router_feedback").input
