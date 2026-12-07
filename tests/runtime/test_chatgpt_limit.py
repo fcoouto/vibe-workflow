@@ -9,8 +9,8 @@ import textwrap
 import time
 import unittest
 
-# Stopping a timed-out reader polls with os.waitid. Without it (macOS before Python 3.13) the stop waits its fixed
-# grace periods instead (runtime/processes.py `_exited`), by design: it never reaps before signalling the group.
+# Stopping a timed-out reader observes the child without reaping it before signalling the group.
+# Keep extra time on older macOS, including its bounded wait if ownership cannot be checked.
 STOPPED_WITHIN = 1.5 if hasattr(os, "waitid") else 3.0
 
 from unittest import mock

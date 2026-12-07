@@ -56,6 +56,7 @@ elif data["mode"] == "opencode":
             marker = trace.with_name("warmup.descendant")
             if os.fork() == 0:
                 def stop(_signal, _frame):
+                    time.sleep(0.1)  # Cleanup can finish after the group leader exits.
                     marker.write_text("stopped")
                     sys.exit(0)
                 signal.signal(signal.SIGTERM, stop)
