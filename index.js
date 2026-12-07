@@ -108,7 +108,7 @@ const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", 
 const belowLevelAdvice = (level) => [`below_level_${level}`,
   `vibe-workflow: Smart Router could not confirm a level ${level} match for this request and recommended the strongest available; excluded models may be the cause. Tell your human partner.`]
 const sameLabAdvice = ["same_lab_review",
-  "vibe-workflow: No reviewer from a different lab than the reviewed work reaches this task's level; Smart Router recommended the usual pick."]
+  "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
 // A selected pick without below_level ends the session's failure notices; below-level and same-lab notices last the session.
 const forgetFailures = (notices, sessionID) => {
   const seen = notices.get(sessionID)
@@ -152,7 +152,9 @@ const input = {
       excluded_models: { type: "array", items: { type: "string" },
         description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." } } },
     reviewing: { type: "string",
-      description: "For a review: the model_ref of the model whose work is reviewed (provider/model, or provider/creator/model for a routed model); the router prefers a reviewer from another lab, never at a lower level." },
+      description: "For a review, give the author's model_ref (provider/model or provider/creator/model). " +
+        "Smart Router prefers a reviewer from another lab who meets the requested level and falls back to the usual pick. " +
+        "Do not exclude models solely because they share the author's lab." },
   },
 }
 const WORK_KINDS = input.properties.work_kind.enum

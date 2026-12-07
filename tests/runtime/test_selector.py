@@ -685,6 +685,31 @@ class ReviewingTest(unittest.TestCase):
         self.assertEqual((result["state"], result["route"]["model"], result["below_level"],
                           result["reviewer_independent"]), ("selected", "a-small", False, False))
 
+    def test_reviewing_with_all_but_one_subscription_exhausted(self):
+        routes = [("claude-agent", "claude-opus-5-5"), ("openai", "gpt-6-2-sol"),
+                  ("opencode-go", "claude-haiku-5-5")]
+        models = [model(provider, name) for provider, name in routes]
+        for path, (provider, name) in zip(PATHS, routes):
+            with self.subTest(path=path):
+                self.source.exhausted = set(PATHS) - {path}
+                result = self.run_select(self.request(f"{provider}/{name}", models), BODY)
+                self.assertEqual(result["state"], "selected")
+                self.assertEqual(result["route"]["path"], path)
+                self.assertFalse(result["reviewer_independent"])
+                self.assertCountEqual(result["excluded"], [
+                    dict(route=f"{other_path}:{other_name}", reason="quota_exhausted")
+                    for other_path, (_, other_name) in zip(PATHS, routes) if other_path != path
+                ])
+
+        self.source.exhausted = set(PATHS)
+        result = self.run_select(self.request("claude-agent/claude-opus-5-5", models), BODY)
+        self.assertEqual((result["state"], result["reason"], result["route"]),
+                         ("no_selection", "no_eligible_route", None))
+        self.assertCountEqual(result["excluded"], [
+            dict(route=f"{path}:{name}", reason="quota_exhausted")
+            for path, (_, name) in zip(PATHS, routes)
+        ])
+
     def test_reviewing_below_level_not_reordered(self):
         raw = self.catalog(a_small=60, b_small=50)
         plain = self.run_select(self.request(), raw)
