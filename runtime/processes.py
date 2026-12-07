@@ -78,13 +78,18 @@ def _stop(process, normal):
         pass
     try:
         if process.returncode is None and not (_exited(process.pid, STOP_GRACE) and normal):
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(process.pid, sig)
-                except OSError:
-                    pass
-                if sig == signal.SIGTERM:
-                    _exited(process.pid, STOP_GRACE)
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            else:
+                # The leader can exit before another group member finishes handling SIGTERM.
+                time.sleep(STOP_GRACE)
+            _exited(process.pid, 0)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
             _exited(process.pid, 1)
     except ChildProcessError:
         pass  # Already reaped; its former PID is no longer ours to signal.
