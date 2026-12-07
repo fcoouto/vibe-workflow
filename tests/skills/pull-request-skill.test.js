@@ -130,6 +130,18 @@ test("the cleanup reference acts on raw names, fingerprints approvals and limits
   }
 })
 
+test("cleanup collects explicit decisions in the native tool and preserves unanswered work", async () => {
+  const text = (await read("references/worktree-cleanup.md")).replace(/\s+/g, " ")
+  const before = text.slice(text.indexOf("## Before `[READY]`"), text.indexOf("### One choice, one exact path"))
+  assert.match(before, /native question tool \(`question` in OpenCode\)/)
+  assert.match(before, /one single-choice question per exact path/)
+  assert.match(before, /If the tool is unavailable or cancelled, or the answer is unclear, stop and report the blocker in chat/)
+  assert.match(before, /leave cleanup pending/)
+  assert.match(before, /\*\*Discard\*\*: after the merge, the path is permanently deleted/)
+  assert.doesNotMatch(before, /Ask in a message of its own/)
+  assert.match(text.slice(text.indexOf("## Sweeping older merged worktrees")), /Never ask a question during the sweep/)
+})
+
 test("the cleanup reference rechecks before it acts and sorts once more before it removes", async () => {
   const text = await read("references/worktree-cleanup.md")
   const order = text.slice(text.indexOf("## Order"), text.indexOf("## Archive"))

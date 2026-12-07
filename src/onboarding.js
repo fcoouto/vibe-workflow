@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises"
 import { relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import { QUESTION_GUIDANCE } from "./skill-advice.js"
 
 const name = "vibe-onboard-project"
 const toolName = "vibe_workflow_onboard"
@@ -12,7 +13,9 @@ export async function registerSkill(ctx, skill) {
   const path = fileURLToPath(new URL(`../skills/${skill}/SKILL.md`, import.meta.url))
   const [, description, content] = new RegExp(`^---\\nname: ${skill}\\ndescription: ([^\\n]+)\\n---\\n([\\s\\S]+)$`)
     .exec(await readFile(path, "utf8"))
-  await ctx.skill.transform((editor) => editor.add({ id: skill, name: skill, path, description, content }))
+  await ctx.skill.transform((editor) => editor.add({
+    id: skill, name: skill, path, description, content: `${content.trimEnd()}\n\n${QUESTION_GUIDANCE}\n`,
+  }))
 }
 
 export async function registerSkillCommand(ctx, { name, description, line }) {

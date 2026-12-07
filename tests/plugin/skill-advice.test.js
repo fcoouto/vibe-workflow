@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url"
 import { createSkillAdvisor, shellQuote } from "../../src/skill-advice.js"
 
 const on = { state: "on", agent_merge: false }
+const QUESTION = "Use the client's native question tool (`question` in OpenCode) when available to ask the user a " +
+  "question or get their approval. Put the question and its choices in the tool, then wait for the user's answer. "
 function advisor(settings = on, extra = {}) {
   const calls = { settings: 0 }
   const value = createSkillAdvisor({
@@ -39,10 +41,10 @@ test("skillNote states the onboarding decision for the finishing and worktree sk
   const merges = advisor({ state: "on", agent_merge: true, worktree_cleanup: true })
   assert.equal(await merges.skillNote("superpowers:finishing-a-development-branch"), LEAD +
     "You may merge it yourself once it is [READY] and its evidence is current. " +
-    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   assert.equal(await user.skillNote("finishing-a-development-branch"), LEAD +
-    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
   assert.equal(await merges.skillNote("superpowers:using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   assert.equal(await user.skillNote("using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   const { skillNote, calls } = advisor()
@@ -61,13 +63,13 @@ const PLAN = "vibe-workflow: your human partner pre-approved the execution metho
   "supplied, name it, and do not ask which one to use. Still ask them to review the plan, and wait for that review before " +
   "implementing. Before you fill in each task's Files block, follow the vibe-project-layout skill: put every new file " +
   "and test where the project's recorded layout says. If a file belongs elsewhere or a folder needs splitting, propose it " +
-  "as its own task for your human partner to approve, never as a silent move. " + PLAN_STEP + " " + LAST
+  "as its own task for your human partner to approve, never as a silent move. " + PLAN_STEP + " " + QUESTION + LAST
 const DESIGN = "vibe-workflow: your human partner asks that the design check match the stakes. Run the builder check for a " +
   "project, and also for a small change where a mistake could lose real money, expose credentials, break production or " +
   "users' data, or cannot be undone. Other small changes skip it, as the skill says. Add one request to its prompt: " +
   "\"Then list up to five flaws in the approach that would cost most: a wrong choice, a gap, an unhandled risk. No " +
   "rewrites.\" Give the reviewer the document path only, for one pass, and sort its flaws into the same three piles. " +
-  "Set its model as planning work (level 3); without Smart Router, the top tier. " + LAST
+  "Set its model as planning work (level 3); without Smart Router, the top tier. " + QUESTION + LAST
 const QUEUE = fileURLToPath(new URL("../../scripts/run_queued.py", import.meta.url))
 const SIZED = "vibe-workflow: your human partner asks for test runs sized to the change. "
 const RUN = `python3 -B ${shellQuote(QUEUE)} --deadline-minutes <twice the expected duration, or 60> -- sh -c '<full command>'`
@@ -128,7 +130,7 @@ test("skillNote sends the ship check on review and final-review skills only when
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
   assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
-  const workflow = LEAD + "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + LAST
+  const workflow = LEAD + "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + QUESTION + LAST
   assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
   assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), TEST_FINISH)
   assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
