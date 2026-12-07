@@ -7,7 +7,6 @@ import importlib
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import subprocess
 import sys
@@ -1801,7 +1800,7 @@ print(json.dumps([gone, child.returncode is not None]), file=sys.stderr)
                 self.assertEqual(self.quota_state(), before)
                 self.assert_probe_lock_free()
 
-    @unittest.skipUnless(hasattr(select, "kqueue") and not hasattr(os, "waitid"), "needs macOS without waitid")
+    @unittest.skipUnless(sys.platform == "darwin" and not hasattr(os, "waitid"), "needs macOS without waitid")
     def test_normal_shutdown_does_not_signal_an_exited_child_without_waitid(self):
         with subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               env=self.environ, start_new_session=True) as child:
@@ -1811,10 +1810,34 @@ print(json.dumps([gone, child.returncode is not None]), file=sys.stderr)
             signal_group.assert_not_called()
             self.assertEqual(child.returncode, 0)
 
+    def test_exit_observation_refuses_a_process_that_is_not_our_child(self):
+        with self.assertRaises(ChildProcessError):
+            self.native.lifecycle._exited(os.getpid(), 0)
+
+    def test_group_shutdown_skips_escalation_when_ownership_cannot_be_checked(self):
+        lifecycle = self.native.lifecycle
+        with subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=self.environ, start_new_session=True) as child:
+            with mock.patch.object(lifecycle, "_exited", side_effect=[False, OSError("observer unavailable")]), \
+                    mock.patch("os.killpg") as signal_group:
+                lifecycle._stop(child, False)
+            signal_group.assert_called_once_with(child.pid, signal.SIGTERM)
+            self.assertTrue(child.stdout.closed)
+
+    def test_group_shutdown_does_not_signal_with_automatic_reaping(self):
+        previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            command = [sys.executable, "-I", "-c", "import sys, time; sys.stdin.read(); time.sleep(0.5)"]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=self.environ, start_new_session=True) as child:
+                with mock.patch("os.killpg") as signal_group:
+                    self.native.lifecycle._stop(child, False)
+                signal_group.assert_not_called()
+        finally:
+            signal.signal(signal.SIGCHLD, previous)
+
     def test_group_shutdown_never_signals_a_reaped_leader(self):
         for reap in ("popen", "waitpid"):
-            if reap == "waitpid" and not (hasattr(os, "waitid") or hasattr(select, "kqueue")):
-                continue
             with self.subTest(reap=reap):
                 with subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, env=self.environ, start_new_session=True) as child:

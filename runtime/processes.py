@@ -1,12 +1,14 @@
 """Shared native-reader lifecycle only; no native Codex protocol or model calls."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+import errno
 import fcntl
+from functools import cache
 import os
 from pathlib import Path
-import select
 import signal
 import stat
 import subprocess
+import sys
 import time
 
 from runtime import storage
@@ -34,37 +36,50 @@ def _private_dir(value):
         and info.st_mode & 0o022 == 0
 
 
-def _exited_without_waitid(pid, seconds):
-    end = time.monotonic() + seconds
-    if hasattr(select, 'kqueue'):
-        try:
-            with closing(select.kqueue()) as queue:
-                event = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT)
-                queue.control([event], 0, 0)
-                return bool(queue.control(None, 1, max(0, end - time.monotonic())))
-        except ProcessLookupError:
-            # macOS won't attach to a zombie, but signal 0 can still find it until it is reaped.
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError as error:
-                raise ChildProcessError(error.errno, error.strerror) from error
-            except PermissionError:
-                pass
-            else:
-                return True
-        except OSError:
-            pass
-    time.sleep(max(0, end - time.monotonic()))
-    return False
+@cache
+def _darwin_exit_observer():
+    if sys.platform != 'darwin':
+        raise OSError(errno.ENOSYS, 'child exit observation requires waitid')
+    try:
+        import ctypes
+        waitid = ctypes.CDLL(None, use_errno=True).waitid
+    except (ImportError, AttributeError) as error:
+        raise OSError(errno.ENOSYS, 'Darwin waitid is unavailable') from error
+
+    # Darwin's <sys/signal.h> siginfo_t; only si_pid is read. sigval is pointer-sized.
+    class Siginfo(ctypes.Structure):
+        _fields_ = [
+            ('signo', ctypes.c_int), ('error', ctypes.c_int), ('code', ctypes.c_int), ('pid', ctypes.c_int),
+            ('uid', ctypes.c_uint), ('status', ctypes.c_int), ('address', ctypes.c_void_p),
+            ('value', ctypes.c_void_p), ('band', ctypes.c_long), ('reserved', ctypes.c_ulong * 7),
+        ]
+
+    waitid.argtypes = (ctypes.c_int, ctypes.c_uint, ctypes.POINTER(Siginfo), ctypes.c_int)
+    waitid.restype = ctypes.c_int
+    # Darwin's <sys/wait.h>; older Python builds don't export these names on macOS.
+    p_pid, wexited, wnowait = 1, 0x04, 0x20
+    options = os.WNOHANG | wexited | wnowait
+
+    def observe(pid):
+        info = Siginfo()
+        if waitid(p_pid, pid, ctypes.byref(info), options) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        return info.pid == pid
+
+    return observe
+
+
+def _python_waitid_exited(pid):
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 def _exited(pid, seconds):
     # Never reap before signaling the group: its id must not be reused.
-    if not hasattr(os, 'waitid'):
-        return _exited_without_waitid(pid, seconds)
+    observe = _python_waitid_exited if hasattr(os, 'waitid') else _darwin_exit_observer()
     end = time.monotonic() + seconds
     while True:
-        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+        if observe(pid):
             return True
         if time.monotonic() >= end:
             return False
@@ -77,7 +92,9 @@ def _stop(process, normal):
     except OSError:
         pass
     try:
-        if process.returncode is None and not (_exited(process.pid, STOP_GRACE) and normal):
+        # With automatic reaping the leader can lose its PID before we send the group signal.
+        may_signal = process.returncode is None and signal.getsignal(signal.SIGCHLD) != signal.SIG_IGN
+        if may_signal and not (_exited(process.pid, STOP_GRACE) and normal):
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except OSError:
@@ -91,10 +108,12 @@ def _stop(process, normal):
             except OSError:
                 pass
             _exited(process.pid, 1)
-    except ChildProcessError:
-        pass  # Already reaped; its former PID is no longer ours to signal.
-    process.wait(timeout=1)
-    process.stdout.close()
+    except OSError:
+        pass  # The leader was already reaped or its ownership could not be established.
+    try:
+        process.wait(timeout=1)
+    finally:
+        process.stdout.close()
 
 
 def _store_dir(settings_path):

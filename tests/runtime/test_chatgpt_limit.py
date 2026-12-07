@@ -10,7 +10,7 @@ import time
 import unittest
 
 # Stopping a timed-out reader observes the child without reaping it before signalling the group.
-# Keep extra time on older macOS, where an unavailable exit observer falls back to fixed grace periods.
+# Keep extra time on older macOS, including its bounded wait if ownership cannot be checked.
 STOPPED_WITHIN = 1.5 if hasattr(os, "waitid") else 3.0
 
 from unittest import mock
