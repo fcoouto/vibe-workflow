@@ -23,7 +23,7 @@ body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text
 .ask b { font-weight: 800; }
 
 .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); column-gap: 32px; margin-top: 22px; }
-.row { display: flex; align-items: center; gap: 10px; height: 46px; border-bottom: 1px solid var(--line); }
+.row { display: flex; align-items: center; gap: 10px; height: 40px; border-bottom: 1px solid var(--line); }
 .name { font-size: 15px; font-weight: 800; letter-spacing: -.01em; width: 106px; flex: none; }
 .role { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); flex: 1; white-space: nowrap; }
 .status { font-size: 12px; font-weight: 800; letter-spacing: .02em; padding: 4px 9px; border-radius: 7px; flex: none;
@@ -55,6 +55,7 @@ const PARTNERS = [
   ["Graphify", "Maps your codebase", "ready"],
   ["Context7", "Fetches current docs", "ready"],
   ["Impeccable", "Polishes interfaces", "ready"],
+  ["Vercel React", "Best practices", "ready"],
   ["Caveman", "Keeps replies short", "ready"],
   ["RTK", "Trims noisy output", "missing"],
   ["Trail of Bits", "Deeper security reviews", "ready"],
@@ -66,16 +67,17 @@ const STATES = [
   [0, ["", "Checking your workspace…"], false],
   [4, ["", "Checking your workspace…"], false],
   [8, ["", "Checking your workspace…"], false],
-  [10, ["ask", "Ponytail needs an update and RTK is missing. Install them?"], false],
-  [10, ["done", "All set. Your settings were backed up first."], true],
+  [PARTNERS.length, ["ask", "Ponytail needs an update and RTK is missing. Install them?"], false],
+  [PARTNERS.length, ["done", "All set. Your settings were backed up first."], true],
 ]
 const [checked, [tone, message], installed] = STATES[Number(location.hash.slice(1)) || 0]
 const LABEL = { ready: "Ready", update: "Update", missing: "Missing" }
+const rowsPerColumn = Math.ceil(PARTNERS.length / 2)
 document.getElementById("grid").innerHTML = PARTNERS.map(([name, role, status], i) => {
   const found = i < checked ? (installed && (status === "update" || status === "missing") ? "ready" : status) : null
   const cls = !found ? "" : found === "ready" ? "ready" : "ask"
   // Column order: the grid fills left to right, so list the left column first, then the right.
-  return `<div class="row" style="grid-column:${i < 5 ? 1 : 2};grid-row:${(i % 5) + 1}"><span class="name">${name}</span>` +
+  return `<div class="row" style="grid-column:${i < rowsPerColumn ? 1 : 2};grid-row:${(i % rowsPerColumn) + 1}"><span class="name">${name}</span>` +
     `<span class="role">${role}</span><span class="status ${cls}">${found ? (found === "ready" && installed && status !== "ready" ? "Installed" : LABEL[found]) : "Checking"}</span></div>`
 }).join("")
 const footer = document.getElementById("footer")

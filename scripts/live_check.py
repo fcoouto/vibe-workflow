@@ -74,8 +74,8 @@ def version_problem(installed_text, record):
     return None
 
 
-INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the description of the model parameter in your "
-                    "subagent tool's input schema.")
+INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of the model parameter in your "
+                    "subagent tool's input schema and the id parameter in your skill tool's input schema.")
 # The three subscription paths Smart Router routes, provider -> harness. The record holds one model per path; when one
 # is no longer listed, the user pre-authorized one level-1 Smart Router pick on that path (council 51429ec7c824).
 ROUTES = ROOT / "config" / "routes.json"
@@ -98,7 +98,8 @@ PATHS = {rule["provider"]: rule["harness"] for rule in json.loads(ROUTES.read_te
 LEVEL_ONE = {"v": 2, "work_kind": "testing", "task": {"files": "1-2", "spec": "exact", "risk": "reversible"}}
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "vibe-workflow" / "smart-router"
 INJECTION_SETTINGS = {"version": 1, "features": [{"smart_router": {"enabled": True}},
-                                                {"git_workflow": {"enabled": True}}]}
+                                                 {"git_workflow": {"enabled": True}},
+                                                 {"creative_tim_ui": {"enabled": True}}]}
 # One shell-note probe, on the claude-agent path's model, proves the execute.after hook still appends its notes to
 # tool results: a branch switch in the clone (a primary checkout) must come back with the primary-checkout note.
 SHELL_PROBE_PATH = "claude-agent"
@@ -114,14 +115,17 @@ SHELL_NOTE = re.compile(r"vibe-workflow: the primary checkout \(.+?\) is now on 
                         r"Never touch the primary checkout")
 
 
-def note_texts(index_source):
-    """MODEL_NOTE and ROUTER_NOTE as index.js defines them: `const NAME =` then "+"-joined double-quoted literals."""
-    def one(name):
-        match = re.search(r"const " + name + r' =\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)', index_source)
+def note_texts(index_source, frontend_source=None):
+    """Extract the exact description notes from their double-quoted JavaScript constants."""
+    def one(source, name):
+        match = re.search(r"const " + name + r' =\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)', source)
         if not match:
-            raise ValueError(f"index.js defines no {name}")
+            raise ValueError(f"missing injection note: {name}")
         return "".join(json.loads(literal) for literal in re.findall(r'"(?:[^"\\]|\\.)*"', match.group(1)))
-    return one("MODEL_NOTE"), one("ROUTER_NOTE")
+    notes = (one(index_source, "MODEL_NOTE"), one(index_source, "ROUTER_NOTE"))
+    if frontend_source is not None:
+        notes += (one(frontend_source, "FRONTEND_CONTEXT"), one(frontend_source, "CREATIVE_TIM_CONTEXT"))
+    return notes
 
 
 def normalize(text):
@@ -337,7 +341,7 @@ def _answer(runner, project, model, env, **prompt):
 
 def check_injection(record_path=RECORD, runner=run_model, version_text=None, today=None, host_models=None,
                     picker=None):
-    """Ask one model per subscription path to quote the subagent model parameter, then run the shell-note probe.
+    """Ask one model per subscription path to quote both tool parameters, then run the shell-note probe.
 
     A recorded model that is no longer listed is replaced by one level-1 Smart Router pick on its path. The record is
     written (version, date and the models used) only when every pick and every probe passes.
@@ -347,7 +351,7 @@ def check_injection(record_path=RECORD, runner=run_model, version_text=None, tod
     if set(PATHS) != set(AUTHORIZED):
         raise ValueError(f"only the authorized subscription paths {list(AUTHORIZED)} may run")
     by_path = _models_by_path(record["models"])
-    notes = note_texts((ROOT / "index.js").read_text())
+    notes = note_texts((ROOT / "index.js").read_text(), (ROOT / "src" / "skill-advice.js").read_text())
     host_models, picker = host_models or read_host_models, picker or pick_for_path
     if version_text is None:
         version_text = _run(["opencode", "--version"], timeout=30)

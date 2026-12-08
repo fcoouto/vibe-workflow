@@ -417,7 +417,7 @@ class MainTest(unittest.TestCase):
     def test_shipped_partners_json_is_valid(self):
         shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
         ids = [p["id"] for p in shipped["partners"]]
-        self.assertEqual(ids, ["superpowers", "ponytail", "caveman", "impeccable", "context7", "rtk",
+        self.assertEqual(ids, ["superpowers", "ponytail", "caveman", "impeccable", "vercel-react-best-practices", "context7", "rtk",
                                "graphify-cli", "graphify-skill", "git", "gh", "python"])
         for partner in shipped["partners"]:
             self.assertTrue(partner["why"] and partner["docs"].startswith("https://"), partner["id"])
@@ -425,6 +425,21 @@ class MainTest(unittest.TestCase):
             if upstream["type"] in ("npm", "github", "raw"):
                 self.assertTrue(self.check.latest_version(upstream, lambda url: self.assertTrue(
                     self.check._allowed(url), url) or '{"version": "1", "tag_name": "1"}'))
+
+    def test_workspace_checks_only_the_selected_vercel_skill(self):
+        skill_id = "vercel-react-best-practices"
+        shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
+        partner = next((p for p in shipped["partners"] if p["id"] == skill_id), None)
+        self.assertIsNotNone(partner)
+        self.assertEqual(partner["docs"], f"https://skills.sh/vercel-labs/agent-skills/{skill_id}")
+        env = self.check.Env(home=self.home, run=lambda argv: self.fail("unexpected command"),
+                             fetch=lambda url: self.fail("unexpected network"))
+        skills = self.home / ".config/opencode/skills"
+        for name, state in [("web-design-guidelines", "missing"), (skill_id, "ready")]:
+            folder = skills / name
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+            self.assertEqual(self.check.judge(partner, {}, env)["state"], state)
 
     def test_shared_folder_alone_makes_a_skill_partner_ready(self):
         partner = {"id": "differential", "why": "Review.", "docs": "https://x.test",

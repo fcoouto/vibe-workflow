@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises"
 import { relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { QUESTION_GUIDANCE } from "./skill-advice.js"
+import { creativeTimReadiness, QUESTION_GUIDANCE } from "./skill-advice.js"
 
 const name = "vibe-onboard-project"
 const toolName = "vibe_workflow_onboard"
@@ -35,13 +35,13 @@ export async function registerSkillCommand(ctx, { name, description, line }) {
   }))
 }
 
-const features = ["smart_router", "git_workflow", "session_titles", "security_review"]
+const features = ["smart_router", "git_workflow", "session_titles", "security_review", "creative_tim_ui"]
 
 export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {
   await registerSkill(ctx, name)
   await ctx.tool.transform((editor) => editor.add({
     name: toolName,
-    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, or security review. ` +
+    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, security review, or Creative Tim UI. ` +
       `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
     input: {
       type: "object", additionalProperties: false, required: ["v", "op"],
@@ -80,6 +80,11 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
           return reason === "project_root_unavailable" ? { state: "setup_needed", reason } : prGuard()
         }
         if (feature === "security_review") return securityGuard()
+        if (feature === "creative_tim_ui") {
+          const canonical = await project.inspect()
+          return canonical.state === "blocked"
+            ? { state: "setup_needed", reason: canonical.reason } : creativeTimReadiness(ctx)
+        }
         return feature === "session_titles" ? titlesGuard() : checkSetup(signal, allowFetch)
       }
       const proposed = await project.preview(values)

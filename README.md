@@ -182,7 +182,7 @@ Vibe Workflow doesn’t replace the plugins and skills you already use. It works
 alongside them, and one request checks that each is ready.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks ten tools. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/partners.gif" width="800" alt="The request “Use vibe-prepare-my-workspace.” checks eleven tools, including Impeccable and Vercel React Best Practices. Most show Ready. Ponytail needs an update and RTK is missing, so the check asks “Install them?” and waits for your choice. Both then show Installed, and a note confirms your settings were backed up first." />
 </p>
 
 <p align="center">
@@ -193,11 +193,21 @@ alongside them, and one request checks that each is ready.
 - **[Ponytail](https://github.com/DietrichGebert/ponytail)** keeps changes small.
 - **[Graphify](https://docs.graphify.com)** maps your codebase.
 - **[Context7](https://github.com/upstash/context7)** fetches current library docs.
-- **[Impeccable](https://github.com/pbakaus/impeccable)** polishes interfaces.
+- **[Impeccable](https://github.com/pbakaus/impeccable)** designs and reviews interfaces.
+- **[Vercel React Best Practices](https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices)**
+  guides React and Next.js implementation and performance.
 - **[Caveman](https://github.com/JuliusBrussee/caveman)** keeps replies short.
 - **[RTK](https://github.com/rtk-ai/rtk)** trims noisy command output.
 - **[Trail of Bits skills](https://github.com/trailofbits/skills)** deepen
   security reviews. They install when you turn on [Security Review](#security-review).
+
+Agents get reminders to use Impeccable for UI work and Vercel React Best
+Practices for substantive React and Next.js changes. Ask in plain language;
+no slash commands needed.
+
+Opt into [Creative Tim UI](https://skills.sh/creativetimofficial/ui/creative-tim-ui)
+during onboarding to require its patterns for this project's UI work. The
+default is **Leave it out**.
 
 ## Getting Started
 
@@ -243,8 +253,8 @@ Open your project and ask:
 
 > Use `vibe-onboard-project`.
 
-Answer up to six short questions: turn on Smart Router and Security Review,
-choose who merges pull requests, and turn on Cleanup and Title Sync. Your
+Answer up to seven short questions: turn on Smart Router and Security Review,
+choose who merges pull requests, and set Cleanup, Title Sync, and Creative Tim UI. Your
 choices are saved in a small settings file you can review before merging.
 Run it again anytime to change them.
 

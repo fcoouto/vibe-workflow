@@ -403,7 +403,7 @@ RECORDED = ["claude-agent/haiku", "openai/gpt-6.1-terra", "opencode-go/claude-ha
 
 
 class PathTest(unittest.TestCase):
-    NOTES = live_check.note_texts((ROOT / "index.js").read_text())
+    NOTES = live_check.note_texts((ROOT / "index.js").read_text(), (ROOT / "src" / "skill-advice.js").read_text())
 
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp())
@@ -480,12 +480,21 @@ class PathTest(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()),
                          {"models": RECORDED, "version": "2.3.2", "verified": "2026-11-22"})
 
+    def test_existing_injection_runs_also_require_the_frontend_and_creative_tim_notes(self):
+        def router_only(project, model, env, prompt=live_check.INJECTION_PROMPT):
+            if prompt == live_check.SHELL_PROMPT:
+                return SHELL_ANSWER
+            return {"reply": " ".join(self.NOTES[:2]), "tool_calls": 0}
+
+        self.assertFalse(self.check(runner=router_only)["recorded"])
+        self.assertIn("skill tool", live_check.INJECTION_PROMPT)
+
     def test_the_shell_probe_uses_the_claude_agent_path_model(self):
         self.check()
         self.assertEqual([model for model, prompt in self.calls if prompt == live_check.SHELL_PROMPT],
                          ["claude-agent/haiku"])
         features = {key for entry in live_check.INJECTION_SETTINGS["features"] for key in entry}
-        self.assertEqual(features, {"smart_router", "git_workflow"})
+        self.assertEqual(features, {"smart_router", "git_workflow", "creative_tim_ui"})
         self.assertIn("\ngit switch -c vibe-injection-probe\n", live_check.SHELL_PROMPT)
 
     def test_the_shell_probe_rules_deny_every_action_but_its_one_command(self):
