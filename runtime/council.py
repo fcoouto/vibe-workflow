@@ -26,13 +26,22 @@ def roster(request, *, state_dir, source=None, now=None):
     source = source if source is not None else routing_observations.LocalSource(state_dir / 'router.json')
     source.acquire_billing(routes, int(time.time()) if fixed is None else fixed)
     # Readers stamp the facts they just acquired, so an earlier clock would see them as future.
-    current = int(time.time()) if fixed is None else fixed
-    kept, excluded = routing_observations.eligible(routes, source, current)
+    def clock():
+        return int(time.time()) if fixed is None else fixed
+
+    paused = []
+    kept, excluded = routing_observations.eligible(routes, source, clock(), chatgpt_paused=paused)
+    if paused:
+        added = routing_observations.reconsider_chatgpt(source, paused[0], paused, clock)
+        kept.extend(added)
+        reopened = {item['route'] for item in added}
+        excluded = [entry for entry in excluded if entry['route'] not in reopened]
     status = {item['route']: ('ok', item['paid_overflow']) for item in kept}
     status.update({item['route']: (item['reason'], None) for item in excluded})
     seats = [dict(provider=model['provider'], id=model['id'], status=status[item['route']][0],
                   paid_overflow=status[item['route']][1]) for model, item in zip(models, found)]
-    return dict(state='checked', seats=seats, admission=False, reservation=False, spend_permit=False)
+    details = routing_observations.cooldown_details(source, state_dir, clock(), excluded, kept)
+    return dict(state='checked', seats=seats, admission=False, reservation=False, spend_permit=False, **details)
 
 
 def pick(request, *, state_dir, source=None, fetch=None, now=None):
@@ -43,14 +52,25 @@ def pick(request, *, state_dir, source=None, fetch=None, now=None):
     count = request['count']
     pool = selector._candidates(request['models'], 3, {}, 0, state_dir=state_dir, source=source, fetch=fetch,
                                 fixed=now)
-    found = [dict(item, key=pool['keys'][item['route']], creator=pool['creators'][item['route']])
-             for item in pool['candidates']]
+    def seat_candidate(item):
+        return dict(item, key=pool['keys'][item['route']], creator=pool['creators'][item['route']])
+
+    found = [seat_candidate(item) for item in pool['candidates']]
     chosen = selector._confirm(routing.seats(found), pool, count)
+    if len(chosen) < count and pool.get('held'):
+        withheld = [seat_candidate(item) for item in pool['held']]
+        if len(routing.seats(chosen + withheld)) > len(chosen):
+            added = selector._reconsider(pool, withheld[0], withheld)
+            if added:
+                pool['candidates'].extend(added)
+                chosen = selector._confirm(routing.seats(chosen + added), pool, count)
     reason = pool['reason'] or (None if len(chosen) == count else 'fewer_seats' if chosen
                                 else selector._empty_reason(pool))
     seats = [dict(provider=item['provider'], id=item['model'], variant=item['effort'], score=item['score'],
                   score_source=item['score_source'], creator=item['creator'], paid_overflow=item['paid_overflow'])
              for item in chosen]
     answer = dict(state='picked', reason=reason, seats=seats, excluded=pool['excluded'],
-                  attribution=scores.ATTRIBUTION, admission=False, reservation=False, spend_permit=False)
+                   attribution=scores.ATTRIBUTION, admission=False, reservation=False, spend_permit=False)
+    answer.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), selector._clock(pool),
+                                                        pool['excluded'], chosen))
     return selector._refresh_flag(answer, pool)

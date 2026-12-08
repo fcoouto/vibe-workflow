@@ -86,6 +86,15 @@ function lined(answer, sent) {
       && (s.status === "ok" ? OVERFLOW.has(s.paid_overflow) : s.paid_overflow === null))
 }
 
+function cooldownDetails(value) {
+  const until = value?.estimated_until
+  if (!Number.isSafeInteger(until) || until <= 0 || !Number.isFinite(new Date(until * 1000).getTime())
+    || value.recovery !== "unverified" || (value.source !== undefined && value.source !== "codex")) return {}
+  const cooldown = { estimated_until: until, recovery: "unverified" }
+  if (value.source === "codex") cooldown.source = "codex"
+  return { chatgpt_cooldown: cooldown }
+}
+
 export function createRoster({ models, check, pick, providers }) {
   const answer = (ready, reason, seats) => ({ ready, reason, seats, ...NO_AUTHORITY })
   async function listed() {
@@ -101,7 +110,8 @@ export function createRoster({ models, check, pick, providers }) {
     try { got = await pick(list.map(({ name, ...entry }) => entry), count, signal) } catch { got = null }
     const rows = pickedRows(got, list, count)
     if (!rows) return answer(false, "roster_unavailable", [])
-    return { ...answer(rows.length === count, got.reason, rows), attribution: got.attribution }
+    return { ...answer(rows.length === count, got.reason, rows), attribution: got.attribution,
+      ...cooldownDetails(got.chatgpt_cooldown) }
   }
   return async function roster(request, signal) {
     const count = pickCount(request)
@@ -133,7 +143,8 @@ export function createRoster({ models, check, pick, providers }) {
       r.row.status = c.status
       r.row.paid_overflow = c.paid_overflow
     }
-    return answer(rowsOnly.every((r) => r.status === "ok"), null, rowsOnly)
+    return { ...answer(rowsOnly.every((r) => r.status === "ok"), null, rowsOnly),
+      ...cooldownDetails(checked.chatgpt_cooldown) }
   }
 }
 

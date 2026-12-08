@@ -570,6 +570,19 @@ at `data.error`, keeping the top-level and `properties` fallbacks. An event stre
 is not re-subscribed if it ends, so later limits go unmarked until the plugin reloads.
 Other OpenCode versions are unverified.
 
+### On-demand ChatGPT cooldown recheck
+
+The local Codex login remains the reference for the cooldown estimate. Smart
+Router assumes it represents the same plan as the OpenCode token-sharing login.
+The read cannot verify OpenCode's app allowance. A new OpenCode usage-limit
+error invalidates any revised estimate.
+
+When a paused, billable route could fill an unmet pick or council seat, the
+request can use one bounded Codex quota read. It shares the ranking reader's
+lock and spacing. Synthetic tests cover an early weekly reset, concurrent picks,
+account rotation, and stopping the Codex child when the request is cancelled.
+Revised estimates report `source: "codex"` and `recovery: "unverified"`.
+
 ## Context instructions on claude-agent: what is known
 
 Read from OpenCode 2.3.2's code: the `claude-agent` provider registers its own

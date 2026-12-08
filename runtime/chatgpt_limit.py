@@ -50,12 +50,27 @@ def limited(state_dir, now):
     return _valid(state_dir, now) is not None
 
 
-def remaining(state_dir, now, *, binding=None):
+def remaining(state_dir, now, *, binding=None, required=False):
     """Seconds the mark still lasts, or None."""
-    value = _valid(state_dir, now)
-    revision = _revision(value, binding) if value else None
-    until = (revision or value)['until'] if value else now
+    value = _read(state_dir)
+    if required and (value is None or now < value['marked_at']):
+        raise storage.StorageError('chatgpt_pause_unavailable')
+    if value is None or not value['marked_at'] <= now < value['until']:
+        return None
+    revision = _revision(value, binding)
+    until = (revision or value)['until']
     return until - now if until > now else None
+
+
+def diagnostic(state_dir, now, *, binding=None):
+    value = _valid(state_dir, now)
+    if value is None:
+        return {}
+    revision = _revision(value, binding)
+    detail = dict(estimated_until=(revision or value)['until'], recovery='unverified')
+    if revision is not None:
+        detail['source'] = 'codex'
+    return detail
 
 
 def record(state_dir, now, observed_at_ms, event_id):

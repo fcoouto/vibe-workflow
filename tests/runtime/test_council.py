@@ -68,6 +68,12 @@ class CouncilTest(unittest.TestCase):
         seat = self.roster([model("openai", "x")], facts)["seats"][0]
         self.assertEqual((seat["status"], seat["paid_overflow"]), ("quota_exhausted", None))
 
+    def test_named_chatgpt_seat_reconsiders_after_the_recheck(self):
+        facts = sel.RecheckFacts()
+        seat = self.roster([model("openai", "x")], facts)["seats"][0]
+        self.assertEqual((seat["status"], seat["paid_overflow"]), ("ok", "blocked"))
+        self.assertEqual(len(facts.rechecks), 1)
+
     def test_order_and_duplicates(self):
         facts = Facts()
         answer = self.roster([model("openai", "x"), model("claude-agent", "opus"), model("openai", "x")], facts)
@@ -138,6 +144,19 @@ class PickTest(unittest.TestCase):
         self.assertEqual(answer["reason"], "fewer_seats")
         self.assertIn(dict(route="opencode-chatgpt-subscription:gpt-6-2-sol", reason="quota_exhausted"),
                       answer["excluded"])
+
+    def test_automatic_recheck_only_runs_for_an_unfilled_distinct_seat(self):
+        self.warm()
+        self.source = sel.RecheckFacts()
+        self.assertEqual(len(self.pick(count=2)["seats"]), 2)
+        self.assertEqual(self.source.rechecks, [])
+        answer = self.pick(count=3)
+        self.assertEqual({s["id"] for s in answer["seats"]}, {"claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-2-sol"})
+        self.assertEqual(len(self.source.rechecks), 1)
+        self.source = sel.RecheckFacts()
+        self.models = [model("opencode-go", "gpt-6-2-sol"), model("openai", "gpt-6-2-sol")]
+        self.assertEqual(len(self.pick(count=2)["seats"]), 1)
+        self.assertEqual(self.source.rechecks, [])
 
     def test_account_change_drops_seat(self):
         self.warm()

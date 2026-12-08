@@ -799,7 +799,7 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker):
         return False
 
 
-def _quota_gate(settings_path, route, now, producer=None):
+def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
     """Refuse confirmed exhaustion until reset. A Go or Claude billing producer must still be current; ChatGPT
     retains its separate limit mark."""
     name = family(route)
@@ -826,15 +826,16 @@ def _quota_gate(settings_path, route, now, producer=None):
         if producer is not None and (found is None or _producer(name, found) != producer):
             return BILLING_UNVERIFIED, None
         binding = (found['key'], found['generation']) if found else None
-        left = chatgpt_limit.remaining(Path(settings_path).parent, now, binding=binding) if settings_path is not None else None
+        left = chatgpt_limit.remaining(Path(settings_path).parent, now, binding=binding, required=rechecked) \
+            if settings_path is not None else None
         return (EXHAUSTED, left) if left else (None, None)
     return None, None
 
 
-def quota_problem(settings_path, route, now, producer=None):
+def quota_problem(settings_path, route, now, producer=None, *, rechecked=False):
     """`quota_exhausted` on positive evidence, or `billing_unverified` when a Go or Claude billing producer is no
     longer current. None otherwise. Without a producer the current login is used."""
-    return _quota_gate(settings_path, route, now, producer)[0]
+    return _quota_gate(settings_path, route, now, producer, rechecked=rechecked)[0]
 
 
 def quota_retry_after(settings_path, route, now):
