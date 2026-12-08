@@ -20,7 +20,7 @@ exactly as written, apart from the markers and the saved choice's place.
   when nothing is saved. A saved choice is labeled "(Current)" and is kept unless
   the user chooses otherwise. When the saved choice is also the recommended one,
   label it "(Current, Recommended)"; otherwise "(Recommended)" stays on its own
-  choice.
+  choice. Question 7 uses "(Default)" for the off choice instead.
 - **Plain text:** no backticks or emoji in anything the user sees.
 - **Consent:** no answer is not consent. Stop on cancel.
 
@@ -93,6 +93,19 @@ exactly as written, apart from the markers and the saved choice's place.
   - Keep it on (Current, Recommended) — Checks continue; missing skills are installed.
   - Turn it off — No security reminders. The skills stay installed.
 
+### 7. Creative Tim UI
+
+- Header: Creative Tim UI
+- Question: Use Creative Tim patterns whenever agents build or change UI/UX in this project?
+- Context: Agents load Creative Tim UI before designing or editing UI, even if they import no blocks. The project keeps its approved design tokens. Turning this on does not install the skill or configure a registry.
+- Choices:
+  - Leave it out (Default) — Do not require Creative Tim patterns.
+  - Turn it on — Require the skill and its patterns for UI/UX work.
+- Choices when it is saved on:
+  - Keep it on (Current) — Continue to require Creative Tim for UI/UX work.
+  - Leave it out (Default) — Remove the project requirement.
+- When saved off, label the first choice Leave it out (Current, Default).
+
 ## Steps
 
 Before step 1, check where the session runs: `git rev-parse --path-format=absolute --absolute-git-dir --git-common-dir`.
@@ -107,7 +120,7 @@ not a git repository, needs no move.
 1. Call `vibe_workflow_onboard` with `{"v":1,"op":"preview"}`. If blocked, explain
    the fixed reason and stop. Otherwise, before question 1, write the opening line
    with the preview's `project` and `client`:
-   **Project: <project>. Client: <client>. Up to six short questions.** Add that the
+    **Project: <project>. Client: <client>. Up to seven short questions.** Add that the
    choices are saved in this checkout's settings file, the preview's `path`.
    If you moved, stop before asking or saving unless the preview's `root` is the
    confirmed destination worktree.
@@ -148,11 +161,15 @@ not a git repository, needs no move.
    also when git guidance is off or skipped. Its `previous_enabled` is the saved value;
    `null` means it was never asked. For `false`, put Leave it off (Current) first.
    If blocked, skip question 6, leave it unsaved and report
-   **Security review: not saved.** followed by the fixed reason.
+    **Security review: not saved.** followed by the fixed reason.
+    Then preview `{"v":1,"op":"preview","feature":"creative_tim_ui"}` and ask
+    question 7. A missing choice defaults off. If the preview is blocked, skip
+    question 7, preserve any saved value, and report the fixed reason. If skipped,
+    do not include it in the saves.
 7. Keep the `previous_*` values from the previews used to ask the questions.
    If an answer changes a proposal, preview that feature again with the selected
    booleans (`enabled`, `agent_merge` and `worktree_cleanup` for git workflow;
-   Turn off git guidance is all three `false`; `enabled` for session titles and security review).
+    Turn off git guidance is all three `false`; `enabled` for session titles, security review, and Creative Tim UI).
    Before accepting a fresh snapshot, compare its `previous_*` values to those used
    for the questions, including Smart Router's `previous_enabled` from question 1.
    If a value changed (including to or from `null`), stop before saving, explain
@@ -160,7 +177,8 @@ not a git repository, needs no move.
    If every preview says `change: "none"` and no GitHub change is pending, say
    **Nothing to change.** and keep the saved choices. If Git workflow readiness
    has reason `project_root_unavailable`, report its saved-local status from
-   step 11. Then stop, except for question 6's install step 10: run it when its conditions
+    step 11. Report the saved Creative Tim choice and its workspace readiness from the preview used for question 7.
+    Then stop, except for question 6's install step 10: run it when its conditions
    hold and report security review readiness before stopping.
    A yes to question 4 counts as a change, so it is never swallowed by that stop.
    Otherwise say what will be saved, in one plain line per change and not as a
@@ -200,7 +218,14 @@ not a git repository, needs no move.
    The user's answers are the
    consent; native file-edit permission is the only other prompt, and it stays the
    client's. If edit is denied, permission is unavailable or apply fails for any
-   reason, do not write another way: never import or run the plugin's files outside the tool, and never write the settings file yourself.
+    reason, do not write another way: never import or run the plugin's files outside the tool, and never write the settings file yourself.
+    Unless question 7 was skipped, preview `creative_tim_ui` again with the
+    answered `enabled`. Compare its `previous_enabled` with the value used for
+    question 7, including `null`. If it changed, ask question 7 again and say why.
+    Otherwise apply with the confirmed boolean and fresh snapshot:
+    `{"v":1,"op":"apply","feature":"creative_tim_ui","enabled":true,"expected_snapshot":"<snapshot>"}`.
+    Use `false` for Leave it out. Count the choice as saved only if the result
+    is `saved` or `unchanged` with `enabled` equal to the answer.
    Unless question 5 was skipped, apply session titles last, the same way: preview
    `session_titles` again with the answered `enabled`. Ask again if `previous_enabled`
    changed from the value used for question 5. Apply with the confirmed answer
@@ -262,7 +287,15 @@ not a git repository, needs no move.
    - Security review, when step 10 found the home folder inside the project: Security review: On · Setup needed — the home folder is inside this project.
    - Security review, when step 10 could not confirm the home folder: Security review: On · Setup needed — the home folder could not be confirmed.
 
-   Add the GitHub line from step 5 or step 9 when question 4 ran or was skipped for a reason.
+    - Creative Tim UI, `off`: Creative Tim UI: Off — no Creative Tim requirement.
+    - Creative Tim UI, `ready`: Creative Tim UI: On — the skill is advertised in this workspace; agent permissions still apply.
+    - Creative Tim UI, `setup_needed` with `project_root_unavailable`: Creative Tim UI: Saved locally — the main checkout could not be resolved, so the policy is inactive.
+    - Creative Tim UI, `setup_needed` with `project_settings_invalid`: Creative Tim UI: On · Setup needed — the main checkout's settings could not be read, so the policy is inactive.
+    - Creative Tim UI, other `setup_needed`: Creative Tim UI: On · Setup needed — state whether the skill is missing, hidden, or its catalog could not be checked. Offer separate setup using the official single-skill page at https://skills.sh/creativetimofficial/ui/creative-tim-ui. Do not install it as part of this onboarding.
+    - Creative Tim UI, not saved: Creative Tim UI: not saved — run onboarding again to finish.
+    - Creative Tim UI, saved when `root` differs from `project` and main was resolved: add that the policy follows main and takes effect after merge.
+
+    Add the GitHub line from step 5 or step 9 when question 4 ran or was skipped for a reason.
    An enabled preference is not proof of account availability or entitlement.
    When `root` differs from `project` and Git workflow readiness does not have reason
    `project_root_unavailable`, add before the last line:

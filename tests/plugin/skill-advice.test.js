@@ -127,6 +127,16 @@ test("skillNote sends the ship check on review and final-review skills only when
   assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
 })
 
+test("Creative Tim opt-in reaches the UI implementer's brief and readiness review", async () => {
+  const { skillNote } = advisor(on, { creativeTimOn: async () => true })
+  assert.match(await skillNote("brainstorming"), /creative-tim-ui.*before.*UI/i)
+  assert.match(await skillNote("subagent-driven-development"), /each UI implementer.*creative-tim-ui/i)
+  for (const skill of ["requesting-code-review", "finishing-a-development-branch", "vibe-pull-requests"]) {
+    assert.match(await skillNote(skill), /creative-tim-ui.*implementing session.*pattern.*unverified/is)
+  }
+  assert.doesNotMatch(await advisor().skillNote("finishing-a-development-branch"), /Creative Tim/)
+})
+
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
   assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })

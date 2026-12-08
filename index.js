@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { registerAdvice } from "./src/advice.js"
+import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -651,6 +652,8 @@ export default {
     const savingRouter = saving("smart_router")
     const savingTitles = saving("session_titles")
     const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
+    const creativeTim = createProjectSettings(directory, "creative_tim_ui", { atProject: true })
+    const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
@@ -658,12 +661,13 @@ export default {
     const securityGate = async () => {
       try {
         const { state, reason, enabled, others } = await securityReview.inspectWithOthers()
-        return { state, reason, enabled: enabled ?? null, ship_check: state === "on" || (state === "not_onboarded" && others.length > 0) }
+        return { state, reason, enabled: enabled ?? null,
+          ship_check: state === "on" || (state === "not_onboarded" && others.some((name) => name !== "creative_tim_ui")) }
       } catch { return { state: "blocked", reason: "project_settings_invalid", enabled: null, ship_check: false } }
     }
     const shipCheck = async () => (await securityGate()).ship_check
     const primary = async () => (await gitWorkflow.inspect()).project ?? null
-    const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck,
+    const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck, creativeTimOn,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
     const titles = await registerSessionTitles(ctx, { settings: sessionTitles, gitWorkflow })
     await registerOnboarding(ctx, { smart_router: { ...savingRouter, inspect: inspectRouter,
@@ -683,7 +687,8 @@ export default {
         if (result.state === "saved") titles.preferenceSaved(result.enabled)
         return result
       },
-    }, security_review: saving("security_review") }, (signal, allowFetch) =>
+    }, security_review: saving("security_review"),
+    creative_tim_ui: { ...saving("creative_tim_ui"), inspect: creativeTim.inspect } }, (signal, allowFetch) =>
       runRouter(null, { directory, stateDir: state, signal, operation: "check_setup", allowFetch }),
     () => advice.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "guard_unavailable" },
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
@@ -691,6 +696,7 @@ export default {
     () => checkSecurityPartners(),
     securityGate)
     await registerSkill(ctx, "vibe-prepare-my-workspace")
+    await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
     await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], providers,
       check: (entries, signal) => runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" }),
@@ -732,6 +738,12 @@ export default {
     }
     // Fail-silent: an event the host garbles costs this step its notes, never the step.
     await ctx.session.hook("context", async (event) => {
+      try {
+        if (!closed && event?.tools?.skill?.input?.properties?.id) {
+          const enabled = await creativeTimOn()
+          if (!closed) noteFrontendSkills(event, enabled)
+        }
+      } catch {}
       try {
         if (closed) return
         const { state } = await inspectRouter()

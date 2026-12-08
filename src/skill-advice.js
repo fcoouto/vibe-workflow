@@ -3,6 +3,66 @@ import { fileURLToPath } from "node:url"
 export const QUESTION_GUIDANCE = "Use the client's native question tool (`question` in OpenCode) when available to ask the user a " +
   "question or get their approval. Put the question and its choices in the tool, then wait for the user's answer."
 
+const FRONTEND_GUIDANCE = {
+  impeccable: {
+    description: "Vibe Workflow: Load before planning or editing a UI change, even when the user does not name this skill.",
+    content: "Own the design direction and choose the playbook from the request. Verify the rendered result before delivery; " +
+      "use a scoped audit for changes to interaction, accessibility, responsive behavior, or performance. For substantive " +
+      "React/Next.js implementation decisions, also load vercel-react-best-practices if it is advertised to this agent. " +
+      "Reuse local components first. In the target app, use components.json only to identify approved registries, " +
+      "not to infer the project's Creative Tim policy. Inspect any selected free item and dependency changes before importing. " +
+      "Preserve project tokens and existing primitives; do not configure registries, bulk import, or set up PRO credentials.",
+  },
+  "vercel-react-best-practices": {
+    description: "Vibe Workflow: Load for substantive React/Next.js implementation or review, such as data fetching, rendering, or bundle changes. Skip copy or styling alone.",
+    content: "Use relevant rules for implementation and review. Leave visual design and rendered verification to Impeccable. " +
+      "Skip this skill for copy or styling alone.",
+  },
+}
+
+const FRONTEND_CONTEXT = "Vibe Workflow: Before UI/UX work, load Impeccable if advertised and use it to verify the rendered result. " +
+  "Load vercel-react-best-practices if advertised for substantive React/Next.js engineering, not copy or styling alone."
+const CREATIVE_TIM_CONTEXT = "Vibe Workflow: This project requires Creative Tim. Load creative-tim-ui before designing or editing any UI/UX, " +
+  "even when no block is imported. An attachment resolved in this session also counts. Apply its patterns with project tokens and approved exceptions. " +
+  "If it is not attached and cannot be loaded with this agent's permissions and advertised skills, pause UI work " +
+  "and ask for local setup or an explicit exception. This preference does not authorize installs or registry changes."
+
+export function noteFrontendSkills(event, creativeTimOn) {
+  const id = event?.tools?.skill?.input?.properties?.id
+  if (!id || (id.description !== undefined && typeof id.description !== "string")) return
+  const parts = (id.description ?? "").split("\n\n")
+    .filter((part) => part !== FRONTEND_CONTEXT && part !== CREATIVE_TIM_CONTEXT)
+  if (parts.length === 1 && parts[0] === "") parts.pop()
+  const wanted = [...parts, FRONTEND_CONTEXT, ...(creativeTimOn ? [CREATIVE_TIM_CONTEXT] : [])].join("\n\n")
+  if (id.description !== wanted) id.description = wanted
+}
+
+export async function creativeTimReadiness(ctx) {
+  try {
+    const { data } = await ctx.skill.list()
+    const skill = data.find(({ id }) => id === "creative-tim-ui")
+    if (!skill) return { state: "setup_needed", reason: "skill_missing" }
+    if (skill.autoinvoke === false || !skill.description?.trim()) return { state: "setup_needed", reason: "skill_not_advertised" }
+    return { state: "ready", reason: null }
+  } catch {
+    return { state: "setup_needed", reason: "skill_catalog_unavailable" }
+  }
+}
+
+export async function registerFrontendSkillGuidance(ctx) {
+  await ctx.skill.transform((editor) => {
+    if (typeof editor.get !== "function" || typeof editor.update !== "function") return
+    for (const [id, guidance] of Object.entries(FRONTEND_GUIDANCE)) {
+      const partner = editor.get(id)
+      if (!partner?.description?.trim() || partner.autoinvoke === false) continue
+      editor.update(id, (skill) => {
+        skill.description = `${skill.description} ${guidance.description}`
+        skill.content += `\n\nVibe Workflow: ${guidance.content}`
+      })
+    }
+  })
+}
+
 // Notes sent when a skill loads in an onboarded project. The hook that delivers them is in advice.js.
 const OVERRIDE = "An explicit request from your human partner in this session overrides this."
 const PLAN_REVIEW = "After your self-review and before you ask for theirs, unless the plan's risk is reversible, dispatch one " +
@@ -90,7 +150,21 @@ const SHIP_NOTES = {
     "check covers the current head and its Security section is in the body; run it if not. " + OVERRIDE,
 }
 
-export function createSkillAdvisor({ settings, onboarded = async () => false, shipCheck = async () => false, sweep = null }) {
+const CREATIVE_TIM_REVIEW = "vibe-workflow: Before marking UI/UX work ready, verify a successful native creative-tim-ui load or resolved attachment " +
+  "in each implementing session before its first UI work. Name a Creative Tim pattern applied to the changed UI and any approved exception. " +
+  "A parent or reviewer load does not count. Missing evidence is unverified: keep the UI work from ready status until checked or explicitly exempted."
+const CREATIVE_TIM_NOTES = {
+  brainstorming: CREATIVE_TIM_CONTEXT,
+  "writing-plans": CREATIVE_TIM_CONTEXT,
+  "subagent-driven-development": "vibe-workflow: Require each UI implementer to load creative-tim-ui before design or edits. " +
+    "Ask for the implementing session's load evidence and one applied pattern.\n" + CREATIVE_TIM_REVIEW,
+  "requesting-code-review": CREATIVE_TIM_REVIEW,
+  "finishing-a-development-branch": CREATIVE_TIM_REVIEW,
+  "vibe-pull-requests": CREATIVE_TIM_REVIEW,
+}
+
+export function createSkillAdvisor({ settings, onboarded = async () => false, shipCheck = async () => false,
+  creativeTimOn = async () => false, sweep = null }) {
   return {
     async skillNote(skill) {
       if (typeof skill !== "string") return null
@@ -116,7 +190,11 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
       try {
         if (Object.hasOwn(SHIP_NOTES, key) && await shipCheck() === true) ship = SHIP_NOTES[key]
       } catch {}
-      return [note, scope, ship].filter(Boolean).join("\n") || null
+      let creative = null
+      try {
+        if (Object.hasOwn(CREATIVE_TIM_NOTES, key) && await creativeTimOn() === true) creative = CREATIVE_TIM_NOTES[key]
+      } catch {}
+      return [note, scope, ship, creative].filter(Boolean).join("\n") || null
     },
   }
 }

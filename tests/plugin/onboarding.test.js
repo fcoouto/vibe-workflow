@@ -107,6 +107,30 @@ test("apply checks snapshot and keeps existing opt-out and unknown fields", asyn
   })
 })
 
+test("Creative Tim defaults off and enables project policy separately from workspace availability", async (t) => {
+  let data = [], lookups = 0
+  const { execute, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
+    ctx.skill.list = async () => { lookups++; return { data } }
+  })
+  const request = (input) => execute({ feature: "creative_tim_ui", ...input })
+  const initial = await request({ op: "preview" })
+  assert.deepEqual([initial.state, initial.previous_enabled, initial.enabled], ["preview", null, false])
+  assert.equal(lookups, 0)
+  await assert.rejects(stat(path), { code: "ENOENT" })
+  const proposal = await request({ op: "preview", enabled: true })
+  const saved = await request({ op: "apply", enabled: true, expected_snapshot: proposal.snapshot })
+  assert.equal(saved.state, "saved")
+  assert.equal(saved.readiness.state, "setup_needed")
+  assert.equal(assertCalls.length, 1)
+  data = [{ id: "creative-tim-ui", description: "Creative Tim UI", autoinvoke: false }]
+  assert.equal((await request({ op: "preview" })).readiness.state, "setup_needed")
+  data = [{ id: "creative-tim-ui", description: "Creative Tim UI" }]
+  const ready = await request({ op: "preview" })
+  assert.equal(ready.previous_enabled, true)
+  assert.equal(ready.readiness.state, "ready")
+  assert.equal((await execute({ op: "inspect", feature: "security_review" })).ship_check, false)
+})
+
 const gitIn = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
   "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" })
 const prefs = (execute, input) => execute({ feature: "git_workflow", ...input })
@@ -222,13 +246,16 @@ const inLinked = async (root) => {
   return nested
 }
 
-test("from a linked worktree all four features save only in the worktree", async (t) => {
-  const { execute, path, root, assertCalls } = await fixture(t, async () => {}, inLinked)
+test("linked worktree saves onboarding choices locally while Creative Tim guidance follows main", async (t) => {
+  let context
+  const { execute, path, root, assertCalls, write } = await fixture(t, async () => {}, inLinked, (ctx) => {
+    ctx.session.hook = async (name, handler) => { if (name === "context") context = handler }
+  })
   const own = join(root, "linked", ".vibe-workflow", "settings.json")
   for (const input of [{ feature: "smart_router", enabled: true },
     { feature: "git_workflow", enabled: true, agent_merge: false, worktree_cleanup: true },
     { feature: "session_titles", enabled: true },
-    { feature: "security_review", enabled: true }]) {
+    { feature: "security_review", enabled: true }, { feature: "creative_tim_ui", enabled: true }]) {
     const preview = await execute({ op: "preview", ...input })
     assert.equal(preview.root, join(root, "linked"))
     assert.equal((await execute({ op: "apply", ...input, expected_snapshot: preview.snapshot })).state, "saved")
@@ -236,8 +263,15 @@ test("from a linked worktree all four features save only in the worktree", async
   await assert.rejects(stat(path), { code: "ENOENT" })
   assert.deepEqual(JSON.parse(await readFile(own, "utf8")).features, [{ smart_router: { enabled: true } },
     { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: true } }, { session_titles: { enabled: true } },
-    { security_review: { enabled: true } }])
-  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(4).fill(["../.vibe-workflow/settings.json"]))
+    { security_review: { enabled: true } }, { creative_tim_ui: { enabled: true } }])
+  assert.deepEqual(assertCalls.map(({ resources }) => resources), Array(5).fill(["../.vibe-workflow/settings.json"]))
+  const id = { type: "string" }
+  const event = { tools: { skill: { input: { properties: { id } } } } }
+  await context(event)
+  assert.doesNotMatch(id.description, /creative-tim-ui/)
+  await write({ version: 1, features: [{ creative_tim_ui: { enabled: true } }] })
+  await context(event)
+  assert.match(id.description, /creative-tim-ui/)
 })
 
 test("keeping every choice in the split case saves once and enables checkout-local titles", async (t) => {
@@ -313,6 +347,24 @@ test("git workflow can save locally but reports unavailable when main cannot be 
   assert.equal((await prefs(execute, { op: "inspect" })).state, "blocked")
 })
 
+test("Creative Tim reports a local-only save when the canonical checkout is unavailable", async (t) => {
+  const { execute } = await fixture(t, undefined, async (root) => {
+    const bare = join(root, "bare.git"), linked = join(root, "linked")
+    gitIn(root, "init", "-q", "--bare", bare)
+    gitIn(bare, "worktree", "add", "-q", "--orphan", "-b", "main", linked)
+    return linked
+  }, (ctx) => {
+    ctx.skill.list = async () => ({ data: [{ id: "creative-tim-ui", description: "Creative Tim UI" }] })
+  })
+  const choice = { feature: "creative_tim_ui", enabled: true }
+  const preview = await execute({ op: "preview", ...choice })
+  const saved = await execute({ op: "apply", ...choice, expected_snapshot: preview.snapshot })
+  const unavailable = { state: "setup_needed", reason: "project_root_unavailable" }
+  assert.equal(saved.state, "saved")
+  assert.deepEqual(preview.readiness, unavailable)
+  assert.deepEqual(saved.readiness, unavailable)
+})
+
 test("a denied native edit from a linked worktree writes nothing", async (t) => {
   const denial = new Error("fixture native edit denied")
   const { execute, root } = await fixture(t, async () => { throw denial }, inLinked)
@@ -326,7 +378,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
   const questions = text.split(/^### \d+\. /m).slice(1).map((block) => block.split(/^## /m)[0])
-  assert.equal(questions.length, 6)
+  assert.equal(questions.length, 7)
   for (const block of questions) {
     const field = (name) => block.match(new RegExp(`^- ${name}: (.+)$`, "m"))?.[1]
     assert.ok(field("Header") && field("Header").length <= 30, field("Header"))
@@ -341,10 +393,15 @@ test("every onboarding question has the same control-shaped form", async (t) => 
         assert.ok(description.length > 0 && !/`|\bgh /.test(`${label}${description}`), label)
       }
     }
-    assert.match(groups[0][0][1], /\((Recommended)\)$/, field("Header"))
-    for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
+    if (field("Header") === "Creative Tim UI") {
+      assert.equal(groups[0][0][1], "Leave it out (Default)")
+      assert.equal(groups[1][0][1], "Keep it on (Current)")
+    } else {
+      assert.match(groups[0][0][1], /\(Recommended\)$/, field("Header"))
+      for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
+    }
   }
-  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 4)
+  assert.equal(questions.filter((block) => /^- Choices when it is saved on:/m.test(block)).length, 5)
   assert.equal(questions[5].match(/^- Header: (.+)$/m)[1], "Security review")
   assert.equal(questions[5].match(/^- Question: (.+)$/m)[1], "Check security before work ships in this project?")
   assert.match(questions[5].match(/^- Context: (.+)$/m)[1], /installs four Trail of Bits security skills/)
@@ -366,7 +423,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     "For `false`, that gives Leave titles alone (Current) first and Show progress (Recommended) second.",
     "Use each Header, Question and choice label exactly as written, apart from the markers and the saved choice's place.",
     "If blocked, explain the fixed reason and stop. Otherwise, before question 1, write the opening line",
-    "**Project: <project>. Client: <client>. Up to six short questions.**",
+    "**Project: <project>. Client: <client>. Up to seven short questions.**",
     "never import or run the plugin's files outside the tool, and never write the settings file yourself",
     "\"feature\":\"git_workflow\",\"enabled\":true,\"agent_merge\":false,\"worktree_cleanup\":false",
     "\"feature\":\"session_titles\",\"enabled\":true"]) {
@@ -397,7 +454,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
 test("the procedure fixes the flow: up-front count, one report format, recovery and how to change later", async (t) => {
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
-  for (const phrase of ["Up to six short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
+  for (const phrase of ["Up to seven short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
     "Session titles: Off — titles are left alone.",
     "Session titles: On — updated at the end of each turn.",
     "Session titles: On · Setup needed — this OpenCode does not deliver session events.",
