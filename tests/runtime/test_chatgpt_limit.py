@@ -264,6 +264,60 @@ class CodexWindowsTest(unittest.TestCase):
                      rateLimitsByLimitId=dict(codex=self.bucket(five)))
         self.assertEqual(sorted(self.read(extra)), ['5h'])  # the preferred entry decides which meters exist
 
+    def test_quota_evidence_requires_a_consistent_codex_bucket(self):
+        weekly = self.window(40, WEEK, 7200)
+        five = self.window(10, FIVE, 3600)
+        for result, ranked in (
+                (dict(rateLimits=self.bucket(weekly, limit='other')), []),
+                (dict(rateLimits=self.bucket(weekly), rateLimitsByLimitId=dict(codex={})), []),
+                (self.by_id(weekly, {}), ['7d']),
+                (dict(rateLimits=self.bucket(self.window(80, WEEK, 7200), five),
+                      rateLimitsByLimitId=dict(codex=self.bucket(weekly, five))), ['5h'])):
+            with self.subTest(result=result):
+                hints, quota = self.read(result, quota=True)
+                self.assertEqual(sorted(hints), ranked)
+                self.assertIsNone(quota)
+        for siblings, keys in (((), ['7d']), ((self.window(100, FORTNIGHT, 800_000),), ['7d', 'duration:1209600'])):
+            hints, quota = self.read(self.by_id(weekly, *siblings), quota=True)
+            self.assertEqual(sorted(quota), keys)
+            self.assertEqual(hints, quota)
+            self.assertEqual(json.loads(self.methods.read_text()), ['initialize', 'initialized', 'account/rateLimits/read'])
+
+    def test_a_legacy_pause_needs_an_unambiguous_new_weekly_window(self):
+        now = NOW + 120
+        fresh = self.by_id(self.window(5, WEEK, 604_860))
+        _, meters = self.read(fresh, clock=(now, now), quota=True)
+        for span, expected in ((18_060, None), (18_061, now), (604_861, None), (518_400, now)):
+            with self.subTest(span=span):
+                mark = dict(marked_at=NOW, until=NOW + span, source='codex')
+                self.assertEqual(chatgpt_limit.revised_end(mark, None, meters, now=now), expected)
+        mark = dict(marked_at=NOW, until=NOW + 518_400, source='codex')
+        for result in (self.by_id(self.window(5, WEEK, 518_400)),
+                       dict(rateLimits=self.bucket(self.window(5, WEEK, 604_860), limit='other'))):
+            _, meters = self.read(result, clock=(now, now), quota=True)
+            self.assertIsNone(chatgpt_limit.revised_end(mark, None, meters, now=now))
+        _, meters = self.read(fresh, clock=(now, now), quota=True)
+        self.assertIsNone(chatgpt_limit.revised_end(dict(mark, source='fallback'), None, meters, now=now))
+
+    def test_a_tracked_pause_requires_newer_evidence_and_respects_other_windows(self):
+        now = NOW + 120
+        mark = dict(marked_at=NOW, until=NOW + 518_400, source='codex')
+        prior = self.read(self.by_id(self.window(100, WEEK, 518_400)))['7d']
+        reference = dict(window='7d', meter=prior, siblings=[])
+        recovered = self.window(8, WEEK, 518_400)
+        earlier = self.window(100, WEEK, 500_000)
+        for new_reference, windows, clock, expected in (
+                (reference, [recovered], now, now),
+                (dict(reference, meter=dict(prior, used_percent=90)), [recovered], now, None),
+                (dict(reference, siblings=['5h']), [recovered], now, None),
+                (reference, [recovered], NOW, None),
+                (reference, [recovered, self.window(100, FORTNIGHT, 800_000)], now, None),
+                (reference, [earlier], now, NOW + 500_000),
+                (reference, [recovered, self.window(100, FIVE, 4000)], now, NOW + 4000)):
+            with self.subTest(windows=windows, clock=clock, expected=expected):
+                _, meters = self.read(self.by_id(*windows), clock=(clock, clock), quota=True)
+                self.assertEqual(chatgpt_limit.revised_end(mark, new_reference, meters, now=now), expected)
+
     def test_a_past_reset_or_an_invalid_duration_gives_no_hint(self):
         for label, window in (
                 ('past', self.window(50, WEEK, -1)), ('now', self.window(50, WEEK, 0)),

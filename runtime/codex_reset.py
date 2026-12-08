@@ -146,20 +146,21 @@ def _claims(snapshot, received):
     return found
 
 
-def _windows(result, started, received):
+def _windows(result, started, received, *, quota=False):
     """Ranking meters of the `codex` bucket in one answer. Its entry under `rateLimitsByLimitId` decides which meters
     exist; without that entry, the single view does. Either must state `limitId: "codex"` itself: the map key alone
     proves no scope, since it can stand for a missing ID. A window length whose readings disagree, within one view or
     between the two, is dropped alone."""
     listed, single = result.get('rateLimitsByLimitId'), result.get('rateLimits')
-    views = []
+    snapshots = []
     if type(listed) is dict and BUCKET in listed:
         entry = listed[BUCKET]
         if type(entry) is not dict or entry.get('limitId') != BUCKET:
-            return {}  # the preferred entry does not name the bucket itself: nothing else may stand in for it
-        views.append(_claims(entry, received))
+            return ({}, None) if quota else {}  # nothing else may stand in for an unnamed preferred entry
+        snapshots.append(entry)
     if type(single) is dict and single.get('limitId') == BUCKET:
-        views.append(_claims(single, received))
+        snapshots.append(single)
+    views = [_claims(snapshot, received) for snapshot in snapshots]
     meters = {}
     for minutes, readings in (views[0] if views else {}).items():
         readings = readings + [reading for view in views[1:] for reading in view.get(minutes, [])]
@@ -168,25 +169,32 @@ def _windows(result, started, received):
         key = BOOST_MINUTES.get(minutes, 'duration:%d' % (minutes * 60))
         meters[key] = dict(used_percent=readings[0][0], earliest=started, latest=received, reset_at=readings[0][1],
                            duration=minutes * 60, discrete=minutes in BOOST_MINUTES)
-    return meters
+    if not quota:
+        return meters
+    # Ranking may drop a bad or conflicting meter. A quota decision cannot treat its absence as headroom.
+    minutes = {meter['duration'] // 60 for meter in meters.values()}
+    complete = meters and all(window is None or (_claim(window, received) or (None,))[0] in minutes
+                              for snapshot in snapshots for window in (snapshot.get('primary'), snapshot.get('secondary')))
+    return meters, dict(meters) if complete else None
 
 
-def read_windows(*, timeout=TIMEOUT, environ=None, command=None):
+def read_windows(*, timeout=TIMEOUT, environ=None, command=None, quota=False):
     """The Codex plan windows as ranking meters, keyed `5h`, `7d` or `duration:<seconds>`; empty on every failure.
 
     `earliest` is stamped just before the bounded exchange and `latest` when it returns: the interval bounds this
     exchange, not the age of the provider's accounting. Only a 5-hour or weekly window has a verified discrete reset.
     It refuses under `VCW_TEST_HOME`, as `read_reset` does. Codex runs under `GUARD`, so a worker killed mid-exchange
     cannot leave it running past the bound, even when it ignores the end of its input, and a launcher that exits
-    cannot leave a helper behind in its group."""
+    cannot leave a helper behind in its group. With `quota=True`, also return a strict, complete batch or None."""
     environ = os.environ if environ is None else environ
+    empty = ({}, None) if quota else {}
     try:
         if environ.get('VCW_TEST_HOME'):
-            return {}
+            return empty
         command, env = command or _command(environ), _env(environ)
         guarded = [sys.executable, '-I', '-B', '-S', '-c', GUARD, repr(timeout + lifecycle.STOP_GRACE), *command]
         started = math.floor(time.time())
         result = _exchange(guarded, env, timeout)
-        return _windows(result, started, math.ceil(time.time()))
+        return _windows(result, started, math.ceil(time.time()), quota=quota)
     except (lifecycle.ReadError, OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        return {}
+        return empty
