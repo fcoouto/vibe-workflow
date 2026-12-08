@@ -283,6 +283,31 @@ print(Path("answer.json").read_text())
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("a mixed route failure explains the ChatGPT cooldown and preserves its estimate on retries", async () => {
+  const f = await fixture(echo)
+  const answerFile = join(f.root, "answer.json")
+  const cooldown = { estimated_until: 1893456000, recovery: "unverified" }
+  const result = {
+    state: "no_selection", route: null, reason: "no_eligible_route",
+    excluded: [{ reason: "quota_exhausted", route: "opencode-chatgpt-subscription:example" },
+      { reason: "billing_unverified", route: "opencode-claude-subscription:example" }],
+    admission: false, reservation: false, spend_permit: false,
+  }
+  const execute = async () => JSON.parse((await f.execute(undefined, "ses_cooldown")).content)
+  try {
+    await writeFile(answerFile, JSON.stringify(result))
+    assert.match((await execute()).notice, /Check routing settings/)
+    await writeFile(answerFile, JSON.stringify({ ...result, chatgpt_cooldown: cooldown }))
+    const first = await execute()
+    assert.match(first.notice, /ChatGPT cooldown.*2030-01-01T00:00:00\.000Z/)
+    assert.match(first.notice, /OpenCode has not verified quota recovery/)
+    assert.deepEqual(first.chatgpt_cooldown, cooldown)
+    const retry = await execute()
+    assert.equal(retry.notice, null)
+    assert.deepEqual(retry.chatgpt_cooldown, cooldown)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
 test("below-level answers get one notice per session and level", async () => {
   const f = await fixture(echo)
   const answerFile = join(f.root, "answer.json")

@@ -4,8 +4,8 @@ import copy
 import math
 import time
 
-from runtime import feedback, native_catalog, opencode_account, routing, routing_paths, routing_observations, scores, \
-    subscription_billing, usage_balance
+from runtime import chatgpt_limit, feedback, native_catalog, opencode_account, routing, routing_paths, \
+    routing_observations, scores, subscription_billing, usage_balance
 
 CLAUDE = 'opencode-claude-subscription'
 
@@ -456,8 +456,15 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                        work_kind=request['work_kind'])
     if pool['allkeys'] is not None:
         unmatched = _unmatched(pool['routed'], pool['allkeys'], constraints.get('excluded_models', []))
+    details = _reported(unmatched)
+    if any(entry['reason'] == 'quota_exhausted'
+           and routing_paths.path_of(entry['route']) == opencode_account.PATHS['chatgpt']
+           for entry in pool['excluded']):
+        left = chatgpt_limit.remaining(Path(state_dir), pool['now'])
+        if left is not None:
+            details['chatgpt_cooldown'] = dict(estimated_until=pool['now'] + left, recovery='unverified')
     if pool['reason']:
-        return result('no_selection', pool['reason'], level=level, excluded=pool['excluded'], **_reported(unmatched))
+        return result('no_selection', pool['reason'], level=level, excluded=pool['excluded'], **details)
     anchor = scores.anchor(pool['cache'])
     size = routing.size_group(request['task'])
     store = _store(state_dir)
@@ -490,7 +497,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     reason = None if chosen else _empty_reason(pool)
     answer = result('selected' if chosen else 'no_selection', reason, level=level, excluded=pool['excluded'],
                     route=chosen[0] if chosen else None, alternatives=chosen[1:], below_level=below and bool(chosen),
-                    **_reported(unmatched))
+                    **details)
     if chosen:
         answer['size_group'] = size
     if reviewing is not None:

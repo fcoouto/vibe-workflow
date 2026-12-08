@@ -9,7 +9,7 @@ import unittest
 
 from runtime import routing
 from runtime import routing_paths
-from runtime import council, feedback, native_catalog, scores, selector, subscription_billing, usage_balance
+from runtime import chatgpt_limit, council, feedback, native_catalog, scores, selector, subscription_billing, usage_balance
 from unittest import mock
 try:
     from runtime.selector import select
@@ -470,7 +470,22 @@ class SelectionTest(unittest.TestCase):
         result = self.run_select()
         self.assertEqual(result["route"]["model"], "claude-sonnet-5-5")
         self.assertEqual(result["excluded"], [dict(route="opencode-chatgpt-subscription:gpt-6-2-sol",
-                                                   reason="quota_exhausted")])
+                                                    reason="quota_exhausted")])
+        self.assertNotIn("chatgpt_cooldown", result)
+
+    def test_chatgpt_cooldown_explains_mixed_exclusions_without_changing_the_pick(self):
+        reset = NOW + 7200
+        chatgpt_limit.mark(self.root, NOW, reader=lambda **kw: reset)
+        billing = self.source.billing
+        self.source.billing = lambda route, now: billing(route, now) if route["provider"] == "openai" else None
+        self.source.exhausted.add(PATHS[1])
+
+        result = self.run_select(now=NOW + 60)
+        self.assertEqual((result["reason"], result["route"]), ("no_eligible_route", None))
+        self.assertEqual({row["reason"] for row in result["excluded"]}, {"quota_exhausted", "billing_unverified"})
+        self.assertEqual(result.get("chatgpt_cooldown"), dict(estimated_until=reset, recovery="unverified"))
+        self.assertNotIn("chatgpt_cooldown", self.run_select(now=reset))
+        self.assertNotIn("chatgpt_cooldown", self.run_select(self.request(models=self.models[:2])))
 
     def test_changed_identity_is_refused_on_final_recheck(self):
         self.source.change = True

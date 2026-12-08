@@ -117,6 +117,14 @@ const forgetFailures = (notices, sessionID) => {
   if (!seen.size) notices.delete(sessionID)
 }
 function failureAdvice(answer) {
+  const cooldown = answer.chatgpt_cooldown
+  const estimate = cooldown?.estimated_until
+  const until = Number.isSafeInteger(estimate) && estimate > 0 ? new Date(estimate * 1000) : null
+  if (answer.reason === "no_eligible_route" && cooldown?.recovery === "unverified"
+    && until && Number.isFinite(until.getTime())) {
+    return ["chatgpt_cooldown",
+      `vibe-workflow: Smart Router found no eligible route. ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.`]
+  }
   const exclusions = Array.isArray(answer.excluded) ? answer.excluded : []
   const excluded = exclusions[0]?.reason
   const cause = actions.has(answer.reason) ? answer.reason :
