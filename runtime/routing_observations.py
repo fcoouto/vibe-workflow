@@ -107,10 +107,10 @@ def is_chatgpt(route):
     return routing_paths.path_of(route['route']) == 'opencode-chatgpt-subscription'
 
 
-def rechecked_problem(source, route, now, fact):
+def rechecked_problem(source, route, now, fact, *, required=True):
     """A previously withheld route needs a positive local recheck before it can join this decision."""
     try:
-        check = getattr(source, 'rechecked_quota', None)
+        check = getattr(source, 'rechecked_quota', None) if required else None
         reason = check(copy.deepcopy(route), now, fact) if callable(check) else _quota(source, route, now, fact)
         return reason if reason in REFUSALS else None
     except Exception:

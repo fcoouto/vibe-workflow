@@ -31,13 +31,20 @@ def roster(request, *, state_dir, source=None, now=None):
 
     paused = []
     kept, excluded = routing_observations.eligible(routes, source, clock(), chatgpt_paused=paused)
+    reopened = set()
     if paused:
         added = routing_observations.reconsider_chatgpt(source, paused[0], paused, clock)
         kept.extend(added)
         reopened = {item['route'] for item in added}
         excluded = [entry for entry in excluded if entry['route'] not in reopened]
+    chatgpt = [item for item in kept if routing_observations.is_chatgpt(item)]
+    if chatgpt:
+        pool = dict(source=source, fixed=fixed, excluded=excluded, rechecked=reopened)
+        kept = [item for item in kept if not routing_observations.is_chatgpt(item)] + \
+            selector._confirm(chatgpt, pool, len(chatgpt))
     status = {item['route']: ('ok', item['paid_overflow']) for item in kept}
-    status.update({item['route']: (item['reason'], None) for item in excluded})
+    status.update({item['route']: ('billing_unverified' if item['reason'] == 'account_changed' else item['reason'], None)
+                   for item in excluded})
     seats = [dict(provider=model['provider'], id=model['id'], status=status[item['route']][0],
                   paid_overflow=status[item['route']][1]) for model, item in zip(models, found)]
     details = routing_observations.cooldown_details(source, state_dir, clock(), excluded, kept)

@@ -74,6 +74,19 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual((seat["status"], seat["paid_overflow"]), ("ok", "blocked"))
         self.assertEqual(len(facts.rechecks), 1)
 
+    def test_named_seat_uses_the_current_chatgpt_pause(self):
+        facts = Facts()
+        original_billing = facts.billing
+
+        def billing(route, now):
+            if route["path"] == sel.PATHS[0]:
+                facts.exhausted.add(sel.PATHS[1])
+            return original_billing(route, now)
+
+        facts.billing = billing
+        rows = self.roster([model("openai", "x"), model("claude-agent", "opus")], facts)["seats"]
+        self.assertEqual([row["status"] for row in rows], ["quota_exhausted", "ok"])
+
     def test_order_and_duplicates(self):
         facts = Facts()
         answer = self.roster([model("openai", "x"), model("claude-agent", "opus"), model("openai", "x")], facts)

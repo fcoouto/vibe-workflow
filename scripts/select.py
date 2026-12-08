@@ -67,10 +67,7 @@ def chatgpt_limit(state_dir, raw):
     if len(raw) > MAX_BYTES or not state_dir.is_absolute():
         raise ValueError()
     now = time.time_ns() // 1_000_000
-    try:
-        request = json.loads(raw)
-    except ValueError:  # Older mark callers supplied ignored stdin.
-        request = None
+    request = json.loads(raw) if raw.strip() else None
     if request is None:
         request = dict(observed_at_ms=now, event_id=secrets.token_hex(16))
     if type(request) is not dict or set(request) != {"observed_at_ms", "event_id"} \
@@ -78,6 +75,8 @@ def chatgpt_limit(state_dir, raw):
             or not continuity._hex(request["event_id"]):
         raise ValueError()
     record = opencode_account.record_chatgpt_limit(state_dir / "router.json", **request)
+    if record.get("source") not in ("codex", "fallback"):
+        raise ValueError()
     return dict(state="marked", until=record["until"], source=record["source"])
 
 

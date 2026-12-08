@@ -3,7 +3,7 @@ once from the Codex login, assumed to be the same ChatGPT account) or, without i
 shortens a still-valid pause."""
 import time
 
-from runtime import codex_reset, storage, usage_balance
+from runtime import codex_reset, continuity, storage, usage_balance
 
 FILE = 'chatgpt-limit.json'
 FALLBACK = 3600
@@ -39,9 +39,27 @@ def _valid(state_dir, now):
     return value if value and value['marked_at'] <= now < value['until'] else None
 
 
+def watermark(value):
+    """Distinguish same-timestamp failures; legacy records use their original time pair."""
+    if value is None:
+        return None
+    if 'observed_at_ms' not in value and 'event_id' not in value:
+        return [value['marked_at'], value['until']]
+    observed, event = value.get('observed_at_ms'), value.get('event_id')
+    return [observed, event] if type(observed) is int and continuity._hex(event) else None
+
+
+def _reference_matches(value, binding):
+    legacy = 'binding' not in value and 'reference' not in value
+    return legacy or value.get('binding') == list(binding) and _valid_reference(value.get('reference'))
+
+
 def _revision(value, binding):
     revision = value.get('revision')
-    return revision if binding is not None and type(revision) is dict and revision.get('binding') == list(binding) \
+    latest = watermark(value)
+    return revision if binding is not None and latest is not None and value.get('source') == 'codex' \
+        and _reference_matches(value, binding) \
+        and type(revision) is dict and revision.get('binding') == list(binding) and revision.get('watermark') == latest \
         and type(revision.get('until')) is int and value['marked_at'] <= revision['until'] < value['until'] \
         and _valid_reference(revision.get('reference')) else None
 
@@ -124,8 +142,7 @@ def apply(state_dir, original, binding, meters, now, deadline, *, floor=None):
             updated = dict(original, marked_at=original['observed_at_ms'] // 1000, until=end, source='codex',
                            reference=_reference(window, meters), binding=list(binding))
         else:
-            if 'binding' in original and (original['binding'] != list(binding)
-                                          or not _valid_reference(original.get('reference'))):
+            if not _reference_matches(original, binding):
                 return None
             revision = _revision(original, binding)
             effective = dict(original, until=revision['until']) if revision else original
@@ -134,7 +151,8 @@ def apply(state_dir, original, binding, meters, now, deadline, *, floor=None):
             if end is None:
                 return None
             window = reference['window'] if reference is not None else '7d'
-            updated = dict(original, revision=dict(until=end, binding=list(binding), reference=_reference(window, meters)))
+            updated = dict(original, revision=dict(until=end, binding=list(binding), watermark=watermark(original),
+                                                   reference=_reference(window, meters)))
         if time.monotonic() >= deadline:
             return None
         storage._write(path, updated)

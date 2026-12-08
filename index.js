@@ -435,14 +435,25 @@ export default {
         if (signal?.aborted) stop()
       })
     }
-    // Every limit can invalidate an in-flight estimate. The shared store spaces actual Codex reads.
-    async function markLimit() {
-      if (closed) return
-      const request = { observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex") }
+    // One mark can run while another reads Codex. Coalesce any further reports to the newest pending mark.
+    let activeMarks = 0, pendingMark = null
+    async function drainMarks() {
+      if (closed || activeMarks >= 2 || pendingMark === null) return
+      const request = pendingMark
+      pendingMark = null
+      activeMarks++
       try {
         if ((await inspectRouter()).state !== "on" || closed) return
         await runRouter(request, { directory, stateDir: state, operation: "mark" })
-      } catch {}
+      } catch {} finally {
+        activeMarks--
+        drainMarks()
+      }
+    }
+    function markLimit() {
+      if (closed) return
+      pendingMark = { observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex") }
+      drainMarks()
     }
     const subscription = new AbortController()
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,

@@ -283,8 +283,9 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
                                             for candidate in stale)
                     chosen = [candidate for candidate in chosen if candidate not in stale]
                     found = bool(qualifies and any(qualifies(candidate) for candidate in chosen))
-        elif item['route'] in pool.get('rechecked', ()) and (
-                problem := routing_observations.rechecked_problem(pool['source'], item, current, fact)):
+        elif routing_observations.is_chatgpt(item) and (
+                problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
+                                                                  required=item['route'] in pool.get('rechecked', ()))):
             pool['excluded'].append(dict(route=item['route'], reason=problem))
         elif len(chosen) < limit:
             chosen.append(item)

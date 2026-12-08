@@ -687,7 +687,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
         with storage._locked(store, block=False, lock=CHATGPT_LOCK) as held:
             if held is None:
                 return 'busy'
-            bound, skip = {}, []
+            bound, skip, marks = {}, [], []
 
             def start(part):
                 now = int(time.time())  # read while the account lock is held
@@ -699,6 +699,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                     raise ValueError('skipped')
                 if paused and time.monotonic() >= deadline:
                     raise ValueError('deadline')
+                marks.append(chatgpt_limit.watermark(chatgpt_limit._valid(Path(settings_path).parent, now)))
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None, ok=False,
                               reset=None, ranking=usage.get('ranking') if usage else None)
                 return dict(chatgpt_usage=dict(bound))
@@ -732,6 +733,8 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                                                                      latest=first['latest'], meters=meters))
                     if quota:
                         change['quota'] = dict(earliest=first['earliest'], latest=first['latest'], meters=quota)
+                        if marks[0] is not None:
+                            change['quota_mark'] = marks[0]
                 return dict(chatgpt_usage=change)
             try:
                 _transition(settings_path, 'chatgpt', publish, block=not paused)
@@ -758,7 +761,9 @@ def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor
         if account is None or (account['key'], account['generation']) != binding:
             return None
         usage = _usage(part, account)
-        batch = usage.get('quota') if usage and usage.get('ok') is True else None
+        latest = chatgpt_limit.watermark(original)
+        batch = usage.get('quota') if latest is not None and usage and usage.get('ok') is True \
+            and usage.get('quota_mark') == latest else None
         meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: CHATGPT_KEY.fullmatch(key) is not None)
         if not meters or len(meters) != len(batch['meters']):
             return None

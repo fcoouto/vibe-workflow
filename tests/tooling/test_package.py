@@ -63,7 +63,7 @@ class PackageTest(unittest.TestCase):
         self.assertNotIn(b"PRIVATE-SENTINEL", run.stdout + run.stderr)
 
     def test_cli_chatgpt_limit(self):
-        run = self.cli(b"ignored", extra=["--chatgpt-limit"])
+        run = self.cli(b"", extra=["--chatgpt-limit"])
         self.assertEqual(run.returncode, 0, run.stderr)
         answer = json.loads(run.stdout)
         self.assertEqual((answer["state"], answer["source"]), ("marked", "fallback"))
@@ -71,9 +71,21 @@ class PackageTest(unittest.TestCase):
         self.assertEqual((self.root / "state/chatgpt-limit.json").stat().st_mode & 0o777, 0o600)
 
     def test_cli_chatgpt_limit_rejects_a_malformed_explicit_watermark(self):
-        run = self.cli(b'{"observed_at_ms":true,"event_id":"private"}', extra=["--chatgpt-limit"])
+        for raw in (b'{"observed_at_ms":true,"event_id":"private"}', b'{"observed_at_ms":'):
+            run = self.cli(raw, extra=["--chatgpt-limit"])
+            self.assertEqual(json.loads(run.stdout), {"state": "failed"})
+            self.assertFalse((self.root / "state/chatgpt-limit.json").exists())
+
+    def test_cli_chatgpt_limit_does_not_echo_a_corrupt_stored_source(self):
+        marked = self.cli(b"null", extra=["--chatgpt-limit"])
+        self.assertEqual(json.loads(marked.stdout)["state"], "marked")
+        path = self.root / "state/chatgpt-limit.json"
+        mark = json.loads(path.read_text())
+        mark["source"] = {"private": "PRIVATE-SENTINEL"}
+        path.write_text(json.dumps(mark))
+        raw = b'{"observed_at_ms":1,"event_id":"11111111111111111111111111111111"}'
+        run = self.cli(raw, extra=["--chatgpt-limit"])
         self.assertEqual(json.loads(run.stdout), {"state": "failed"})
-        self.assertFalse((self.root / "state/chatgpt-limit.json").exists())
 
     def test_cli_refresh_skips_a_fresh_cache_without_echo(self):
         state = self.root / "state"

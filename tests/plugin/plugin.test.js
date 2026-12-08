@@ -942,6 +942,33 @@ print('{"state":"marked"}')
   } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("a burst of ChatGPT limit reports queues only the newest pending mark", async () => {
+  const events = feed()
+  const f = await fixture(`import json, os, sys, time
+entry = json.load(sys.stdin)
+open("argv.log", "a").write(json.dumps(entry) + "\\n")
+until = time.monotonic() + 5
+while not os.path.exists("release") and time.monotonic() < until:
+    time.sleep(0.01)
+print('{"state":"marked"}')
+`, listed(info()), { event: { subscribe: events.subscribe } })
+  const real = Date.now
+  const stamp = real()
+  let observed = stamp
+  try {
+    Date.now = () => observed
+    for (let i = 0; i < 10; i++) events.push(failed(limit))
+    for (let i = 0; i < 60 && (await runs(f.root)).length < 2; i++) await pause(25)
+    observed += 1000
+    events.push(failed(limit))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual((await runs(f.root)).map((row) => JSON.parse(row).observed_at_ms), [stamp, stamp])
+    await writeFile(join(f.root, "release"), "")
+    for (let i = 0; i < 60 && (await runs(f.root)).length < 3; i++) await pause(25)
+    assert.deepEqual((await runs(f.root)).map((row) => JSON.parse(row).observed_at_ms), [stamp, stamp, stamp + 1000])
+  } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
 test("the error is also found at the top level or in properties", async () => {
   for (const envelope of [{ error: limit }, { properties: { error: limit } }]) {
     const events = feed()
