@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import sys
 import time
@@ -13,7 +14,7 @@ import time
 if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname(os.path.realpath(__file__)):
     del sys.path[0]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import chatgpt_limit, council, opencode_account
+from runtime import continuity, council, opencode_account
 from runtime.selector import check_setup, feedback_submit, refresh, result, select
 
 MAX_BYTES = 65536
@@ -62,6 +63,24 @@ def claude_limit(state_dir, raw):
     return opencode_account.probe_claude_limit(state_dir / "router.json", reset_at=request["reset_at"])
 
 
+def chatgpt_limit(state_dir, raw):
+    if len(raw) > MAX_BYTES or not state_dir.is_absolute():
+        raise ValueError()
+    now = time.time_ns() // 1_000_000
+    try:
+        request = json.loads(raw)
+    except ValueError:  # Older mark callers supplied ignored stdin.
+        request = None
+    if request is None:
+        request = dict(observed_at_ms=now, event_id=secrets.token_hex(16))
+    if type(request) is not dict or set(request) != {"observed_at_ms", "event_id"} \
+            or type(request["observed_at_ms"]) is not int or not 0 < request["observed_at_ms"] <= now \
+            or not continuity._hex(request["event_id"]):
+        raise ValueError()
+    record = opencode_account.record_chatgpt_limit(state_dir / "router.json", **request)
+    return dict(state="marked", until=record["until"], source=record["source"])
+
+
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
                "council_pick", "feedback")
@@ -97,8 +116,7 @@ def main():
         if args.usage_refresh:  # first: a combined invocation fails here, before any other mode's work
             answer = usage_refresh(args, sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.chatgpt_limit:
-            record = chatgpt_limit.mark(Path(args.state_dir), int(time.time()))
-            answer = dict(state="marked", until=record["until"], source=record["source"])
+            answer = chatgpt_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.claude_limit:
             answer = claude_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.check_setup:

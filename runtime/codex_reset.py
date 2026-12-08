@@ -91,8 +91,8 @@ def _exchange(command, env, timeout):
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                env=env, cwd='/', start_new_session=True, close_fds=True)
     deadline, buffer, normal = time.monotonic() + timeout, [b''], False
-    os.set_blocking(process.stdout.fileno(), False)
     try:
+        os.set_blocking(process.stdout.fileno(), False)
         for message in (HANDSHAKE, None, dict(id=2, method='account/rateLimits/read')):
             if message is None:
                 _result(process, deadline, 1, buffer)

@@ -31,6 +31,10 @@ class LocalSource:
         from runtime import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'])
 
+    def recheck_chatgpt_limit(self, route, now):
+        from runtime import opencode_account
+        return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=route['account_marker'])
+
     def windows(self, pool, now, stored=None):
         stored = _read(window_path(self.settings_path)) if stored is None else stored
         return [dict(value, id=key) for key, value in stored.get('pools', {}).get(pool, {}).items()]

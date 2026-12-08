@@ -70,6 +70,11 @@ class PackageTest(unittest.TestCase):
         self.assertGreater(answer["until"], int(time.time()))
         self.assertEqual((self.root / "state/chatgpt-limit.json").stat().st_mode & 0o777, 0o600)
 
+    def test_cli_chatgpt_limit_rejects_a_malformed_explicit_watermark(self):
+        run = self.cli(b'{"observed_at_ms":true,"event_id":"private"}', extra=["--chatgpt-limit"])
+        self.assertEqual(json.loads(run.stdout), {"state": "failed"})
+        self.assertFalse((self.root / "state/chatgpt-limit.json").exists())
+
     def test_cli_refresh_skips_a_fresh_cache_without_echo(self):
         state = self.root / "state"
         state.mkdir(mode=0o700)

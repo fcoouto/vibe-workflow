@@ -2069,7 +2069,7 @@ class ChatgptUsageTest(unittest.TestCase):
         clock = [at, locked, finished, finished if published is None else published]
         answer = self.meters(locked, received=finished) if meters is None else meters
         with mock.patch("time.time", side_effect=lambda: clock.pop(0) if len(clock) > 1 else clock[0]), \
-                mock.patch.object(self.openc.codex_reset, "read_windows", return_value=answer) as reader:
+                mock.patch.object(self.openc.codex_reset, "read_windows", return_value=(answer, answer or None)) as reader:
             state = self.openc.refresh_chatgpt_usage(self.settings, environ=self.environ)
         self.reads = getattr(self, "reads", 0) + reader.call_count
         return state
@@ -2097,6 +2097,107 @@ class ChatgptUsageTest(unittest.TestCase):
                                   lock=self.openc.CHATGPT_LOCK) as path:
             self.assertIsNotNone(path)
 
+    def mark_quota(self, at, event, meters=None):
+        meters = {} if meters is None else meters
+        with mock.patch("time.time", return_value=at), \
+                mock.patch.object(self.openc.codex_reset, "read_windows", return_value=(meters, meters or None)):
+            return self.openc.record_chatgpt_limit(self.settings, observed_at_ms=at * 1000, event_id=event * 32)
+
+    def recheck_quota(self, at, meters, *, side_effect=None):
+        with mock.patch("time.time", return_value=at), mock.patch.object(
+                self.openc.codex_reset, "read_windows", return_value=(meters, meters or None),
+                side_effect=side_effect) as reader:
+            changed = self.openc.recheck_chatgpt_limit(self.settings, self.gpt_route, at, marker=self.marker(at))
+        return changed, reader.call_count
+
+    def test_codex_revision_only_releases_its_own_open_code_binding(self):
+        self.chatgpt()
+        start = self.now
+        first = self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        self.assertEqual(first["until"], start + 518_400)
+        at = start + 60
+        self.assertEqual(self.recheck_quota(start + 59, {}), (False, 0))
+        self.assertEqual(self.recheck_quota(at, self.meters(at, weekly=(5, 518_340), five=None)), (True, 1))
+        self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, at))
+        self.assertIsNone(self.observations.LocalSource(self.settings).quota(self.gpt_route, at + 1))
+        self.chatgpt(sub="another-invented-subject", force=True, at=at + 2)
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at + 2), "quota_exhausted")
+
+    def test_a_shorter_five_hour_reference_cannot_replace_the_retained_weekly_reference(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 60
+        mark = self.mark_quota(at, "2", self.meters(at, weekly=None, five=(100, 7200)))
+        self.assertEqual(mark["until"], start + 518_400)
+        at += 60
+        self.assertEqual(self.recheck_quota(at, self.meters(at, weekly=None, five=(1, 7140))), (False, 1))
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_280)
+
+    def test_distinct_equal_time_mark_blocks_publication_from_previous_mark(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 70
+
+        def interleave(**kwargs):
+            self.openc.record_chatgpt_limit(self.settings, observed_at_ms=start * 1000, event_id="2" * 32)
+            self.openc.record_chatgpt_limit(self.settings, observed_at_ms=(start - 1) * 1000, event_id="3" * 32)
+            meters = self.meters(at, weekly=(1, 518_330), five=None)
+            return meters, meters
+
+        self.assertEqual(self.recheck_quota(at, None, side_effect=interleave), (False, 1))
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_330)
+
+    def test_quota_recheck_drops_a_read_when_the_binding_rotates(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 60
+
+        def rotate(**kwargs):
+            self.chatgpt(sub="rotated", force=True, at=at)
+            meters = self.meters(at, weekly=(1, 518_340), five=None)
+            return meters, meters
+
+        self.assertEqual(self.recheck_quota(at, None, side_effect=rotate), (False, 1))
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at), "quota_exhausted")
+
+    def test_a_failed_due_quota_recheck_keeps_its_pause_and_backoff(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 60
+        self.assertEqual(self.recheck_quota(at, {}), (False, 1))
+        self.chatgpt(force=True, at=at + 899)
+        self.assertEqual(self.recheck_quota(at + 899, {}), (False, 0))
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at + 899), "quota_exhausted")
+        self.assert_lock_free()
+
+    def test_quota_recheck_does_not_read_through_busy_locks(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        store = self.openc._store(self.settings)
+        at = start + 60
+        recovered = self.meters(at, weekly=(5, 518_340), five=None)
+        for lock in (self.openc.CHATGPT_LOCK, ".observations.lock"):
+            with self.storage._locked(store, lock=lock), self.subTest(lock=lock):
+                self.assertEqual(self.recheck_quota(at, recovered), (False, 0))
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_340)
+
+    def test_corrupt_revision_keeps_the_original_cooldown(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 60
+        self.assertEqual(self.recheck_quota(at, self.meters(at, weekly=(5, 518_340), five=None)), (True, 1))
+        path = self.settings.parent / self.openc.chatgpt_limit.FILE
+        mark = json.loads(path.read_text())
+        mark["revision"]["reference"] = {}
+        self.storage._write(path, mark)
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_340)
+
     def test_a_proved_oauth_connection_stores_bound_hints_and_nothing_else(self):
         self.assertEqual(self.chatgpt()["state"], "stored")
         self.assertTrue(self.due(self.now))
@@ -2106,7 +2207,7 @@ class ChatgptUsageTest(unittest.TestCase):
         self.assertEqual((hints["7d"]["used_percent"], hints["5h"]["duration"]), (90, 18_000))
         self.assertEqual((hints["7d"]["earliest"], hints["7d"]["latest"]), (self.now, self.now + 2))
         stored = self.usage()
-        self.assertEqual(set(stored), {"key", "generation", "started", "finished", "ok", "reset", "ranking"})
+        self.assertEqual(set(stored), {"key", "generation", "started", "finished", "ok", "reset", "ranking", "quota"})
         self.assertEqual(set(stored["ranking"]), {"earliest", "latest", "meters"})
         for meter in stored["ranking"]["meters"].values():
             self.assertEqual(set(meter), {"used_percent", "earliest", "latest", "reset_at", "duration", "discrete"})
@@ -2504,7 +2605,7 @@ class ChatgptUsageTest(unittest.TestCase):
         def gated(**kwargs):
             entered.set()
             release.wait(10)
-            return self.meters(self.now)
+            return self.meters(self.now), self.meters(self.now)
         with mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=gated):
             worker = threading.Thread(target=lambda: results.append(
                 self.openc.refresh_chatgpt_usage(self.settings, environ=self.environ)))

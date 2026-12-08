@@ -494,9 +494,11 @@ def _storable(value):
     return kept
 
 
-def _transition(settings_path, family, step):
+def _transition(settings_path, family, step, *, block=True):
     """One read-validate-write of one family's state under the store lock (ValueError aborts)."""
-    with observations._locked(_store(settings_path)) as path:
+    with observations._locked(_store(settings_path), block=block) as path:
+        if path is None:
+            raise storage.StorageError('observation_store_busy')
         value = continuity._owned(path)
         part = _part(value, family)
         value[family] = dict(part, **step(part))
@@ -629,19 +631,19 @@ def _usage(part, record):
         and usage.get('generation') == record['generation'] else None
 
 
-def _usage_due(usage, now):
+def _usage_due(usage, now, *, paused=False):
     """Whether one more Codex read may start for a binding whose usage record is `usage`. A failed or interrupted read
     waits out the cooldown, from its completion when it returned. A success allows one follow-up once its 900-second
     age or its earliest known reset is reached, never within the minimum spacing of that start. A clock behind the
     record starts nothing."""
-    if usage is None or not routing._amount(usage.get('started')):
+    if type(usage) is not dict or not routing._amount(usage.get('started')):
         return True
     started, finished = usage['started'], usage.get('finished')
     if usage.get('ok') is not True:
         return now - (finished if routing._amount(finished) and finished >= started else started) >= CHATGPT_COOLDOWN
     reset = usage.get('reset')
     return now - started >= CHATGPT_SPACING and (
-        now - started >= storage.FRESH_SECONDS or not routing._amount(reset) or now >= reset)
+        paused or now - started >= storage.FRESH_SECONDS or not routing._amount(reset) or now >= reset)
 
 
 def chatgpt_usage_due(settings_path, route, now, *, marker):
@@ -662,7 +664,7 @@ def chatgpt_usage_due(settings_path, route, now, *, marker):
         return False
 
 
-def refresh_chatgpt_usage(settings_path, *, environ=None, command=None):
+def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=None, deadline=None):
     """One bounded Codex window read for the proved ChatGPT OAuth binding: `stored`, `busy`, `not_due`, `unbound` or
     `failed`, and nothing else.
 
@@ -675,6 +677,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None):
     start, and that proof must be one ordinary billing still accepts, at the start and again at publication (stale
     once it is 900 seconds old). A success is spaced from the exchange start its meters carry; a failure cools down
     from the exchange's completion."""
+    paused = deadline is not None
     try:
         if not isinstance(settings_path, Path) or not settings_path.is_absolute():
             return 'failed'
@@ -690,22 +693,30 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None):
                 now = int(time.time())  # read while the account lock is held
                 record = _billable(part, now)
                 usage = _usage(part, record) if record else None
-                if record is None or not _usage_due(usage, now):
-                    skip.append('unbound' if record is None else 'not_due')
+                wrong = record is None or binding is not None and (record['key'], record['generation']) != binding
+                if wrong or not _usage_due(part.get('chatgpt_usage') if paused else usage, now, paused=paused):
+                    skip.append('unbound' if wrong else 'not_due')
                     raise ValueError('skipped')
+                if paused and time.monotonic() >= deadline:
+                    raise ValueError('deadline')
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None, ok=False,
-                             reset=None, ranking=usage.get('ranking') if usage else None)
+                              reset=None, ranking=usage.get('ranking') if usage else None)
                 return dict(chatgpt_usage=dict(bound))
             try:
-                _transition(settings_path, 'chatgpt', start)
+                _transition(settings_path, 'chatgpt', start, block=not paused)
             except ValueError:
                 if skip:
                     return skip[0]
                 raise
-            meters = codex_reset.read_windows(environ=environ, command=command)
+            timeout = min(codex_reset.TIMEOUT, deadline - time.monotonic()) if paused else codex_reset.TIMEOUT
+            if timeout <= 0:
+                return 'failed'
+            meters, quota = codex_reset.read_windows(environ=environ, command=command, timeout=timeout, quota=True)
             finished = int(time.time())  # the exchange's completion: what a failure cools down from
 
             def publish(part):
+                if paused and time.monotonic() >= deadline:
+                    raise ValueError('deadline')
                 record = _billable(part, int(time.time()))  # read while the account lock is held
                 usage = _usage(part, record) if record else None
                 if usage is None or continuity._proved(part, bound['key']) != bound['generation'] \
@@ -715,20 +726,77 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None):
                 change = dict(bound, finished=finished)
                 if meters:
                     first = next(iter(meters.values()))
-                    change.update(ok=True, started=max(bound['started'], first['earliest']),
+                    change.update(ok=bool(quota) if paused else True, started=max(bound['started'], first['earliest']),
                                   reset=min(meter['reset_at'] for meter in meters.values()),
                                   ranking=usage_balance.batch_after(bound['ranking'], earliest=first['earliest'],
-                                                                    latest=first['latest'], meters=meters))
+                                                                     latest=first['latest'], meters=meters))
+                    if quota:
+                        change['quota'] = dict(earliest=first['earliest'], latest=first['latest'], meters=quota)
                 return dict(chatgpt_usage=change)
             try:
-                _transition(settings_path, 'chatgpt', publish)
+                _transition(settings_path, 'chatgpt', publish, block=not paused)
             except ValueError:
                 if not skip:
                     raise
                 return skip[0] if meters else 'failed'
             return 'stored' if meters else 'failed'
-    except (OSError, ValueError, TypeError, LookupError, RecursionError, KeyboardInterrupt):
+    except KeyboardInterrupt:
+        if paused:
+            raise
+        return 'failed'
+    except (OSError, ValueError, TypeError, LookupError, RecursionError):
         return 'failed'  # an interrupted or broken read publishes nothing; its start record keeps the cooldown
+
+
+def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor=None):
+    with storage._locked(_store(settings_path), block=False) as path:
+        if path is None:
+            return None
+        now = int(time.time())
+        part = _part(observations._read(path), 'chatgpt')
+        account = _billable(part, now)
+        if account is None or (account['key'], account['generation']) != binding:
+            return None
+        usage = _usage(part, account)
+        batch = usage.get('quota') if usage and usage.get('ok') is True else None
+        meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: CHATGPT_KEY.fullmatch(key) is not None)
+        if not meters or len(meters) != len(batch['meters']):
+            return None
+        return chatgpt_limit.apply(Path(settings_path).parent, original, binding, meters, now, deadline, floor=floor)
+
+
+def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
+    deadline = time.monotonic() + codex_reset.TIMEOUT
+    now = int(time.time())
+    original, floor = chatgpt_limit.record(Path(settings_path).parent, now, observed_at_ms, event_id)
+    account = _account(settings_path, 'chatgpt', now)
+    if floor is None or account is None:
+        return original
+    binding = (account['key'], account['generation'])
+    refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline)
+    return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, floor=floor) or original
+
+
+def recheck_chatgpt_limit(settings_path, route, now, *, marker):
+    deadline = time.monotonic() + codex_reset.TIMEOUT
+    try:
+        original = chatgpt_limit._valid(Path(settings_path).parent, now)
+        if not original or original.get('source') != 'codex' or family(route) != 'chatgpt' \
+                or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
+            return False
+        account = _account(settings_path, 'chatgpt', now)
+        if account is None or subscription_billing.marker(_fact('chatgpt', account, route, 'unknown'), route, now) != marker:
+            return False
+        binding = (account['key'], account['generation'])
+        if 'binding' in original and original['binding'] != list(binding):
+            return False
+        if _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None:
+            return True
+        if refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline) != 'stored':
+            return False
+        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None
+    except (OSError, ValueError, TypeError, LookupError, RecursionError):
+        return False
 
 
 def _quota_gate(settings_path, route, now, producer=None):
@@ -754,7 +822,11 @@ def _quota_gate(settings_path, route, now, producer=None):
             return BILLING_UNVERIFIED, None  # the native login changed after the fact's read: its proof is lost
         return (EXHAUSTED, left) if left is not None else (None, None)
     if name == 'chatgpt':
-        left = chatgpt_limit.remaining(Path(settings_path).parent, now) if settings_path is not None else None
+        found = _account(settings_path, name, now)
+        if producer is not None and (found is None or _producer(name, found) != producer):
+            return BILLING_UNVERIFIED, None
+        binding = (found['key'], found['generation']) if found else None
+        left = chatgpt_limit.remaining(Path(settings_path).parent, now, binding=binding) if settings_path is not None else None
         return (EXHAUSTED, left) if left else (None, None)
     return None, None
 
