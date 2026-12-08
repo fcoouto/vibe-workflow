@@ -305,6 +305,14 @@ test("a mixed route failure explains the ChatGPT cooldown and preserves its esti
     const retry = await execute()
     assert.equal(retry.notice, null)
     assert.deepEqual(retry.chatgpt_cooldown, cooldown)
+
+    await writeFile(answerFile, JSON.stringify({
+      ...result, reason: "no_recommendation", chatgpt_cooldown: cooldown,
+      excluded: [result.excluded[0], { reason: "constraint", route: "opencode-claude-subscription:example" }],
+    }))
+    const constrained = await execute()
+    assert.match(constrained.notice, /clears this task's level/)
+    assert.match(constrained.notice, /ChatGPT cooldown.*2030-01-01T00:00:00\.000Z/)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

@@ -460,7 +460,10 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     if any(entry['reason'] == 'quota_exhausted'
            and routing_paths.path_of(entry['route']) == opencode_account.PATHS['chatgpt']
            for entry in pool['excluded']):
-        left = chatgpt_limit.remaining(Path(state_dir), pool['now'])
+        try:
+            left = chatgpt_limit.remaining(Path(state_dir), pool['now'])
+        except Exception:
+            left = None  # The diagnostic reread must not change eligibility.
         if left is not None:
             details['chatgpt_cooldown'] = dict(estimated_until=pool['now'] + left, recovery='unverified')
     if pool['reason']:

@@ -117,21 +117,21 @@ const forgetFailures = (notices, sessionID) => {
   if (!seen.size) notices.delete(sessionID)
 }
 function failureAdvice(answer) {
-  const cooldown = answer.chatgpt_cooldown
-  const estimate = cooldown?.estimated_until
-  const until = Number.isSafeInteger(estimate) && estimate > 0 ? new Date(estimate * 1000) : null
-  if (answer.reason === "no_eligible_route" && cooldown?.recovery === "unverified"
-    && until && Number.isFinite(until.getTime())) {
-    return ["chatgpt_cooldown",
-      `vibe-workflow: Smart Router found no eligible route. ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.`]
-  }
   const exclusions = Array.isArray(answer.excluded) ? answer.excluded : []
   const excluded = exclusions[0]?.reason
   const cause = actions.has(answer.reason) ? answer.reason :
     answer.reason === "no_eligible_route" && actions.has(excluded)
       && exclusions.every((entry) => entry?.reason === excluded) ? excluded : "generic"
   const action = actions.get(cause) ?? "Check routing settings or account availability."
-  return [cause, `vibe-workflow: Smart Router found no eligible route. ${action}`]
+  const message = `vibe-workflow: Smart Router found no eligible route. ${action}`
+  const cooldown = answer.chatgpt_cooldown
+  const estimate = cooldown?.estimated_until
+  const until = Number.isSafeInteger(estimate) && estimate > 0 ? new Date(estimate * 1000) : null
+  if (answer.state === "no_selection" && cooldown?.recovery === "unverified" && until && Number.isFinite(until.getTime())) {
+    return [`${cause}_chatgpt_cooldown`,
+      `${message} ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.`]
+  }
+  return [cause, message]
 }
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
 const modelRef = (pick) => {

@@ -487,6 +487,21 @@ class SelectionTest(unittest.TestCase):
         self.assertNotIn("chatgpt_cooldown", self.run_select(now=reset))
         self.assertNotIn("chatgpt_cooldown", self.run_select(self.request(models=self.models[:2])))
 
+    def test_bad_chatgpt_diagnostic_does_not_discard_an_eligible_pick(self):
+        chatgpt_limit.mark(self.root, NOW, reader=lambda **kw: NOW + 7200)
+
+        def quota(route, now):
+            if route["path"] == PATHS[1] and chatgpt_limit.limited(self.root, now):
+                (self.root / chatgpt_limit.FILE).write_text("[" * 2000 + "0" + "]" * 2000)
+                return "quota_exhausted"
+            return None
+
+        self.source.quota = quota
+        result = self.run_select()
+        self.assertEqual(result["state"], "selected")
+        self.assertEqual(result["route"]["provider"], "claude-agent")
+        self.assertNotIn("chatgpt_cooldown", result)
+
     def test_changed_identity_is_refused_on_final_recheck(self):
         self.source.change = True
         result = self.run_select(self.request(models=[model("claude-agent", "claude-opus-5-5"),
