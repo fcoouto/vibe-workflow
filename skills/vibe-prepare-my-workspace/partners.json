@@ -30,6 +30,13 @@
       "upstream": {"type": "raw", "url": "https://raw.githubusercontent.com/pbakaus/impeccable/main/package.json"}
     },
     {
+      "id": "vercel-react-best-practices",
+      "why": "React and Next.js implementation and performance guidance.",
+      "docs": "https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices",
+      "clients": {"opencode": {"kind": "skill", "name": "vercel-react-best-practices"}},
+      "upstream": {"type": "presence"}
+    },
+    {
       "id": "context7",
       "why": "Current library documentation instead of stale memory.",
       "docs": "https://github.com/upstash/context7",

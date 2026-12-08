@@ -28,8 +28,8 @@ exported. `--origin` sets the clone's remote for `gh` lookups; use a throwaway o
 the session's agent could fetch from or push to it.
 
 `python3 -B scripts/live_check.py --injection` proves agents still receive the injected notes. In a
-throwaway clone with Smart Router on, it asks each model in `tests/tooling/opencode-verified.json` to quote
-the subagent tool's `model` parameter, one first-call prompt with no tools, through
+throwaway clone with Smart Router and Creative Tim on, it asks each model in `tests/tooling/opencode-verified.json` to quote
+the subagent tool's `model` and the skill tool's `id` parameter descriptions, one first-call prompt with no tools, through
 `opencode run --standalone` with a private, empty config directory (so an installed copy of the
 plugin cannot load) and `PWD` set to the clone (OpenCode takes its directory from `PWD`, not the
 process's working directory), with every `OPENCODE*` variable removed (they can point at another
@@ -47,7 +47,7 @@ by one level-1 Smart Router pick on its path, reported with its paid-overflow st
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
 The user pre-authorized that pick (council `51429ec7c824_router-engine-required`). Picks are sticky: the
 record keeps the models used, so a weekly price change never swaps a working model. Each run's session is deleted afterwards
-(`--archived` only hides it). A model passes only when its reply contains both notes verbatim and it
+(`--archived` only hides it). A model passes only when its reply contains all four notes verbatim and it
 made no tool call. With git workflow also on, one more prompt on the `claude-agent` path's model
 runs exactly one `git switch -c vibe-injection-probe` in the clone, a primary checkout. It passes only when
 that is the session's single tool call, the `vibe-workflow:` primary-checkout note is in that call's result
@@ -66,7 +66,8 @@ note, and `ls` failed with a permission error. Session deletion stays best effor
 session by ID, and one that cannot be deleted is reported in its result as `session_left`, never swept. The clone runs no Git hooks
 (`core.hooksPath=/dev/null`) and every Git call drops inherited `GIT_*` variables. It proves the `execute.after` hook still appends notes to tool results (the PR and skill-load
 notes use the same path); it does not cover the skill-load notes themselves, because the isolated config
-has no superpowers skills. `opencode run --format json` (2.3.2) prints one event per line: the reply is
+has no superpowers skills. The description probe verifies delivery, not whether an agent selects or follows a skill on a UI task.
+`opencode run --format json` (2.3.2) prints one event per line: the reply is
 the top-level `text` events, a tool call is one `tool_use` event, and text nested in a tool result is not
 the reply. Only when every model and the probe pass does it write the models used, the installed OpenCode version and
 today's date into the record; commit that change. `tests/tooling/test_opencode_version.py` fails whenever

@@ -76,7 +76,8 @@ function uniqueKeys(text) {
   return true
 }
 
-const FEATURES = { smart_router: ["enabled"], session_titles: ["enabled"], security_review: ["enabled"], git_workflow: ["enabled", "agent_merge", "worktree_cleanup"] }
+const FEATURES = { smart_router: ["enabled"], session_titles: ["enabled"], security_review: ["enabled"],
+  creative_tim_ui: ["enabled"], git_workflow: ["enabled", "agent_merge", "worktree_cleanup"] }
 const validEntry = (feature, settings) => typeof settings.enabled === "boolean" &&
   FEATURES[feature].every((key) => !(key in settings) || typeof settings[key] === "boolean")
 
@@ -221,7 +222,7 @@ export function createProjectSettings(directory, feature = "smart_router", { atP
       if (state.state === "blocked") return state
       const asked = normalize(values)
       if (!asked) return { state: "blocked", reason: "invalid_request" }
-      const enabled = asked.enabled ?? state.enabled ?? true
+      const enabled = asked.enabled ?? state.enabled ?? (feature !== "creative_tim_ui")
       const agentMerge = asked.agent_merge ?? state.agent_merge ?? false
       const cleanup = asked.worktree_cleanup ?? state.worktree_cleanup ?? false
       const same = enabled === state.enabled && (!prefs || (agentMerge === state.agent_merge && cleanup === state.worktree_cleanup))

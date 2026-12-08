@@ -76,6 +76,79 @@ test("registers onboarding and keeps the native tool and existing context untouc
   assert.deepEqual(event.options, {})
 })
 
+test("installed frontend partners advertise scoped guidance without changing hidden or unrelated skills", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "frontend-guidance-")))
+  t.after(() => rm(root, { recursive: true }))
+  const plugin = await load()
+  const impeccableID = "impeccable"
+  const reactID = "vercel-react-best-practices"
+  const definition = (id, autoinvoke = true) => ({
+    id, name: id, path: join(root, id, "SKILL.md"), autoinvoke,
+    description: `Existing ${id} description`, content: `Existing ${id} instructions`,
+  })
+
+  const reactWithoutDescription = { ...definition(reactID), description: "" }
+  for (const [react, available] of [[definition(reactID), true], [definition(reactID, false), false],
+    [reactWithoutDescription, false], [null, false]]) {
+    const unrelated = definition("creative-tim-ui")
+    const original = definition(impeccableID)
+    const skills = new Map((react ? [original, react, unrelated] : [original, unrelated]).map((skill) => [skill.id, skill]))
+    const h = host(root, {}, undefined, {
+      skill: { transform: async (callback) => callback({
+        get: (id) => skills.get(id),
+        add: (skill) => skills.set(skill.id, skill),
+        update(id, change) {
+          const draft = { ...skills.get(id) }
+          change(draft)
+          skills.set(id, draft)
+        },
+      }) },
+    })
+    const cleanup = await plugin.setup(h.ctx)
+    try {
+      const design = skills.get(impeccableID)
+      assert.match(design.description, /before planning.*UI/i)
+      assert.match(design.content, /components\.json/)
+      assert.match(design.content, /verify the rendered/i)
+      assert.ok(design.description.includes(original.description))
+      assert.ok(design.content.startsWith(original.content))
+      assert.equal(design.path, original.path)
+      if (available) {
+        assert.match(skills.get(reactID).description, /React\/Next\.js/)
+        assert.match(skills.get(reactID).content, /design.*Impeccable/i)
+        assert.ok(skills.get(reactID).content.startsWith(react.content))
+      } else {
+        assert.deepEqual(skills.get(reactID), react ?? undefined)
+      }
+      assert.deepEqual(skills.get(unrelated.id), unrelated)
+    } finally {
+      await cleanup?.()
+    }
+  }
+})
+
+test("the skill parameter gives direct UI tasks guidance without a subagent tool and follows Creative Tim opt-out", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "frontend-context-")))
+  t.after(() => rm(root, { recursive: true }))
+  const h = host(root)
+  const cleanup = await (await load()).setup(h.ctx)
+  t.after(() => cleanup?.())
+  const id = { type: "string", description: "Skill ID." }
+  const event = { tools: { skill: { input: { properties: { id } } } } }
+  await h.hooks.get("context")(event)
+  assert.match(id.description, /Impeccable.*vercel-react-best-practices/)
+  assert.doesNotMatch(id.description, /creative-tim-ui/)
+  const save = (enabled) => preference(root, JSON.stringify({ version: 1, features: [{ creative_tim_ui: { enabled } }] }))
+  await save(true)
+  await h.hooks.get("context")(event)
+  await h.hooks.get("context")(event)
+  assert.equal(id.description.match(/creative-tim-ui/g)?.length, 1)
+  assert.ok(id.description.startsWith("Skill ID."))
+  await save(false)
+  await h.hooks.get("context")(event)
+  assert.doesNotMatch(id.description, /creative-tim-ui/)
+})
+
 test("a host without models still reports reviewer_independent and every excluded entry as unmatched", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-plugin-")))
   try {
