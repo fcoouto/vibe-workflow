@@ -435,16 +435,25 @@ export default {
         if (signal?.aborted) stop()
       })
     }
-    // Pause ChatGPT routes when OpenCode reports its usage limit: one run at a time, one per minute.
-    let marking = false, lastMark = 0
-    async function markLimit() {
-      if (closed || marking || Date.now() - lastMark < 60000) return
-      marking = true
+    // One mark can run while another reads Codex. Coalesce any further reports to the newest pending mark.
+    let activeMarks = 0, pendingMark = null
+    async function drainMarks() {
+      if (closed || activeMarks >= 2 || pendingMark === null) return
+      const request = pendingMark
+      pendingMark = null
+      activeMarks++
       try {
         if ((await inspectRouter()).state !== "on" || closed) return
-        lastMark = Date.now()
-        await runRouter(null, { directory, stateDir: state, operation: "mark" })
-      } catch {} finally { marking = false }
+        await runRouter(request, { directory, stateDir: state, operation: "mark" })
+      } catch {} finally {
+        activeMarks--
+        drainMarks()
+      }
+    }
+    function markLimit() {
+      if (closed) return
+      pendingMark = { observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex") }
+      drainMarks()
     }
     const subscription = new AbortController()
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,

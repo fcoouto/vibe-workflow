@@ -33,6 +33,17 @@ test("all ok seats are ready and keep their model ids", async () => {
   assert.deepEqual({ ...FALSE }, { admission: a.admission, reservation: a.reservation, spend_permit: a.spend_permit })
 })
 
+test("the roster only forwards safe ChatGPT estimate fields", async () => {
+  const cooldown = { estimated_until: 1893456000, recovery: "unverified", source: "codex" }
+  const named = async (value) => await setup({ answer: (entries) => ({
+    state: "checked", seats: entries.map(({ provider, id }) => ({ provider, id, status: "ok", paid_overflow: "unknown" })),
+    chatgpt_cooldown: value,
+  }) }).roster(req(seat("Astra", "openai/gpt-6.2-astra")))
+  assert.deepEqual((await named({ ...cooldown, binding: "PRIVATE" })).chatgpt_cooldown, cooldown)
+  assert.equal((await named({ ...cooldown, recovery: "verified" })).chatgpt_cooldown, undefined)
+  assert.equal((await named({ ...cooldown, estimated_until: Number.MAX_SAFE_INTEGER })).chatgpt_cooldown, undefined)
+})
+
 test("paid duplicates are provider_not_on_plan", async () => {
   const { roster, calls } = setup()
   const a = await roster(req(seat("Paid", "openrouter/openai/gpt-6.2-astra"), seat("Free", "openai/gpt-6.2-astra")))

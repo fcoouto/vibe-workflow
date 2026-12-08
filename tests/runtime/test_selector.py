@@ -43,6 +43,19 @@ class Facts:
         return "quota_exhausted" if route["path"] in self.exhausted else None
 
 
+class RecheckFacts(Facts):
+    def __init__(self, *, published_elsewhere=False):
+        super().__init__()
+        self.exhausted.add(PATHS[1])
+        self.rechecks = []
+        self.published_elsewhere = published_elsewhere
+
+    def recheck_chatgpt_limit(self, route, now):
+        self.rechecks.append(route["route"])
+        self.exhausted.remove(PATHS[1])
+        return not self.published_elsewhere
+
+
 NOW = 2_000_000
 TASK = dict(files="1-2", spec="exact", risk="reversible")
 
@@ -120,6 +133,84 @@ class SelectionTest(unittest.TestCase):
     def warm(self):
         self.assertEqual(scores.refresh(self.root, [], NOW, fetch=self.fetch), "stored")
         self.fetch.calls.clear()
+
+    def test_chatgpt_recheck_reconsiders_the_same_pick_even_when_another_worker_published(self):
+        self.warm()
+        for concurrent in (False, True):
+            with self.subTest(concurrent=concurrent):
+                self.source = RecheckFacts(published_elsewhere=concurrent)
+                result = self.run_select(self.request(models=self.models[2:]))
+                self.assertEqual(result["state"], "selected")
+                self.assertEqual(result["route"]["provider"], "openai")
+                self.assertEqual(self.source.rechecks, [PATHS[1] + ":gpt-6-2-sol"])
+                self.assertEqual(self.source.calls, [("acquire", 1)])
+                self.assertFalse(result["spend_permit"])
+                self.assertEqual(self.fetch.calls, [])
+
+    def test_chatgpt_recheck_can_supply_a_missing_independent_reviewer(self):
+        self.warm()
+        self.source = RecheckFacts()
+        result = self.run_select(self.request(reviewing="claude-agent/claude-opus-5-5"))
+        self.assertIs(result["reviewer_independent"], True)
+        self.assertEqual(result["route"]["provider"], "openai")
+        self.assertEqual(len(self.source.rechecks), 1)
+
+    def test_chatgpt_recheck_only_trades_a_below_level_fallback_for_a_qualifying_route(self):
+        models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra")]
+        request = self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical"))
+        root = self.root
+        for gpt, expected in ((62.1, "openai"), (30, "claude-agent")):
+            with self.subTest(gpt=gpt):
+                self.root = root / str(gpt)
+                self.root.mkdir(mode=0o700)
+                self.source = RecheckFacts()
+                self.fetch = Fetch(body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6),
+                                        ("openai/gpt-6-2-astra", 20, 8, 40, gpt),
+                                        ("google/gemini-4-neon", 30, 4, 20, 61.4),
+                                        ("moonshot/kimi-x-1", 35, 3, 15, 59),
+                                        ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25)))
+                self.warm()
+                result = self.run_select(request)
+                self.assertEqual(result["route"]["provider"], expected)
+                self.assertEqual(result["below_level"], expected == "claude-agent")
+                self.assertEqual(len(self.source.rechecks), int(expected == "openai"))
+
+    def test_chatgpt_recheck_needs_a_route_that_could_meet_an_unmet_requirement(self):
+        self.warm()
+        for request in (self.request(),
+                        self.request(models=self.models[2:], constraints={"excluded_models": ["gpt-6-2-sol"]}),
+                        self.request(models=[dict(self.models[2], context=5)], task=dict(TASK, context_tokens=10))):
+            with self.subTest(request=request):
+                self.source = RecheckFacts()
+                self.run_select(request)
+                self.assertEqual(self.source.rechecks, [])
+        self.source = RecheckFacts()
+        self.source.exhausted.clear()
+        self.assertEqual(self.run_select(self.request(models=self.models[2:]))["state"], "selected")
+        self.assertEqual(self.source.rechecks, [])
+        self.source = RecheckFacts()
+        self.source.billing = lambda route, now: None
+        self.assertEqual(self.run_select(self.request(models=self.models[2:]))["reason"], "no_eligible_route")
+        self.assertEqual(self.source.rechecks, [])
+
+    def test_chatgpt_recheck_still_refuses_a_new_limit_at_final_confirmation(self):
+        self.warm()
+        source = self.source = RecheckFacts()
+        after = []
+        quota = source.quota
+
+        def renewed(route, now):
+            if source.rechecks:
+                after.append(now)
+                if len(after) > 1:
+                    return "quota_exhausted"
+            return quota(route, now)
+
+        source.quota = renewed
+        result = self.run_select(self.request(models=self.models[2:]))
+        self.assertEqual(len(source.rechecks), 1)
+        self.assertIsNone(result["route"])
+        self.assertEqual(result["excluded"], [dict(route=PATHS[1] + ":gpt-6-2-sol", reason="quota_exhausted")])
 
     def test_selects_cheapest_qualifying_and_two_alternatives(self):
         result = self.run_select()

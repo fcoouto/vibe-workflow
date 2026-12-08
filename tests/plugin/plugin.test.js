@@ -917,29 +917,56 @@ const limit = { type: "provider.chatgpt-limit", message: "limit" }
 const failed = (error) => ({ id: "evt_1", created: 1795132800000, type: "session.step.failed", durable: true,
   location: { directory: "/project" }, data: { sessionID: "ses_1", assistantMessageID: "msg_1", ...error && { error } } })
 
-test("a chatgpt-limit step failure marks once", async () => {
+test("distinct ChatGPT limit errors invalidate a pause even while a mark worker is active", async () => {
   const events = feed()
-  const f = await fixture(mark, listed(info()), { event: { subscribe: events.subscribe } })
+  const f = await fixture(`import json, sys, time
+entry = json.load(sys.stdin)
+open("argv.log", "a").write(json.dumps(entry) + "\\n")
+time.sleep(2)
+print('{"state":"marked"}')
+`, listed(info()), { event: { subscribe: events.subscribe } })
+  const stamp = Date.now()
+  const real = Date.now
   try {
     assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"],
       ["session.execution.succeeded", "session.execution.failed", "session.deleted"]])
+    Date.now = () => stamp
     events.push(failed(limit))
-    for (let i = 0; i < 50 && !(await runs(f.root)).length; i++) await pause(50)
-    await pause(300) // the first run has finished, so only the 60 s window can stop the next one
+    for (let i = 0; i < 20 && !(await runs(f.root)).length; i++) await pause(25)
     events.push(failed(limit))
-    await pause(300)
-    const log = await runs(f.root)
-    assert.equal(log.length, 1)
-    assert.match(log[0], /--state-dir .* --chatgpt-limit/)
-    // After the window it re-arms.
-    const real = Date.now
-    Date.now = () => real() + 61000
-    try {
-      events.push(failed(limit))
-      for (let i = 0; i < 50 && (await runs(f.root)).length < 2; i++) await pause(50)
-    } finally { Date.now = real }
-    assert.equal((await runs(f.root)).length, 2)
-  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+    for (let i = 0; i < 20 && (await runs(f.root)).length < 2; i++) await pause(25)
+    const log = (await runs(f.root)).map(JSON.parse)
+    assert.deepEqual(log.map((entry) => entry?.observed_at_ms), [stamp, stamp])
+    assert.ok(log.every((entry) => /^[a-f0-9]{32}$/.test(entry.event_id)))
+    assert.notEqual(log[0].event_id, log[1].event_id)
+  } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a burst of ChatGPT limit reports queues only the newest pending mark", async () => {
+  const events = feed()
+  const f = await fixture(`import json, os, sys, time
+entry = json.load(sys.stdin)
+open("argv.log", "a").write(json.dumps(entry) + "\\n")
+until = time.monotonic() + 5
+while not os.path.exists("release") and time.monotonic() < until:
+    time.sleep(0.01)
+print('{"state":"marked"}')
+`, listed(info()), { event: { subscribe: events.subscribe } })
+  const real = Date.now
+  const stamp = real()
+  let observed = stamp
+  try {
+    Date.now = () => observed
+    for (let i = 0; i < 10; i++) events.push(failed(limit))
+    for (let i = 0; i < 60 && (await runs(f.root)).length < 2; i++) await pause(25)
+    observed += 1000
+    events.push(failed(limit))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual((await runs(f.root)).map((row) => JSON.parse(row).observed_at_ms), [stamp, stamp])
+    await writeFile(join(f.root, "release"), "")
+    for (let i = 0; i < 60 && (await runs(f.root)).length < 3; i++) await pause(25)
+    assert.deepEqual((await runs(f.root)).map((row) => JSON.parse(row).observed_at_ms), [stamp, stamp, stamp + 1000])
+  } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
 test("the error is also found at the top level or in properties", async () => {
