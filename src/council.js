@@ -95,6 +95,11 @@ function cooldownDetails(value) {
   return { chatgpt_cooldown: cooldown }
 }
 
+function retryDetails(at) {
+  return Number.isSafeInteger(at) && at > 0 && Number.isFinite(new Date(at * 1000).getTime())
+    ? { quota_retry_at: at } : {}
+}
+
 export function createRoster({ models, check, pick, providers }) {
   const answer = (ready, reason, seats) => ({ ready, reason, seats, ...NO_AUTHORITY })
   async function listed() {
@@ -111,7 +116,7 @@ export function createRoster({ models, check, pick, providers }) {
     const rows = pickedRows(got, list, count)
     if (!rows) return answer(false, "roster_unavailable", [])
     return { ...answer(rows.length === count, got.reason, rows), attribution: got.attribution,
-      ...cooldownDetails(got.chatgpt_cooldown) }
+      ...cooldownDetails(got.chatgpt_cooldown), ...retryDetails(got.quota_retry_at) }
   }
   return async function roster(request, signal) {
     const count = pickCount(request)
@@ -144,7 +149,7 @@ export function createRoster({ models, check, pick, providers }) {
       r.row.paid_overflow = c.paid_overflow
     }
     return { ...answer(rowsOnly.every((r) => r.status === "ok"), null, rowsOnly),
-      ...cooldownDetails(checked.chatgpt_cooldown) }
+      ...cooldownDetails(checked.chatgpt_cooldown), ...retryDetails(checked.quota_retry_at) }
   }
 }
 

@@ -91,6 +91,7 @@
     "runtime/continuity.py",
     "runtime/native_catalog.py",
     "runtime/claude_usage.py",
+    "runtime/claude_probe.py",
     "runtime/claude_quota.py",
     "runtime/opencode_account.py",
     "runtime/scores.py",

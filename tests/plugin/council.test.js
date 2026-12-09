@@ -44,6 +44,16 @@ test("the roster only forwards safe ChatGPT estimate fields", async () => {
   assert.equal((await named({ ...cooldown, estimated_until: Number.MAX_SAFE_INTEGER })).chatgpt_cooldown, undefined)
 })
 
+test("the roster reports only a valid confirmed quota retry time", async () => {
+  for (const [retry, expected] of [[1893456000, 1893456000], ["1893456000", undefined], [Number.MAX_SAFE_INTEGER, undefined]]) {
+    const { roster } = setup({ answer: (entries) => ({
+      state: "checked", seats: entries.map(({ provider, id }) => ({ provider, id, status: "quota_exhausted", paid_overflow: null })),
+      quota_retry_at: retry,
+    }) })
+    assert.equal((await roster(req(seat("Claude", "anthropic/claude-opus")))).quota_retry_at, expected)
+  }
+})
+
 test("paid duplicates are provider_not_on_plan", async () => {
   const { roster, calls } = setup()
   const a = await roster(req(seat("Paid", "openrouter/openai/gpt-6.2-astra"), seat("Free", "openai/gpt-6.2-astra")))

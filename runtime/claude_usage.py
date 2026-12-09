@@ -188,6 +188,7 @@ class _Session:
 def exchange(command, environ, timeout=TIMEOUT):
     """(initialize payload, usage payload, wall time just before `get_usage` was sent, wall time when its answer was
     read); the group is stopped after, and cleanup never moves the receipt time."""
+    deadline = time.monotonic() + timeout
     cancelled = reading = False
 
     def cancel(signum, frame):
@@ -197,7 +198,12 @@ def exchange(command, environ, timeout=TIMEOUT):
             if reading:
                 raise KeyboardInterrupt
 
+    def propagate_cancellation():
+        if cancelled:
+            raise KeyboardInterrupt
+
     with ExitStack() as owned:
+        owned.callback(propagate_cancellation)
         # Latch cancellation through spawn and reap. Only interrupt blocking protocol I/O once cleanup is registered.
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -215,7 +221,7 @@ def exchange(command, environ, timeout=TIMEOUT):
             reading = True
             if cancelled:
                 raise KeyboardInterrupt
-            session = _Session(process, time.monotonic() + timeout)
+            session = _Session(process, deadline)
             owned.callback(session.selector.close)
             session.send('vw-init', 'initialize')
             init = session.response('vw-init')
@@ -228,8 +234,6 @@ def exchange(command, environ, timeout=TIMEOUT):
             raise
         finally:
             reading = False
-    if cancelled:
-        raise KeyboardInterrupt
     return init, use, started, received
 
 
@@ -433,7 +437,7 @@ def scopes(use, models):
             for _, item in sorted(found.items())]
 
 
-def _bound_exhaustion(settings_path, route, now, native):
+def _bound_exhaustion(settings_path, route, now, native, *, required=False, earliest=False, capture=False, original=None):
     """`(binding_current, remaining)` from one state read: whether `native` is still the current account's binding,
     and the seconds until its bound quota's reset (None when that account has no usable quota row). This takes no
     lock; it is the gate's private read, and `exhaustion_left` is its public number-or-None form."""
@@ -448,11 +452,26 @@ def _bound_exhaustion(settings_path, route, now, native):
     found = state.get('quota')
     if type(found) is not dict or found.get('key') != current['key'] \
             or found.get('generation') != current['generation']:
+        if original:
+            return True, claude_quota.unresolved(None, original, now=now)
+        if required:
+            raise storage.StorageError('claude_quota_unavailable')
         return True, None
     snapshot = native_catalog.stored(settings_path, CLIENT)
     bound = snapshot is not None and snapshot['binding'] == _binding_of(current)
     alias = route.get('model') if type(route.get('model')) is str else ''
-    return True, claude_quota.remaining(found.get('record'), alias, snapshot['models'] if bound else [], now=now)
+    models = snapshot['models'] if bound else []
+    record = found.get('record')
+    if capture:
+        return True, claude_quota.blocking(record, alias, models, now=now)
+    if original:
+        left = claude_quota.unresolved(record, original, now=now)
+        if left is not None:
+            return True, left
+    if required and (type(record) is not dict or type(record.get('meters')) is not dict
+                     or not bound and any(key.startswith(('model:', 'family:')) for key in record['meters'])):
+        raise storage.StorageError('claude_quota_unavailable')
+    return True, claude_quota.remaining(record, alias, models, now=now, earliest=earliest)
 
 
 def ranking_meters(settings_path, route, now, *, native):
@@ -645,16 +664,21 @@ def _owned(path):
         return dict(version=1)
 
 
-def _transition(settings_path, step):
+def _transition(settings_path, step, *, block=True, before_replace=None):
     """One read-validate-write of the producer state under its lock: `step(state)` validates the state just read and
     returns the change to write (ValueError aborts with nothing written). An optional ranking batch that strict JSON
     cannot store is dropped first, so it never blocks the account or its pause record."""
-    with observations._locked(_store(settings_path)) as path:
+    with observations._locked(_store(settings_path), block=block) as path:
+        if path is None:
+            raise ReadError('reader_busy')
         value = _owned(path)
         value.update(step(value))
         if 'quota' in value:
             value['quota'] = usage_balance.storable_ranking(value['quota'])
-        observations._write(path, value)
+        if before_replace is None:
+            observations._write(path, value)
+        else:
+            observations._write(path, value, before_replace=lambda: before_replace(value))
 
 
 def _quota_change(state, expected, sample, now, *, merge=True):
@@ -850,138 +874,9 @@ def refresh(settings_path, *, need=None, force=False, command=None, environ=None
         return dict(state='failed', reason='observation_store_invalid')
 
 
-# -- the trigger probe -------------------------------------------------------------------------------------------
-PROBE_FILE = 'claude-limit-probe.json'
-PROBE_LOCK = '.claude-limit-probe.lock'
-PROBE_INTERVAL = 60  # seconds before the same native account key may be probed again
-PROBE_KEYS = 8  # native accounts with a live probe start at once; another account waits, and no start is evicted
-
-
-class _Skip(Exception):
-    """A probe that publishes nothing and reports `skipped`."""
-
-
-def _hint(reset_at, now):
-    """A usable trigger hint: a whole-second reset after `now`, within a week plus the clock margin."""
-    return type(reset_at) is int and now < reset_at <= now + claude_quota.LENGTHS['7d'] + storage.CLOCK_MARGIN
-
-
-OVERFLOW = ('enabled', 'disabled', 'unknown')  # the states `_overflow` stores
-
-
-def _complete(current):
-    """Whether a current account record has the metadata `_record` stores: a supported overflow state, the client
-    version, the usage time (None or a time) and the scoped list (None when unreadable)."""
-    return all(field in current for field in ('client_version', 'overflow', 'usage_at', 'scoped')) \
-        and current['overflow'] in OVERFLOW and routing._text(current['client_version']) \
-        and (current['usage_at'] is None or routing._amount(current['usage_at'])) \
-        and (current['scoped'] is None or type(current['scoped']) is list)
-
-
-def _bound(state, expected, now):
-    """The complete, fresh current account record when it is the login `expected` names, else None. A proved login
-    whose stored metadata is partial is malformed private state: it raises rather than admitting or publishing."""
-    current = _current(state, now)
-    if current is None or (current['key'], current['generation']) != expected:
-        return None
-    if not _complete(current):
-        raise ReadError('observation_store_invalid')
-    return current
-
-
-def _starts(path):
-    """The probe starts `{key: started_at}` of the cooldown file: none when the file is absent. Its content must be
-    the probe's own object, and a JSON null, or any other shape, is an error, never repaired or taken as absent."""
-    if not os.path.lexists(path):
-        return {}
-    record = storage.read_json(path)
-    if type(record) is not dict or set(record) != {'version', 'accounts'} or type(record['version']) is not int \
-            or record['version'] != 1:
-        raise ReadError('observation_store_invalid')
-    accounts = record['accounts']
-    if type(accounts) is not dict or len(accounts) > PROBE_KEYS \
-            or not all(_hex(key) and routing._amount(at) for key, at in accounts.items()):
-        raise ReadError('observation_store_invalid')
-    return accounts
-
-
-def _admit(starts, key, now):
-    """The live starts plus this one, or None when `key` may not start. A start is live while `now - started_at` is
-    under PROBE_INTERVAL, a negative elapsed time included, so a backwards clock fails closed for that account only.
-    A full cooldown refuses a new account rather than evicting a live start."""
-    live = {item: at for item, at in starts.items() if now - at < PROBE_INTERVAL}
-    if key in live or len(live) >= PROBE_KEYS:
-        return None
-    return {**live, key: now}
-
-
-def _ended(state, key, generation):
-    """Retire only this exact generation, including its suspension or pending re-observation."""
-    pending = state.get('account')
-    suspended = state.get('identity') is None and type(pending) is dict and pending.get('pending') is True \
-        and pending.get('suspended') == dict(key=key, generation=generation)
-    if not suspended and _proved(state, key) != generation:
-        raise _Skip()
-    return dict(account=None, identity=None)
-
-
 def probe_limit(settings_path, *, expected, reset_at, command=None, environ=None, timeout=TIMEOUT):
-    """`{state}` of one bounded native probe under the login `expected` names (its key and generation).
+    """Compatibility entry for the existing limit worker."""
+    from runtime import claude_probe
 
-    `stored`: usable evidence merged under that login. `skipped`: no current login, busy or cooling down, no usable
-    evidence, an out-of-range hint (at start or at commit), or a different proved login. `failed`: a malformed request
-    or private state, unsupported or unproved identity, refused telemetry, timeout or a transport problem. Only the
-    probe lock is held during the child; account state is read, never fenced, until the short commit."""
-    try:
-        from runtime import native_catalog
-        environ = os.environ if environ is None else environ
-        key, generation = expected if type(expected) is tuple and len(expected) == 2 else (None, None)
-        if not _hex(key) or not _hex(generation) or type(reset_at) is not int:
-            return dict(state='failed')
-        if not _hint(reset_at, int(time.time())):
-            return dict(state='skipped')
-        command = command or default_command(environ)
-        with storage._locked(_store(settings_path), block=False, lock=PROBE_LOCK) as path:
-            if path is None:
-                return dict(state='skipped')
-            probe = path.parent / PROBE_FILE
-            starts = _starts(probe)
-            state = observations._read(path)
-            now = int(time.time())
-            if not _hint(reset_at, now):
-                return dict(state='skipped')
-            if _bound(state, (key, generation), now) is None:
-                return dict(state='skipped')
-            admitted = _admit(starts, key, now)
-            if admitted is None:
-                return dict(state='skipped')
-            observations._write(probe, dict(version=1, accounts=admitted))
-            init, use, started, received = exchange(command, environ, timeout)
-            check_quiet(use)
-            if parse_identity(init, use) != key:
-                _transition(settings_path, lambda state: _ended(state, key, generation))
-                return dict(state='skipped')
-
-            outcome = {}
-
-            def commit(state):
-                at = int(time.time())
-                current = _bound(state, (key, generation), at)
-                if current is None or not _hint(reset_at, at):
-                    raise _Skip()
-                snapshot = native_catalog.stored(settings_path, CLIENT)
-                bound = snapshot is not None and snapshot['binding'] == _binding_of(current)
-                sample = claude_quota.evidence(use, snapshot['models'] if bound else [], started=started,
-                                               received=received, include_usage=True)
-                if sample is None:
-                    raise _Skip()
-                # A recognized reply with no usable quota still replaces the ranking batch, but its result is skipped.
-                usable = bool(sample['meters'] or sample['scopes_complete'])
-                outcome['state'] = 'stored' if usable else 'skipped'
-                return _quota_change(state, (key, generation), sample, at, merge=usable)
-            _transition(settings_path, commit)
-            return dict(state=outcome['state'])
-    except _Skip:
-        return dict(state='skipped')
-    except (ReadError, OSError, ValueError, KeyboardInterrupt):  # a cancelled exchange has already cleaned up its child
-        return dict(state='failed')
+    return claude_probe.probe_limit(settings_path, expected=expected, reset_at=reset_at,
+                                    command=command, environ=environ, timeout=timeout)

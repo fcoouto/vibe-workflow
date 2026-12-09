@@ -31,13 +31,56 @@ class LocalSource:
         from runtime import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'])
 
-    def recheck_chatgpt_limit(self, route, now):
+    def quota_recheck_key(self, route):
         from runtime import opencode_account
-        return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=route['account_marker'])
+        family = opencode_account.family(route)
+        return family if family in ('chatgpt', 'claude') else None
+
+    def recheck_quota(self, route, *, marker, deadline, cancelled):
+        from runtime import claude_probe, claude_usage, opencode_account
+
+        now = int(time.time())
+        family = self.quota_recheck_key(route)
+        if family == 'chatgpt':
+            return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=marker,
+                                                          deadline=deadline, cancelled=cancelled)
+        if family != 'claude':
+            return None
+
+        def current():
+            at = int(time.time())
+            fact = subscription_billing.fact(self, route, at)
+            return subscription_billing.marker(fact, route, at) == marker
+
+        account = claude_usage.account(self.settings_path, now)
+        if account is not None and current() and self.quota(route, now) == 'quota_exhausted':
+            claude_probe.recheck(self.settings_path, expected=(account['key'], account['generation']),
+                                 deadline=deadline, cancelled=cancelled, current=current)
+        return None
 
     def rechecked_quota(self, route, now, fact):
         from runtime import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'], rechecked=True)
+
+    def quota_recheck_evidence(self, route, now, fact):
+        from runtime import claude_usage, opencode_account
+        if self.quota_recheck_key(route) != 'claude':
+            return ()
+        current = opencode_account._account(self.settings_path, 'claude', now)
+        if current is None or opencode_account._producer('claude', current) != fact['producer']:
+            return None
+        bound, meters = claude_usage._bound_exhaustion(self.settings_path, route, now, current['native'], capture=True)
+        return meters if bound and meters else None
+
+    def quota_retry_at(self, route, now):
+        from runtime import opencode_account
+        if opencode_account.family(route) not in ('claude', 'go'):
+            return None
+        fact = subscription_billing.fact(self, route, now)
+        if subscription_billing.marker(fact, route, now) is None:
+            return None
+        reason, left = opencode_account._quota_gate(self.settings_path, route, now, fact['producer'], earliest=True)
+        return now + left if reason == 'quota_exhausted' and left is not None else None
 
     def chatgpt_cooldown(self, now):
         from runtime import opencode_account
@@ -71,6 +114,7 @@ class LocalSource:
 
 PAID = {'provider_blocked': 'blocked', 'provider_managed': 'enabled', 'unknown': 'unknown'}
 REFUSALS = ('quota_exhausted', 'billing_unverified')
+RECHECK_BUDGET = 10.0
 
 
 def _quota(source, route, now, fact):
@@ -79,7 +123,18 @@ def _quota(source, route, now, fact):
     return source.quota(copy.deepcopy(route), now)
 
 
-def eligible(routes, source, now=None, *, chatgpt_paused=None):
+def quota_recheck_key(source, route):
+    reader = getattr(source, 'quota_recheck_key', None)
+    if not callable(reader) or not callable(getattr(source, 'recheck_quota', None)):
+        return None
+    try:
+        key = reader(copy.deepcopy(route))
+        return key if type(key) is str and key else None
+    except Exception:
+        return None
+
+
+def eligible(routes, source, now=None, *, paused=None):
     now = int(time.time()) if now is None else now
     kept, excluded = [], []
     for route in routes:
@@ -96,8 +151,17 @@ def eligible(routes, source, now=None, *, chatgpt_paused=None):
                 reason = None  # Only positive, fresh account-bound evidence refuses for quota.
         if reason:
             excluded.append(dict(route=route['route'], reason=reason))
-            if chatgpt_paused is not None and reason == 'quota_exhausted' and is_chatgpt(route):
-                chatgpt_paused.append(dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']]))
+            if paused is not None and reason == 'quota_exhausted' and quota_recheck_key(source, route) is not None:
+                try:
+                    capture = getattr(source, 'quota_recheck_evidence', None)
+                    evidence = capture(route, now, found) if callable(capture) else ()
+                    if evidence is not None:
+                        candidate = dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']])
+                        if evidence:
+                            candidate['_quota_evidence'] = evidence
+                        paused.append(candidate)
+                except Exception:
+                    pass  # The already confirmed pause remains in force.
         else:
             kept.append(dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']]))
     return kept, excluded
@@ -114,26 +178,79 @@ def rechecked_problem(source, route, now, fact, *, required=True):
         reason = check(copy.deepcopy(route), now, fact) if callable(check) else _quota(source, route, now, fact)
         return reason if reason in REFUSALS else None
     except Exception:
-        return 'quota_exhausted'
+        return 'quota_exhausted' if required else None
 
 
-def reconsider_chatgpt(source, route, paused, clock):
-    """Try one read. A concurrent caller may publish even when this caller did not read."""
-    recheck = getattr(source, 'recheck_chatgpt_limit', None)
-    if not callable(recheck):
-        return []
-    try:
-        recheck(copy.deepcopy(route), clock())
-    except Exception:
-        pass  # Failure of the optional read is not failure of the original decision.
-    current = clock()
-    kept = []
-    for candidate in paused:
-        fact = subscription_billing.fact(source, candidate, current)
-        if subscription_billing.marker(fact, candidate, current) == candidate['account_marker'] \
-                and rechecked_problem(source, candidate, current, fact) is None:
-            kept.append(candidate)
-    return kept
+def reconsider_quota(source, wanted, paused, clock, *, needs_more, cancelled=None, excluded=None):
+    """Try each worthwhile plan once; a busy reader may have published by confirmation."""
+    deadline = time.monotonic() + RECHECK_BUDGET
+    cancelled = cancelled if cancelled is not None else lambda: False
+    groups, kept, lost = {}, {}, set()
+    for candidate in wanted:
+        key = quota_recheck_key(source, candidate)
+        if key is not None:
+            groups.setdefault(key, []).append(candidate)
+    for group in groups.values():
+        if cancelled():
+            raise KeyboardInterrupt
+        gap = needs_more(list(kept.values()))
+        if not gap or time.monotonic() >= deadline:
+            break
+        possible = {item['route']: item for item in group}
+        if needs_more(list((kept | possible).values())) >= gap:
+            continue
+        current = clock()
+        valid = []
+        for candidate in group:
+            fact = subscription_billing.fact(source, candidate, current)
+            if subscription_billing.marker(fact, candidate, current) == candidate['account_marker']:
+                valid.append(candidate)
+            else:
+                lost.add(candidate['route'])
+        route = valid[0] if valid else None
+        if route is None:
+            continue
+        try:
+            source.recheck_quota(copy.deepcopy(route), marker=route['account_marker'],
+                                 deadline=deadline, cancelled=cancelled)
+        except Exception:
+            pass
+        if cancelled():
+            raise KeyboardInterrupt
+        current = clock()
+        kept = {}
+        for candidate in paused:
+            fact = subscription_billing.fact(source, candidate, current)
+            if subscription_billing.marker(fact, candidate, current) != candidate['account_marker']:
+                lost.add(candidate['route'])
+                continue
+            problem = rechecked_problem(source, candidate, current, fact)
+            if problem is None:
+                kept[candidate['route']] = candidate
+            elif problem == 'billing_unverified':
+                lost.add(candidate['route'])
+    if excluded is not None:
+        excluded[:] = [dict(entry, reason='billing_unverified') if entry['route'] in lost.difference(kept) else entry
+                       for entry in excluded]
+    return list(kept.values())
+
+
+def quota_retry_details(source, routes, now, excluded):
+    read = getattr(source, 'quota_retry_at', None)
+    if not callable(read):
+        return {}
+    blocked = {item['route'] for item in excluded if item['reason'] == 'quota_exhausted'}
+    first = None
+    for route in routes:
+        if route['route'] not in blocked:
+            continue
+        try:
+            stamp = read(route, now)
+            if type(stamp) is int and now < stamp < 2 ** 53 and (first is None or stamp < first):
+                first = stamp
+        except Exception:
+            continue
+    return {'quota_retry_at': first} if first is not None else {}
 
 
 def cooldown_details(source, state_dir, now, excluded, chosen):

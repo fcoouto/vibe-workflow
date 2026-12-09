@@ -7,7 +7,7 @@ from runtime import routing, routing_observations, routing_paths, scores, select
 MAX_SEATS = 5
 
 
-def roster(request, *, state_dir, source=None, now=None):
+def roster(request, *, state_dir, source=None, now=None, cancelled=None):
     if type(request) is not dict or set(request) != {'v', 'models'} or type(request['v']) is not int \
             or request['v'] != 1 or type(request['models']) is not list \
             or not 1 <= len(request['models']) <= MAX_SEATS:
@@ -30,28 +30,29 @@ def roster(request, *, state_dir, source=None, now=None):
         return int(time.time()) if fixed is None else fixed
 
     paused = []
-    kept, excluded = routing_observations.eligible(routes, source, clock(), chatgpt_paused=paused)
+    kept, excluded = routing_observations.eligible(routes, source, clock(), paused=paused)
     reopened = set()
     if paused:
-        added = routing_observations.reconsider_chatgpt(source, paused[0], paused, clock)
+        added = routing_observations.reconsider_quota(source, paused, paused, clock,
+                                                       needs_more=lambda items: len(paused) - len(items),
+                                                       cancelled=cancelled, excluded=excluded)
         kept.extend(added)
         reopened = {item['route'] for item in added}
         excluded = [entry for entry in excluded if entry['route'] not in reopened]
-    chatgpt = [item for item in kept if routing_observations.is_chatgpt(item)]
-    if chatgpt:
+    if kept:
         pool = dict(source=source, fixed=fixed, excluded=excluded, rechecked=reopened)
-        kept = [item for item in kept if not routing_observations.is_chatgpt(item)] + \
-            selector._confirm(chatgpt, pool, len(chatgpt))
+        kept = selector._confirm(kept, pool, len(kept))
     status = {item['route']: ('ok', item['paid_overflow']) for item in kept}
     status.update({item['route']: ('billing_unverified' if item['reason'] == 'account_changed' else item['reason'], None)
                    for item in excluded})
     seats = [dict(provider=model['provider'], id=model['id'], status=status[item['route']][0],
                   paid_overflow=status[item['route']][1]) for model, item in zip(models, found)]
     details = routing_observations.cooldown_details(source, state_dir, clock(), excluded, kept)
+    details.update(routing_observations.quota_retry_details(source, routes, clock(), excluded))
     return dict(state='checked', seats=seats, admission=False, reservation=False, spend_permit=False, **details)
 
 
-def pick(request, *, state_dir, source=None, fetch=None, now=None):
+def pick(request, *, state_dir, source=None, fetch=None, now=None, cancelled=None):
     """Seats by the council rule, on Smart Router's shared selection core at level 3."""
     if type(request) is not dict or set(request) != {'v', 'count', 'models'} or type(request['v']) is not int \
             or request['v'] != 1 or type(request['count']) is not int or not 1 <= request['count'] <= MAX_SEATS:
@@ -66,11 +67,13 @@ def pick(request, *, state_dir, source=None, fetch=None, now=None):
     chosen = selector._confirm(routing.seats(found), pool, count)
     if len(chosen) < count and pool.get('held'):
         withheld = [seat_candidate(item) for item in pool['held']]
-        if len(routing.seats(chosen + withheld)) > len(chosen):
-            added = selector._reconsider(pool, withheld[0], withheld)
-            if added:
-                pool['candidates'].extend(added)
-                chosen = selector._confirm(routing.seats(chosen + added), pool, count)
+        def needs_more(items):
+            return max(0, count - len(routing.seats(chosen + items)))
+
+        added = selector._reconsider(pool, withheld, withheld, needs_more=needs_more, cancelled=cancelled)
+        if added:
+            pool['candidates'].extend(added)
+            chosen = selector._confirm(routing.seats(chosen + added), pool, count)
     reason = pool['reason'] or (None if len(chosen) == count else 'fewer_seats' if chosen
                                 else selector._empty_reason(pool))
     seats = [dict(provider=item['provider'], id=item['model'], variant=item['effort'], score=item['score'],
@@ -80,4 +83,6 @@ def pick(request, *, state_dir, source=None, fetch=None, now=None):
                    attribution=scores.ATTRIBUTION, admission=False, reservation=False, spend_permit=False)
     answer.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), selector._clock(pool),
                                                         pool['excluded'], chosen))
+    answer.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], selector._clock(pool),
+                                                           pool['excluded']))
     return selector._refresh_flag(answer, pool)

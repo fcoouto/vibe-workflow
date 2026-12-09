@@ -494,7 +494,7 @@ def _storable(value):
     return kept
 
 
-def _transition(settings_path, family, step, *, block=True):
+def _transition(settings_path, family, step, *, block=True, before_replace=None):
     """One read-validate-write of one family's state under the store lock (ValueError aborts)."""
     with observations._locked(_store(settings_path), block=block) as path:
         if path is None:
@@ -502,7 +502,11 @@ def _transition(settings_path, family, step, *, block=True):
         value = continuity._owned(path)
         part = _part(value, family)
         value[family] = dict(part, **step(part))
-        observations._write(path, _storable(value))
+        value = _storable(value)
+        if before_replace is None:
+            observations._write(path, value)
+        else:
+            observations._write(path, value, before_replace=lambda: before_replace(_part(value, family)))
 
 
 def _complete(part, now):
@@ -664,7 +668,8 @@ def chatgpt_usage_due(settings_path, route, now, *, marker):
         return False
 
 
-def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=None, deadline=None):
+def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=None, deadline=None,
+                          cancelled=lambda: False):
     """One bounded Codex window read for the proved ChatGPT OAuth binding: `stored`, `busy`, `not_due`, `unbound` or
     `failed`, and nothing else.
 
@@ -697,7 +702,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                 if wrong or not _usage_due(part.get('chatgpt_usage') if paused else usage, now, paused=paused):
                     skip.append('unbound' if wrong else 'not_due')
                     raise ValueError('skipped')
-                if paused and time.monotonic() >= deadline:
+                if paused and (cancelled() or time.monotonic() >= deadline):
                     raise ValueError('deadline')
                 marks.append(chatgpt_limit.watermark(chatgpt_limit._valid(Path(settings_path).parent, now)))
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None, ok=False,
@@ -710,13 +715,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                     return skip[0]
                 raise
             timeout = min(codex_reset.TIMEOUT, deadline - time.monotonic()) if paused else codex_reset.TIMEOUT
-            if timeout <= 0:
+            if cancelled() or timeout <= 0:
                 return 'failed'
             meters, quota = codex_reset.read_windows(environ=environ, command=command, timeout=timeout, quota=True)
             finished = int(time.time())  # the exchange's completion: what a failure cools down from
 
             def publish(part):
-                if paused and time.monotonic() >= deadline:
+                if paused and (cancelled() or time.monotonic() >= deadline):
                     raise ValueError('deadline')
                 record = _billable(part, int(time.time()))  # read while the account lock is held
                 usage = _usage(part, record) if record else None
@@ -736,8 +741,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                         if marks[0] is not None:
                             change['quota_mark'] = marks[0]
                 return dict(chatgpt_usage=change)
+
+            def verify(part):
+                if _billable(part, int(time.time())) is None or cancelled() or time.monotonic() >= deadline:
+                    raise ValueError('deadline')
+
             try:
-                _transition(settings_path, 'chatgpt', publish, block=not paused)
+                _transition(settings_path, 'chatgpt', publish, block=not paused, before_replace=verify if paused else None)
             except ValueError:
                 if not skip:
                     raise
@@ -751,7 +761,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
         return 'failed'  # an interrupted or broken read publishes nothing; its start record keeps the cooldown
 
 
-def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor=None):
+def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor=None, cancelled=lambda: False):
     with storage._locked(_store(settings_path), block=False) as path:
         if path is None:
             return None
@@ -767,7 +777,8 @@ def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor
         meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: CHATGPT_KEY.fullmatch(key) is not None)
         if not meters or len(meters) != len(batch['meters']):
             return None
-        return chatgpt_limit.apply(Path(settings_path).parent, original, binding, meters, now, deadline, floor=floor)
+        return chatgpt_limit.apply(Path(settings_path).parent, original, binding, meters, now, deadline,
+                                   floor=floor, cancelled=cancelled)
 
 
 def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
@@ -782,9 +793,12 @@ def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
     return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, floor=floor) or original
 
 
-def recheck_chatgpt_limit(settings_path, route, now, *, marker):
-    deadline = time.monotonic() + codex_reset.TIMEOUT
+def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, cancelled=lambda: False):
+    bound = time.monotonic() + codex_reset.TIMEOUT
+    deadline = bound if deadline is None else min(deadline, bound)
     try:
+        if cancelled() or time.monotonic() >= deadline:
+            return False
         original = chatgpt_limit._valid(Path(settings_path).parent, now)
         if not original or original.get('source') != 'codex' or family(route) != 'chatgpt' \
                 or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
@@ -795,16 +809,17 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker):
         binding = (account['key'], account['generation'])
         if 'binding' in original and original['binding'] != list(binding):
             return False
-        if _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None:
+        if _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None:
             return True
-        if refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline) != 'stored':
+        if cancelled() or refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline,
+                                                 cancelled=cancelled) != 'stored':
             return False
-        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None
+        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None
     except (OSError, ValueError, TypeError, LookupError, RecursionError):
         return False
 
 
-def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
+def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):
     """Refuse confirmed exhaustion until reset. A Go or Claude billing producer must still be current; ChatGPT
     retains its separate limit mark."""
     name = family(route)
@@ -818,11 +833,14 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
             return None, None
         if name == 'go':
             meters = found['go_quota']
-            left = max((meters[name]['reset_at'] - now for name in GO_WINDOWS
+            boundary = min if earliest else max
+            left = boundary((meters[name]['reset_at'] - now for name in GO_WINDOWS
                         if _go_valid(name, meters.get(name)) and meters[name]['exhausted']
                         and meters[name]['observed_at'] <= now < meters[name]['reset_at']), default=None)
             return (EXHAUSTED, left) if left is not None else (None, None)
-        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'])
+        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'],
+                                                    required=rechecked, earliest=earliest,
+                                                    original=route.get('_quota_evidence') if rechecked else None)
         if not bound and producer is not None:
             return BILLING_UNVERIFIED, None  # the native login changed after the fact's read: its proof is lost
         return (EXHAUSTED, left) if left is not None else (None, None)
