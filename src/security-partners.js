@@ -1,7 +1,7 @@
 import { constants } from "node:fs"
 import { lstat, open, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join, sep } from "node:path"
+import { dirname, isAbsolute, join, sep } from "node:path"
 
 export const SECURITY_PARTNERS = Object.freeze(["differential-review", "sharp-edges", "agentic-actions-auditor", "supply-chain-risk-auditor"])
 
@@ -10,6 +10,7 @@ const HEADER_LIMIT = 8192
 
 const realOrNull = (path) => realpath(path).catch(() => null)
 const inside = (path, root) => path !== null && root !== null && path.startsWith(root + sep)
+const overlap = (path, root) => path === root || inside(path, root) || inside(root, path)
 
 // Reads only the start of a document: enough for its frontmatter, whatever the size of its body.
 async function head(path) {
@@ -42,12 +43,21 @@ function declaredName({ text, whole }) {
 }
 
 // Readiness only: a valid header does not establish a skill's origin or review trust.
-async function installedFile(folder, roots, name) {
+async function installedFile(folder, roots, checkout, name) {
   const real = await realOrNull(folder)
   if (!roots.some((root) => inside(real, root))) return null
   const skill = await realOrNull(join(folder, "SKILL.md"))
   if (!inside(skill, real)) return null
   try {
+    // A linked worktree or nested repository owns its own skills.
+    for (let directory = dirname(skill); directory !== checkout; directory = dirname(directory)) {
+      try {
+        await lstat(join(directory, ".git"))
+        return null
+      } catch (error) {
+        if (error.code !== "ENOENT") return null
+      }
+    }
     const document = await head(skill)
     return document !== null && declaredName(document) === name ? skill : null
   } catch { return null }
@@ -59,7 +69,13 @@ export async function projectSkillFiles(root, names) {
   const checkout = await realOrNull(root), home = await realOrNull(homedir())
   if (!checkout || checkout === home) return found
   const folders = SKILL_ROOTS.map((parts) => join(checkout, ...parts))
-  const roots = (await Promise.all(folders.map(realOrNull))).filter((path) => inside(path, checkout))
+  const config = process.env.XDG_CONFIG_HOME
+  const userFolders = [join(homedir(), ".agents", "skills"), join(homedir(), ".claude", "skills"),
+    join(homedir(), ".config", "opencode", "skills")]
+  if (config && isAbsolute(config)) userFolders.push(join(config, "opencode", "skills"))
+  const userRoots = (await Promise.all(userFolders.map(realOrNull))).filter(Boolean)
+  const roots = (await Promise.all(folders.map(realOrNull)))
+    .filter((path) => inside(path, checkout) && !userRoots.some((userRoot) => overlap(path, userRoot)))
   for (const name of names) {
     const files = new Set()
     let blocked = false
@@ -69,7 +85,7 @@ export async function projectSkillFiles(root, names) {
         if (error.code !== "ENOENT") blocked = true
         continue
       }
-      const file = await installedFile(location, roots, name)
+      const file = await installedFile(location, roots, checkout, name)
       if (file) files.add(file)
       else blocked = true
     }

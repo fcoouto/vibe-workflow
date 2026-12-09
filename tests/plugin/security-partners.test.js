@@ -193,3 +193,22 @@ test("two distinct local copies do not count as one ready security skill", async
   await install(checkout, OPENCODE, "sharp-edges")
   assert.deepEqual(await checkSecurityPartners(checkout), missingOf(["sharp-edges"]))
 })
+
+test("a user-wide skill root linked into the checkout never counts as project-local", async (t) => {
+  const home = await tempDir(t), checkout = await tempDir(t)
+  await installAll(checkout)
+  await mkdir(join(home, ".agents"))
+  await symlink(join(checkout, ...SHARED), join(home, ...SHARED), "dir")
+  await withHome(t, home)
+  assert.deepEqual(await checkSecurityPartners(checkout), missingOf([...SECURITY_PARTNERS]))
+})
+
+test("a nested checkout under a skill folder cannot provide its parent's skills", async (t) => {
+  const checkout = await tempDir(t)
+  await installAll(checkout, SHARED, ["sharp-edges"])
+  const nested = join(checkout, ...SHARED, "nested-worktree")
+  const skill = await install(nested, SHARED, "sharp-edges")
+  await writeFile(join(nested, ".git"), "gitdir: fixture\n")
+  await symlink(skill, join(checkout, ...SHARED, "sharp-edges"), "dir")
+  assert.deepEqual(await checkSecurityPartners(checkout), missingOf(["sharp-edges"]))
+})

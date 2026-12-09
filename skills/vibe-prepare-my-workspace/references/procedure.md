@@ -60,7 +60,10 @@ not on it is out of scope: report it, never install it.
 
 Creative Tim UI and Trail of Bits are managed in the project. For a targeted
 check, use a read-only `vibe_workflow_onboard` preview with `enabled: true` for
-`creative_tim_ui` or `security_review`, without applying it. Report
+`creative_tim_ui` or `security_review`, without applying it. The preview's `root`
+must match the resolved checkout the user named, or the current checkout if
+none was named. If it differs, do not report or install from the wrong checkout.
+Report
 `previous_enabled` separately from `readiness`, which describes the selected
 checkout. For a request to install missing skills, use the project setup procedure
 in step 10 of `../../vibe-onboard-project/references/procedure.md`. It confirms

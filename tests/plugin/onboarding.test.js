@@ -129,6 +129,12 @@ test("Creative Tim defaults off and enables project policy separately from works
   await writeFile(globalPath, "---\nname: creative-tim-ui\n---\n")
   data = [{ id: "creative-tim-ui", description: "Creative Tim UI", path: globalPath }]
   assert.equal((await request({ op: "preview" })).readiness.reason, "skill_missing")
+  const hidden = join(root, ".claude", "skills", "creative-tim-ui")
+  await mkdir(hidden, { recursive: true })
+  await writeFile(join(hidden, "SKILL.md"), "---\nname: creative-tim-ui\n---\n")
+  data = [{ ...data[0], path: join(hidden, "SKILL.md"), autoinvoke: false }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_not_advertised")
+  await rm(join(hidden, "SKILL.md"))
   await mkdir(folder, { recursive: true })
   const local = join(folder, "SKILL.md")
   await writeFile(local, "---\nname: creative-tim-ui\n---\n")
@@ -543,6 +549,10 @@ test("the security install stages the official skill outside the project after a
     "private staging directory outside the project", "Do not use the target checkout's npm configuration",
     '`op: "inspect"`', '`state: "on"` and `enabled: true` from the main checkout',
     "Continue only if `previous_enabled` is also `true` in that checkout",
+    "Set the command's working directory to that staging directory",
+    "confirm with `pwd -P` before invoking the installer",
+    "require native permission for the destination and any local Git exclusion write",
+    "For both onboarding and checkout setup, require a fresh `setup_needed` readiness",
     "refuse any overlap with user-wide skill directories", "The staging lockfile stays in staging",
     "do not replace an existing entry", "exclude the exact skill path locally before copying",
     "report the failure and do not retry another way", "preview again"]) assert.ok(install.includes(phrase), phrase)

@@ -274,19 +274,32 @@ not a git repository, needs no move.
 
     **Project setup procedure.** Use the exact physical `root` from the
     preview. In Git, verify it is the current checkout's top level; never
-    substitute the primary checkout for a worktree. Confirm the user's
+    substitute the primary checkout for a worktree. For both onboarding and
+    checkout setup, require a fresh `setup_needed` readiness with
+    `partner_skills_missing` for Security Review or `skill_missing` for
+    Creative Tim. Security Review uses only the four named skills present in
+    the preview's `missing` list. Before setup, require native permission for
+    the destination and any local Git exclusion write. Stop on denial or
+    unavailable permission. Confirm the user's
     absolute, resolved home and config roots and refuse any overlap with
-    user-wide skill directories. Refuse symlinked destination parents.
-    Check `.agents/skills/<name>` and `.opencode/skills/<name>` in this checkout:
+    user-wide skill directories. Refuse if home or config resolves inside this
+    or any listed project worktree. Refuse symlinked destination parents.
+    Check `.agents/skills/<name>`, `.opencode/skills/<name>`, and
+    `.claude/skills/<name>` in this checkout:
     do not replace an existing entry, even an empty directory or dangling
     link. If either is present but readiness is not confirmed, report it.
 
-    Prepare a private staging directory outside the project. Use a known
-    user/system installer with Node 22.20 or newer. Do not use the target
-    checkout's npm configuration, registry, executables, or scripts. Set
+    Create a new, empty private staging directory outside the project.
+    Set the command's working directory to that staging directory and confirm
+    with `pwd -P` before invoking the installer in the same shell call.
+    Use a known user/system installer with Node 22.20 or newer. Do not use the
+    target checkout's npm configuration, registry, executables, or scripts.
+    For that call, clear inherited `GIT_*` overrides and suppress system and
+    user Git configuration with `GIT_CONFIG_NOSYSTEM=1` and
+    `GIT_CONFIG_GLOBAL=/dev/null`. Set
     `npm_config_registry=https://registry.npmjs.org` for the staging command
-    only. Fetch the
-    latest version of the exact skill from the official upstream repository:
+    only. Fetch the latest version of the exact skill from the official
+    upstream repository:
 
     - Security Review, once per name in the fresh preview's `missing` list:
       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> --copy -a opencode -y`.

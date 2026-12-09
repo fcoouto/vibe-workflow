@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises"
-import { isAbsolute } from "node:path"
+import { isAbsolute, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { projectSkillFiles } from "./security-partners.js"
 
@@ -46,9 +46,12 @@ export async function creativeTimReadiness(ctx, root) {
     const { data } = await ctx.skill.list()
     const skill = data.find((entry) => entry.id === id)
     const projectFile = (await projectSkillFiles(root, [id])).get(id)
-    if (!projectFile) return { state: "setup_needed", reason: "skill_missing" }
-    const nativeFile = typeof skill?.path === "string" && isAbsolute(skill.path)
-      ? await realpath(skill.path).catch(() => null) : null
+    const nativePath = typeof skill?.path === "string" && isAbsolute(skill.path) ? skill.path : null
+    const nativeFile = nativePath ? await realpath(nativePath).catch(() => null) : null
+    const localNative = [nativePath, nativeFile].some((path) => path?.startsWith(root + sep))
+    if (!projectFile && !localNative && (!skill || nativeFile)) {
+      return { state: "setup_needed", reason: "skill_missing" }
+    }
     if (nativeFile !== projectFile || skill.autoinvoke === false || !skill.description?.trim()) {
       return { state: "setup_needed", reason: "skill_not_advertised" }
     }

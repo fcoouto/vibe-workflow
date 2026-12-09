@@ -56,6 +56,7 @@ test("workspace setup sends optional project skills through project setup", asyn
   assert.match(flat, /Creative Tim UI and Trail of Bits/)
   assert.match(flat, /use a read-only `vibe_workflow_onboard` preview/)
   assert.match(flat, /previous_enabled.*readiness/)
+  assert.match(flat, /preview's `root` must match the resolved checkout the user named/)
   assert.match(flat, /use the project setup procedure/)
   assert.doesNotMatch(flat, /\bnpx\b/)
 })
