@@ -89,7 +89,7 @@ overlapping behavior.
   storage is unsafe it refuses and the report goes to chat. A secret in a file the
   review reads reaches the reviewing models; a likely one is reported at once, to
    be rotated. Onboarding question 6 defaults to security review on and includes
-   installation of four user-scope Trail of Bits skills; off installs nothing and
+    installation of four untracked, project-local Trail of Bits skills; off installs nothing and
    leaves existing skills installed. Main-checkout settings gate ship notes and the
    PR `Security` section; previously onboarded projects without this setting keep
    the notes, and worktree choices take effect after merge. The skills are never bundled. A review

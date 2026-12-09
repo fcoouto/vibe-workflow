@@ -259,6 +259,9 @@ def judge(partner, config, env):
             result["optional"] = True
         return result
 
+    if partner.get("scope") == "project":
+        return row("project_setup", "check_in_project")
+
     raw, machine = None, partner.get("machine")
     if machine:
         try:
@@ -324,7 +327,7 @@ def _load_config(home):
 
 def _table(rows):
     columns = ("id", "state", "installed", "upstream", "reason")
-    rows = [{**row, "state": f"{row['state']} (optional)"} if row.get("optional") else row for row in rows]
+    rows = [{**row, "state": f"{row['state'].replace('_', ' ')} (optional)"} if row.get("optional") else row for row in rows]
     cells = [columns] + [tuple(str(row[c] or "-") for c in columns) for row in rows]
     widths = [max(len(line[i]) for line in cells) for i in range(len(columns))]
     return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip() for line in cells)

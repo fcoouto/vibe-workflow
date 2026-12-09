@@ -109,7 +109,7 @@ test("apply checks snapshot and keeps existing opt-out and unknown fields", asyn
 
 test("Creative Tim defaults off and enables project policy separately from workspace availability", async (t) => {
   let data = [], lookups = 0
-  const { execute, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
+  const { execute, root, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
     ctx.skill.list = async () => { lookups++; return { data } }
   })
   const request = (input) => execute({ feature: "creative_tim_ui", ...input })
@@ -122,9 +122,25 @@ test("Creative Tim defaults off and enables project policy separately from works
   assert.equal(saved.state, "saved")
   assert.equal(saved.readiness.state, "setup_needed")
   assert.equal(assertCalls.length, 1)
-  data = [{ id: "creative-tim-ui", description: "Creative Tim UI", autoinvoke: false }]
-  assert.equal((await request({ op: "preview" })).readiness.state, "setup_needed")
-  data = [{ id: "creative-tim-ui", description: "Creative Tim UI" }]
+  const folder = join(root, ".agents", "skills", "creative-tim-ui")
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "vibe-global-skill-")))
+  t.after(() => rm(outside, { recursive: true }))
+  const globalPath = join(outside, "SKILL.md")
+  await writeFile(globalPath, "---\nname: creative-tim-ui\n---\n")
+  data = [{ id: "creative-tim-ui", description: "Creative Tim UI", path: globalPath }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_missing")
+  const hidden = join(root, ".claude", "skills", "creative-tim-ui")
+  await mkdir(hidden, { recursive: true })
+  await writeFile(join(hidden, "SKILL.md"), "---\nname: creative-tim-ui\n---\n")
+  data = [{ ...data[0], path: join(hidden, "SKILL.md"), autoinvoke: false }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_not_advertised")
+  await rm(join(hidden, "SKILL.md"))
+  await mkdir(folder, { recursive: true })
+  const local = join(folder, "SKILL.md")
+  await writeFile(local, "---\nname: creative-tim-ui\n---\n")
+  data = [{ ...data[0], path: local, autoinvoke: false }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_not_advertised")
+  data[0].autoinvoke = true
   const ready = await request({ op: "preview" })
   assert.equal(ready.previous_enabled, true)
   assert.equal(ready.readiness.state, "ready")
@@ -347,6 +363,23 @@ test("git workflow can save locally but reports unavailable when main cannot be 
   assert.equal((await prefs(execute, { op: "inspect" })).state, "blocked")
 })
 
+test("Creative Tim inspect reports main's opt-in without changing the checkout", async (t) => {
+  const { execute, write, root, assertCalls } = await fixture(t, undefined, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  await writeFile(join(folder, "settings.json"), JSON.stringify({
+    version: 1, features: [{ creative_tim_ui: { enabled: true } }],
+  }))
+  await write({ version: 1, features: [{ creative_tim_ui: { enabled: false } }] })
+  const feature = "creative_tim_ui"
+  assert.equal((await execute({ op: "preview", feature })).previous_enabled, true)
+  assert.deepEqual(await execute({ op: "inspect", feature }),
+    { client: "opencode", state: "off", reason: null, enabled: false })
+  await write({ version: 1, features: [{ creative_tim_ui: { enabled: true } }] })
+  assert.equal((await execute({ op: "inspect", feature })).enabled, true)
+  assert.equal(assertCalls.length, 0)
+})
+
 test("Creative Tim reports a local-only save when the canonical checkout is unavailable", async (t) => {
   const { execute } = await fixture(t, undefined, async (root) => {
     const bare = join(root, "bare.git"), linked = join(root, "linked")
@@ -488,21 +521,20 @@ const procedure = async (t) => {
   const { skills } = await fixture(t)
   return readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
 }
-const INSTALL = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y"
+const INSTALL = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> --copy -a opencode -y"
 
 test("security review onboarding pins install safeguards and readiness", async (t) => {
   const text = await procedure(t)
   const flat = text.replace(/\s+/g, " ")
   for (const phrase of ['"feature":"security_review"', "Security review: not saved.", "Apply security review first",
     "Nothing to change", "Security review: Off — no security reminders.",
-    "Security review: On · Ready — four Trail of Bits skills installed.",
-    "Security review: On · Setup needed — missing: <names>.",
-    "Security review: On · Setup needed — the home folder is inside this project."]) assert.ok(flat.includes(phrase), phrase)
+    "Security review: On · Ready — four Trail of Bits skills installed in this checkout.",
+    "Security review: On · Setup needed — missing or unavailable in this checkout: <names>."]) assert.ok(flat.includes(phrase), phrase)
   assert.match(flat, /run step 10 for either eligible install/)
   assert.doesNotMatch(text, /Do not install anything,|Security review applies it first/)
 })
 
-test("the install step pins the whole command, a home outside the project and an explicit saved ON", async (t) => {
+test("the security install stages the official skill outside the project after a saved ON", async (t) => {
   const text = await procedure(t)
   const install = stepOf(text, 10)
   assert.match(install, /^10\. Install: /)
@@ -514,33 +546,33 @@ test("the install step pins the whole command, a home outside the project and an
     "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
     "returned `saved` or `unchanged` with `enabled` `true`", "a fresh `security_review` preview, with no `enabled`,",
     "`previous_enabled` is `true`", "A proposed `enabled` is not a saved choice",
-    "print the original value with `printf '%s' \"$HOME\"`", "It must be an absolute path before any `cd`",
-    "**Security review: On · Setup needed — the home folder could not be confirmed.**",
-    "Only then resolve it with `cd \"$HOME\" && pwd -P`", "from the project, with `git worktree list --porcelain`",
-    "must not be the preview's `project`, its `root` or any listed worktree, or inside one of them",
-    "**Security review: On · Setup needed — the home folder is inside this project.**",
-    "once per name in `missing`, from that home folder", "Run even after Nothing to change",
-    "never when the answer was OFF, an apply failed, or the user cancelled", "22.20", "not retried another way",
-    "preview again"]) assert.ok(install.includes(phrase), phrase)
-  assert.equal(install.split("run no command and report, in step 11,").length, 3, "each home check skips the command")
-  assert.ok(install.indexOf("printf '%s'") < install.indexOf('cd "$HOME"'), "the original value is checked before it is resolved")
-  assert.doesNotMatch(install, /cd ~/)
-  assert.ok(stepOf(text, 11).includes("Security review: On · Setup needed — the home folder could not be confirmed."))
+    "private staging directory outside the project", "Do not use the target checkout's npm configuration",
+    '`op: "inspect"`', '`state: "on"` and `enabled: true` from the main checkout',
+    "Continue only if `previous_enabled` is also `true` in that checkout",
+    "Set the command's working directory to that staging directory",
+    "confirm with `pwd -P` before invoking the installer",
+    "require native permission for the destination and any local Git exclusion write",
+    "For both onboarding and checkout setup, require a fresh `setup_needed` readiness",
+    "refuse any overlap with user-wide skill directories", "The staging lockfile stays in staging",
+    "do not replace an existing entry", "exclude the exact skill path locally before copying",
+    "report the failure and do not retry another way", "preview again"]) assert.ok(install.includes(phrase), phrase)
+  assert.ok(install.indexOf("private staging directory outside the project") < install.indexOf(INSTALL))
+  assert.doesNotMatch(install, /(?: -g | --global )/)
 })
 
 test("Creative Tim installs only after a saved opt-in and verified absence", async (t) => {
   const text = await procedure(t)
   const install = stepOf(text, 10)
-  const command = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui -g -a opencode -y"
+  const command = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui --copy -a opencode -y"
   assert.ok(install.includes(`\`${command}\``), "complete single-skill install command")
   assert.ok(stepOf(text, 7).includes("run step 10 for either eligible install"))
   assert.match(install, /answered question 7 with Turn it on or Keep it on/)
   assert.match(install, /`creative_tim_ui` apply returned `saved` or `unchanged` with `enabled` `true`, or step 7 found Nothing to change/)
   assert.match(install, /fresh `creative_tim_ui` preview, with no `enabled`, .*`previous_enabled` is `true` .*`reason` is `skill_missing`/)
-  assert.ok(install.indexOf('cd "$HOME"') < install.indexOf(command))
-  assert.match(install.slice(0, install.indexOf(command)), /skip this install if a `creative-tim-ui` entry already exists/i)
-  assert.match(install.slice(install.indexOf(command)), /After the attempt, preview `creative_tim_ui` again/)
-  assert.match(stepOf(text, 11), /installed for your user now/)
+  assert.ok(install.indexOf("private staging directory outside the project") < install.indexOf(command))
+  assert.match(install, /do not replace an existing entry/i)
+  assert.match(install.slice(install.indexOf(command)), /after the attempt, preview again/i)
+  assert.match(stepOf(text, 11), /installed in this checkout/)
   assert.match(text, /^Install only what step 10 authorizes\./m)
   assert.doesNotMatch(text, /Do not install anything except question 6/)
 })
@@ -573,7 +605,7 @@ test("the closing status says when a worktree's security choice and its skills t
     "When it is not saved, the only Security review line is **Security review: not saved.** followed by how to recover, for example **Security review: not saved. Run onboarding again.**",
     "add no readiness line and no timing line for it",
     "**Security review: saved in this branch. Reminders follow main, so this choice takes effect once the branch is merged into main; until then main's choice applies, also to this branch's pull request.**",
-    "When step 10 installed Security Review skills and a fresh Security Review preview reports `ready`, add: **The security skills are installed for your user now.**"]) {
+    "When step 10 installed Security Review skills and a fresh Security Review preview reports `ready`, add: **The security skills are installed in this checkout.**"]) {
     assert.ok(report.includes(phrase), phrase)
   }
   assert.ok(report.includes("Security review: Off — no security reminders."), "the readiness line stays")
@@ -734,15 +766,23 @@ test("security_review preview defaults on, writes nothing and reports partner re
   await assert.rejects(stat(path), { code: "ENOENT" })
 })
 
-test("security_review readiness is ready once all four partner skills are installed", async (t) => {
+test("security_review readiness counts only the current worktree's partner skills", async (t) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
   t.after(() => rm(home, { recursive: true }))
-  for (const name of SECURITY_PARTNERS) {
-    await mkdir(join(home, ".agents", "skills", name), { recursive: true })
-    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`)
+  async function install(directory) {
+    for (const name of SECURITY_PARTNERS) {
+      const path = join(directory, ".agents", "skills", name)
+      await mkdir(path, { recursive: true })
+      await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\n---\n`)
+    }
   }
+  await install(home)
   withHome(t, home)
-  const { execute } = await fixture(t)
+  const { execute, root } = await fixture(t, undefined, inLinked)
+  await install(root)
+  const preview = await security(execute, { op: "preview" })
+  assert.deepEqual(preview.readiness.missing, [...SECURITY_PARTNERS])
+  await install(preview.root)
   assert.deepEqual((await security(execute, { op: "preview" })).readiness, { state: "ready", reason: null, missing: [] })
 })
 

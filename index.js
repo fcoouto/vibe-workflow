@@ -702,7 +702,7 @@ export default {
     () => advice.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "guard_unavailable" },
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
     () => gitWorkflow.inspect(),
-    () => checkSecurityPartners(),
+    checkSecurityPartners,
     securityGate)
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
