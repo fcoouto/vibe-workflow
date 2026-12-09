@@ -1140,6 +1140,74 @@ class ReaderTest(unittest.TestCase):
         return self.openc.probe_claude_limit(self.settings, reset_at=self.now + 3600 if reset_at is None else reset_at,
                                              command=self.command, environ=self.environ)
 
+    def recheck(self, at, *, expected=None, current=lambda: True, cancelled=lambda: False, deadline=None):
+        from runtime import claude_probe
+        account = self.native.account(self.settings, at)
+        expected = expected or (account["key"], account["generation"])
+        with mock.patch("time.time", return_value=at):
+            return claude_probe.recheck(self.settings, expected=expected, current=current, cancelled=cancelled,
+                                        deadline=time.monotonic() + 8 if deadline is None else deadline,
+                                        command=self.command, environ=self.environ)
+
+    def test_claude_recheck_obeys_cache_overlap_and_preserves_omitted_meters(self):
+        self.add_models(("other", "other-current"))
+        self.baseline()
+        self.weekly_only()
+        self.data["usage"]["rate_limits"]["model_scoped"] = [
+            dict(display_name="Other", utilization=100, resets_at=iso(self.now + 3600))]
+        self.write(self.data)
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        original = self.quota_state()["record"]["meters"]
+        self.weekly_only(percent=10)
+        rates = self.data["usage"]["rate_limits"]
+        rates["model_scoped"] = []
+        rates["limits"].append(dict(kind="unknown-scope", percent=2))
+        self.write(self.data)
+        self.assertEqual(self.recheck(self.now + 59), dict(state="skipped"))
+        self.assertEqual(self.recheck(self.now + 60), dict(state="stored"))
+        self.assertEqual(self.quota_state()["record"]["meters"], original)
+        self.clear_cooldown()  # isolate the independent provider-cache boundary from attempt spacing
+        self.assertEqual(self.recheck(self.now + 61), dict(state="stored"))
+        meters = self.quota_state()["record"]["meters"]
+        self.assertFalse(meters["7d"]["exhausted"])
+        self.assertEqual(meters["family:other"], original["family:other"])
+        self.assertIsNone(self.native.exhaustion_left(self.settings, self.route, self.now + 61))
+
+    def test_claude_recheck_cancellation_after_parse_keeps_meters_and_backs_off(self):
+        self.baseline()
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        before = self.quota_state()
+        self.weekly_only(percent=5)
+        cancelled = False
+        original = self.native.claude_quota.evidence
+
+        def parse_then_cancel(*args, **kwargs):
+            nonlocal cancelled
+            result = original(*args, **kwargs)
+            cancelled = True
+            return result
+
+        at = self.now + 61
+        with mock.patch.object(self.native.claude_quota, "evidence", side_effect=parse_then_cancel):
+            self.assertEqual(self.recheck(at, cancelled=lambda: cancelled), dict(state="failed"))
+        self.assertEqual(self.quota_state(), before)
+        self.assertEqual(self.recheck(at + 299), dict(state="skipped"))
+        self.assertEqual(self.recheck(at + 300), dict(state="stored"))
+
+    def test_claude_recheck_cannot_publish_after_client_proof_is_lost(self):
+        self.baseline()
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        self.weekly_only(percent=5)
+        before = self.quota_state()
+        current = iter((True, False))
+        self.assertEqual(self.recheck(self.now + 61, current=lambda: next(current, False)), dict(state="skipped"))
+        self.assertEqual(self.quota_state(), before)
+
     def probe_requests(self):
         return [json.loads(line)["request"]["subtype"] for line in self.trace.read_text().splitlines()]
 
@@ -1374,7 +1442,7 @@ class ReaderTest(unittest.TestCase):
         @contextmanager
         def locked(*args, **kwargs):
             with lock(*args, **kwargs) as path:
-                if kwargs.get("lock") == self.native.PROBE_LOCK:
+                if kwargs.get("lock") == ".claude-limit-probe.lock":
                     clock[0] += 1
                 yield path
         with mock.patch("time.time", side_effect=lambda: clock[0]), mock.patch.object(self.storage, "_locked", locked):
