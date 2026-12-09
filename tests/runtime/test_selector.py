@@ -203,6 +203,32 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(attempts, PATHS[:2])
         self.assertEqual([item["path"] for item in kept], [PATHS[1]])
 
+    def test_go_gets_only_the_decision_time_left_after_claude(self):
+        routes = list(routing_paths.routes([model("claude-agent", "opus"), model("opencode-go", "glm-5.3-flash")]))
+        for claude_seconds, expected in ((4.0, PATHS[::2]), (10.0, PATHS[:1])):
+            with self.subTest(claude_seconds=claude_seconds):
+                source = Facts()
+                source.exhausted.update(PATHS[::2])
+                source.quota_recheck_key = lambda route: route["path"]
+                clock, attempts = [100.0], []
+
+                def recheck(route, *, deadline, **kwargs):
+                    attempts.append(route["path"])
+                    if route["path"] == PATHS[0]:
+                        clock[0] += claude_seconds
+                    else:
+                        self.assertEqual(deadline - clock[0], 6.0)
+                        source.exhausted.remove(route["path"])
+
+                source.recheck_quota = recheck
+                paused = []
+                routing_observations.eligible(routes, source, NOW, paused=paused)
+                with mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+                    reopened = routing_observations.reconsider_quota(
+                        source, paused, paused, lambda: NOW, needs_more=lambda items: int(not items))
+                self.assertEqual(attempts, expected)
+                self.assertEqual([item["path"] for item in reopened], expected[1:])
+
     def test_a_near_floor_recovery_does_not_skip_the_qualifying_plan(self):
         source = self.source
         source.exhausted.update((PATHS[1], PATHS[2]))
