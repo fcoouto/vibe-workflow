@@ -1232,9 +1232,11 @@ throwaway repositories and synthetic settings.
 - The reviewer is offline and read-only. The supply-chain collector, CodeQL database
   creation and a history scanner are coordinator-run, after approval of that exact command,
   with output outside the repository and redacted.
-- A partner skill is loaded only when its folder, after resolving links, lies inside
-  `~/.config/opencode/skills/` or `~/.agents/skills/`, and the reviewed repository supplies
-  no skill of the same name.
+- Trail of Bits guidance in a review must come from an already verified copy of
+  the official origin outside the reviewed checkout, including all references
+  read from it. Project-local installation does not establish reviewer trust.
+  Without an independently verified copy, use the built-in review. Other
+  partner skills retain the user-scope path and checkout-shadow checks.
 - With or without Smart Router, the reviewer is dispatched only on a provider and billing
   path the user already uses for this work; otherwise the coordinator asks or records the
   tier-3 review as unavailable.

@@ -48,7 +48,7 @@ test("reviewer brief carries the read-only, routing and redaction rules", async 
   hasAll(await read("references/reviewer-brief.md"), ['agent: "explore"', "smart_router_select", "reviewing", "top tier",
     "counterevidence", "confirmed", "likely", "hardening", "pre-existing", "file, line and type",
     "real credentials", "live services", "differential-review", "adversarial.md", "fp-check", "exploit code",
-    "available skills", "approved that exact run", "installed is not approval", "cannot load skills",
+    "verified `differential-review` copy", "approved that exact run", "installed is not approval", "cannot load skills",
     "Base directory for this skill:", "{baseDir}", "read tool"])
 })
 test("secrets stay out of replies and searches, and reading a changed file is allowed", async () => {
@@ -125,7 +125,7 @@ test("the reviewer stays offline and read-only; network, credential and write op
     "outside the repository", "redacted", "record the limit", "what the command sends, where it sends it and where its output goes"])
   assert.ok(!full.includes("Run each tool or partner script only after the user approves that exact run"), "no blanket approval rule")
 })
-test("a partner skill is loaded only from a user-scope install the repository does not shadow", async () => {
+test("other partner skills keep the existing user-scope shadow check", async () => {
   const brief = await flat("references/reviewer-brief.md")
   hasAll(brief, ["Before loading a partner skill", "~/.config/opencode/skills/<name>", "~/.agents/skills/<name>",
     ".opencode/skills/", ".agents/skills/", ".claude/skills/", "same name", "do not load it",
@@ -137,6 +137,15 @@ test("a partner skill is loaded only from a user-scope install the repository do
   assert.equal(brief.split("resolving links").length - 1 >= 2, true, "resolved before loading and again after")
   assert.ok(!/the place a link there points to/.test(brief), "a link to anywhere else is not trusted")
   hasAll(await flat("references/full-review.md"), ["before loading", "reviewer-brief.md"])
+})
+test("Trail of Bits review guidance comes from a verified official copy outside the checkout", async () => {
+  const brief = await flat("references/reviewer-brief.md")
+  hasAll(brief, ["https://github.com/trailofbits/skills", "outside the reviewed checkout",
+    "read the skill and its references from that same verified copy",
+    "Do not native-load a Trail of Bits skill by ID during review",
+    "If there is no verified copy, use the built-in review",
+    "no install or download during review"])
+  hasAll(await flat("references/full-review.md"), ["ignored project copies", "verified official copy", "built-in review"])
 })
 test("pull request text carries location and class only, whatever the repository's visibility", async () => {
   const ship = await flat("references/ship-check.md")

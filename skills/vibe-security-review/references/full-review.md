@@ -51,7 +51,9 @@ alone on a small project.
 ## Optional partners
 
 Never install a tool during a review. Check where each partner skill comes from
-before loading it, as [reviewer-brief.md](reviewer-brief.md) describes. When a
+before loading it, as [reviewer-brief.md](reviewer-brief.md) describes. For Trail
+of Bits, do not use ignored project copies. Use a verified official copy from
+outside the reviewed checkout, or use the built-in review. When a
 partner skill is skipped (not installed, an untrusted location, or a repository
 skill of the same name), name it under the review's limits, in the report and
 in the pull request's `Security` section if there is one.
