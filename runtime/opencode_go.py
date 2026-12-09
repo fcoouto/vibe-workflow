@@ -200,20 +200,23 @@ def active(meters, now, *, original=None):
 
 def _attempts(path):
     if not os.path.lexists(path):
-        return {}
+        return {}, False
     record = storage._read(path)
     accounts = record.get('accounts')
-    if set(record) != {'version', 'accounts'} or type(accounts) is not dict or len(accounts) > MAX_ACCOUNTS \
+    overflow = record.get('overflow', False)
+    if set(record) - {'version', 'accounts', 'overflow'} or type(overflow) is not bool \
+            or type(accounts) is not dict or len(accounts) > MAX_ACCOUNTS \
              or any(not continuity._hex(key) or type(value) is not dict or set(value) != {'at', 'ok', 'refused'}
                     or not routing._amount(value['at']) or type(value['ok']) is not bool
                     or type(value['refused']) is not bool or value['refused'] and value['ok']
                     for key, value in accounts.items()):
         raise storage.StorageError('observation_store_invalid')
-    return accounts
+    return accounts, overflow
 
 
 def refused(settings_path, key):
-    return _attempts(Path(settings_path).parent / ATTEMPTS).get(key, {}).get('refused', False)
+    accounts, overflow = _attempts(Path(settings_path).parent / ATTEMPTS)
+    return accounts.get(key, {}).get('refused', overflow)
 
 
 @contextmanager
@@ -227,11 +230,23 @@ def guard(settings_path, key, deadline, *, cancelled):
         def waiting(value):
             return now - value['at'] < (SPACING if value['ok'] else processes.FAILURE_BACKOFF)
 
-        live = {k: v for k, v in _attempts(path).items() if v['refused'] or waiting(v)}
-        previous = live.get(key)
-        if previous is not None and waiting(previous) or previous is None and len(live) >= MAX_ACCOUNTS:
+        accounts, overflow = _attempts(path)
+        previous = accounts.get(key)
+        if previous is not None and waiting(previous):
             yield None
             return
+        if previous is None and len(accounts) >= MAX_ACCOUNTS:
+            expired = {k: entry for k, entry in accounts.items() if not waiting(entry)}
+            if not expired:
+                yield None
+                return
+            oldest = min(expired, key=lambda k: (expired[k]['refused'], expired[k]['at']))
+            # An evicted refusal makes an untracked binding require fresh entitlement proof.
+            evicted = accounts.pop(oldest)
+            overflow = overflow or evicted['refused']
+
+        def persist(**options):
+            storage._write(path, dict(version=1, accounts=accounts, overflow=overflow), **options)
 
         @contextmanager
         def reserve():
@@ -240,9 +255,9 @@ def guard(settings_path, key, deadline, *, cancelled):
                     raise storage.StorageError('go_recheck_expired')
 
             started = int(time.time())
-            denied = previous is not None and previous['refused']
-            live[key] = dict(at=started, ok=False, refused=denied)
-            storage._write(path, dict(version=1, accounts=live), before_replace=verify)
+            denied = previous['refused'] if previous is not None else overflow
+            accounts[key] = dict(at=started, ok=False, refused=denied)
+            persist(before_replace=verify)
 
             completed_start = None
 
@@ -258,10 +273,10 @@ def guard(settings_path, key, deadline, *, cancelled):
                 yield finish, refuse
             finally:
                 ok = completed_start is not None
-                live[key] = dict(at=completed_start if ok else max(started, int(time.time())), ok=ok,
-                                 refused=denied and not ok)
+                accounts[key] = dict(at=completed_start if ok else max(started, int(time.time())), ok=ok,
+                                     refused=denied and not ok)
                 try:
-                    storage._write(path, dict(version=1, accounts=live))
+                    persist()
                 except (OSError, ValueError):
                     pass  # The failed-by-default reservation still holds.
 

@@ -1040,6 +1040,40 @@ class ReaderTest(unittest.TestCase):
                 self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
                 start += 720
 
+    def test_go_full_refusal_table_admits_a_fresh_binding_without_forgetting_denials(self):
+        names = [f"DENIED-SYNTHETIC-{i}" for i in range(8)]
+        for i, secret in enumerate(names):
+            credential = dict(id="invented-key", value=dict(key=secret))
+            key = self.openc._go_key((credential, "invented-account", "invented-org"))
+            with mock.patch("time.time", return_value=self.now + i * 301):
+                with self.go.guard(self.settings, key, time.monotonic() + 10, cancelled=lambda: False) as reserve:
+                    with reserve() as (_, refuse):
+                        refuse()
+
+        at = self.now + 8 * 301
+        with mock.patch("time.time", return_value=at):
+            self.assertEqual(self.opencode("go", key="NINTH-SYNTHETIC")["state"], "stored")
+            self.assertEqual(self.go_requests, ["NINTH-SYNTHETIC"])
+            proof = self.openc.billing_fact(self.settings, self.go_route, at)
+            self.assertIsNotNone(proof)
+            self.assertEqual(self.openc.quota_problem(self.settings, self.go_route, at), "quota_exhausted")
+        at += 60
+        with mock.patch.object(self.openc, "_go_request", return_value=dict(
+                usage={"weekly": go_meter(self.now + 3600, 5)})):
+            self.go_recheck(at)
+        self.assertEqual(self.openc.billing_fact(self.settings, self.go_route, at), proof)
+        self.assertIsNone(self.openc.quota_problem(self.settings, self.go_route, at))
+
+        with mock.patch("time.time", return_value=at):
+            attempts = self.settings.parent / self.go.ATTEMPTS
+            with self.storage._locked(attempts, lock=self.go.LOCK):
+                self.opencode("go", key=names[0], force=True)
+                self.assertEqual(self.go_requests, [])
+                self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, at))
+            self.opencode("go", key=names[0], force=True, usage={})
+            self.assertEqual(self.go_requests, [names[0]])
+            self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, at))
+
     def test_go_rotation_during_final_provider_proof_cannot_publish_old_meters(self):
         start = self.now
         with mock.patch("time.time", return_value=start):
