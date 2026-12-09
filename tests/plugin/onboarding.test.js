@@ -396,6 +396,8 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     if (field("Header") === "Creative Tim UI") {
       assert.equal(groups[0][0][1], "Leave it out (Default)")
       assert.equal(groups[1][0][1], "Keep it on (Current)")
+      assert.match(groups[0][1][2], /install.*if missing/i)
+      assert.match(groups[1][0][2], /install.*if missing/i)
     } else {
       assert.match(groups[0][0][1], /\(Recommended\)$/, field("Header"))
       for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
@@ -496,7 +498,7 @@ test("security review onboarding pins install safeguards and readiness", async (
     "Security review: On · Ready — four Trail of Bits skills installed.",
     "Security review: On · Setup needed — missing: <names>.",
     "Security review: On · Setup needed — the home folder is inside this project."]) assert.ok(flat.includes(phrase), phrase)
-  assert.match(flat, /except for question 6's install step 10/)
+  assert.match(flat, /run step 10 for either eligible install/)
   assert.doesNotMatch(text, /Do not install anything,|Security review applies it first/)
 })
 
@@ -506,7 +508,7 @@ test("the install step pins the whole command, a home outside the project and an
   assert.match(install, /^10\. Install: /)
   // The whole command, upstream included, inside the install step and nowhere else in the procedure.
   assert.ok(install.includes(`\`${INSTALL}\``), "complete install command")
-  assert.equal(text.split("npx").length, 2)
+  assert.equal(text.split("npx").length, 3)
   assert.equal(text.split("trailofbits").length, 2)
   for (const phrase of ["only when all of these hold in this run",
     "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
@@ -524,6 +526,20 @@ test("the install step pins the whole command, a home outside the project and an
   assert.ok(install.indexOf("printf '%s'") < install.indexOf('cd "$HOME"'), "the original value is checked before it is resolved")
   assert.doesNotMatch(install, /cd ~/)
   assert.ok(stepOf(text, 11).includes("Security review: On · Setup needed — the home folder could not be confirmed."))
+})
+
+test("Creative Tim installs only after a saved opt-in and verified absence", async (t) => {
+  const text = await procedure(t)
+  const install = stepOf(text, 10)
+  const command = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui -g -a opencode -y"
+  assert.ok(install.includes(`\`${command}\``), "complete single-skill install command")
+  assert.ok(stepOf(text, 7).includes("run step 10 for either eligible install"))
+  assert.match(install, /answered question 7 with Turn it on or Keep it on/)
+  assert.match(install, /`creative_tim_ui` apply returned `saved` or `unchanged` with `enabled` `true`, or step 7 found Nothing to change/)
+  assert.match(install, /fresh `creative_tim_ui` preview, with no `enabled`, .*`previous_enabled` is `true` .*`reason` is `skill_missing`/)
+  assert.ok(install.indexOf('cd "$HOME"') < install.indexOf(command))
+  assert.match(install.slice(install.indexOf(command)), /After the attempt, preview `creative_tim_ui` again/)
+  assert.match(stepOf(text, 11), /installed for your user now/)
 })
 
 test("the security review is applied with the answered value, and an unsaved OFF stops later saves", async (t) => {

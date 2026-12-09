@@ -47,3 +47,14 @@ test("procedure keeps the approval, Python-first and backup rules", async () => 
   assert.ok(!procedure.includes("skills.sh"))
   assert.ok(!procedure.includes("npx skills add"))
 })
+
+test("optional Creative Tim repair needs individual approval and native discovery", async () => {
+  const [, skill] = await registered()
+  const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
+  const flat = procedure.replace(/\s+/g, " ")
+  assert.match(flat, /out of the general install list/)
+  assert.match(flat, /approve `creative-tim-ui` by name/)
+  assert.match(flat, /check native discovery before and after/)
+  assert.match(flat, /`location\[directory\]` set to the absolute workspace path/)
+  assert.match(flat, /verify the response's `location\.directory` matches/i)
+})

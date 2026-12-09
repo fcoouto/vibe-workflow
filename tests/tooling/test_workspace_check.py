@@ -417,8 +417,8 @@ class MainTest(unittest.TestCase):
     def test_shipped_partners_json_is_valid(self):
         shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
         ids = [p["id"] for p in shipped["partners"]]
-        self.assertEqual(ids, ["superpowers", "ponytail", "caveman", "impeccable", "vercel-react-best-practices", "context7", "rtk",
-                               "graphify-cli", "graphify-skill", "git", "gh", "python"])
+        self.assertEqual(ids, ["superpowers", "ponytail", "caveman", "impeccable", "vercel-react-best-practices",
+                               "creative-tim-ui", "context7", "rtk", "graphify-cli", "graphify-skill", "git", "gh", "python"])
         for partner in shipped["partners"]:
             self.assertTrue(partner["why"] and partner["docs"].startswith("https://"), partner["id"])
             upstream = partner["upstream"]
@@ -440,6 +440,27 @@ class MainTest(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
             self.assertEqual(self.check.judge(partner, {}, env)["state"], state)
+
+    def test_creative_tim_is_visible_without_blocking_workspace_readiness(self):
+        skill_id = "creative-tim-ui"
+        shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
+        partner = next((p for p in shipped["partners"] if p["id"] == skill_id), None)
+        self.assertIsNotNone(partner, "Creative Tim is a workspace partner")
+        self.assertEqual(partner["docs"], "https://skills.sh/creativetimofficial/ui/creative-tim-ui")
+        self.partners.write_text(json.dumps({"version": 1, "partners": [partner]}))
+        env = self.check.Env(home=self.home, run=lambda argv: self.fail("unexpected command"),
+                             fetch=lambda url: self.fail("unexpected network"))
+        for expected in ("missing", "ready"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = self.check.main(["--partners", str(self.partners), "--json"], env)
+            row, = json.loads(out.getvalue())["rows"]
+            self.assertEqual((code, row["id"], row["state"], row["optional"]), (0, skill_id, expected, True))
+            if expected == "missing":
+                self.assertIn("missing (optional)", self.run_main()[1])
+                folder = self.config_dir / "skills" / skill_id
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text("---\nname: creative-tim-ui\n---\n")
 
     def test_shared_folder_alone_makes_a_skill_partner_ready(self):
         partner = {"id": "differential", "why": "Review.", "docs": "https://x.test",

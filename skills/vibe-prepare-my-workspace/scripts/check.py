@@ -253,8 +253,11 @@ def _shown(raw):
 
 def judge(partner, config, env):
     def row(state, reason=None, installed=None, upstream=None):
-        return {"id": partner["id"], "state": state, "installed": installed, "upstream": upstream,
-                "why": partner["why"], "reason": reason}
+        result = {"id": partner["id"], "state": state, "installed": installed, "upstream": upstream,
+                  "why": partner["why"], "reason": reason}
+        if partner.get("optional") is True:
+            result["optional"] = True
+        return result
 
     raw, machine = None, partner.get("machine")
     if machine:
@@ -321,6 +324,7 @@ def _load_config(home):
 
 def _table(rows):
     columns = ("id", "state", "installed", "upstream", "reason")
+    rows = [{**row, "state": f"{row['state']} (optional)"} if row.get("optional") else row for row in rows]
     cells = [columns] + [tuple(str(row[c] or "-") for c in columns) for row in rows]
     widths = [max(len(line[i]) for line in cells) for i in range(len(columns))]
     return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip() for line in cells)
@@ -336,7 +340,7 @@ def main(argv=None, env=None):
     config = _load_config(env.home)
     rows = [judge(partner, config, env) for partner in partners]
     print(json.dumps({"client": "opencode", "rows": rows}, indent=2) if args.json else _table(rows))
-    return exit_code([row["state"] for row in rows])
+    return exit_code([row["state"] for row in rows if not row.get("optional")])
 
 
 if __name__ == "__main__":
