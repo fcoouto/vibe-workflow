@@ -600,6 +600,12 @@ exhausted meter can still block the route. `quota_retry_at` reports the
 first known expiry of a confirmed blocking meter. Synthetic CLI tests cover
 same-request recovery and cancellation of the owned child.
 
+The Go adapter verifies the active key, Console account and workspace, and
+provider endpoint before reading usage and again before publication. It shares
+the usage guard with normal account proof acquisition. A newer healthy row only
+clears its own meter. Synthetic fixtures cover selection and both council paths,
+partial replies, rotation, contention, cancellation and deadline expiry.
+
 ## Context instructions on claude-agent: what is known
 
 Read from OpenCode 2.3.2's code: the `claude-agent` provider registers its own

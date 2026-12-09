@@ -908,6 +908,86 @@ class ReaderTest(unittest.TestCase):
                     read.assert_called_once()
                 self.assertEqual(self.openc._account(self.settings, "go", at), before)
 
+    def test_go_monthly_recovery_fills_a_named_seat_without_renewing_billing(self):
+        fixtures = importlib.import_module("tests.runtime.test_selector")
+        start = self.now
+        with mock.patch("time.time", return_value=start):
+            self.opencode("go", usage={"monthly": go_meter(start + 3600, 100, "rate-limited")})
+        mark = self.openc.billing_fact(self.settings, self.go_route, start)
+        at = start + 60
+        with mock.patch("time.time", return_value=at), \
+                mock.patch.object(self.openc, "default_command", return_value=self.command), \
+                mock.patch.object(self.openc, "_go_request", return_value=dict(
+                    usage={"monthly": go_meter(start + 3600, 5)})) as native:
+            answer = self.council.roster(dict(v=1, models=[fixtures.model("opencode-go", "glm-5.3-flash")]),
+                                        state_dir=self.settings.parent)
+            self.assertEqual(answer["seats"][0]["status"], "ok", answer)
+            native.assert_called_once()
+        self.assertIs(answer["admission"], False)
+        self.assertNotIn("quota_retry_at", answer)
+        self.assertEqual(self.openc.billing_fact(self.settings, self.go_route, at), mark)
+
+    def test_go_pick_and_automatic_seat_start_one_read_only_for_the_missing_route(self):
+        fixtures = importlib.import_module("tests.runtime.test_selector")
+        start = self.now
+        fetch = fixtures.Fetch(fixtures.BODY3)
+        models = [fixtures.model("opencode-go", "glm-5.3-flash")]
+        for offset, choose in (
+            (0, lambda: fixtures.select(dict(v=2, work_kind="implementation", task=fixtures.TASK, models=models),
+                                          state_dir=self.settings.parent, fetch=fetch)),
+            (180, lambda: self.council.pick(dict(v=1, count=1, models=models),
+                                            state_dir=self.settings.parent, fetch=fetch)),
+        ):
+            at = start + offset
+            with self.subTest(offset=offset), mock.patch("time.time", return_value=at):
+                self.opencode("go", force=True, usage={"monthly": go_meter(start + 3600, 100, "rate-limited")})
+            with mock.patch("time.time", return_value=at + 60), \
+                    mock.patch.object(self.openc, "default_command", return_value=self.command), \
+                    mock.patch.object(self.openc, "_go_request", return_value=dict(
+                        usage={"monthly": go_meter(start + 3600, 5)})) as native:
+                first, second = choose(), choose()
+                for answer in (first, second):
+                    picked = answer.get("route") or next(iter(answer.get("seats", [])), {})
+                    self.assertEqual(picked.get("provider"), "opencode-go", answer)
+                    self.assertNotIn("_quota_evidence", picked)
+                native.assert_called_once()
+
+    def test_go_reports_first_retry_time_while_omitted_monthly_meter_still_blocks(self):
+        fixtures = importlib.import_module("tests.runtime.test_selector")
+        start = self.now
+        with mock.patch("time.time", return_value=start):
+            self.opencode("go", usage={"weekly": go_meter(start + 120, 100, "rate-limited"),
+                                       "monthly": go_meter(start + 3600, 100, "rate-limited")})
+        models = [fixtures.model("opencode-go", "glm-5.3-flash")]
+        with mock.patch("time.time", return_value=start + 60), \
+                mock.patch.object(self.openc, "default_command", return_value=self.command), \
+                mock.patch.object(self.openc, "_go_request", return_value=dict(
+                    usage={"rolling": go_meter(start + 600, 5),
+                           "monthly": dict(status="ok", percent=100, resetsAt=iso(start + 3600))})) as native:
+            answer = self.council.roster(dict(v=1, models=models), state_dir=self.settings.parent)
+            self.assertEqual(answer["seats"][0]["status"], "quota_exhausted")
+            self.assertEqual(answer["quota_retry_at"], start + 120)
+            native.assert_called_once()
+        source = self.observations.LocalSource(self.settings)
+        self.assertEqual(source.quota_retry_at(self.go_route, start + 120), start + 3600)
+
+    def test_go_missing_or_future_confirmation_cannot_reopen_a_withheld_route(self):
+        start = self.now
+        at = start + 60
+        with mock.patch("time.time", return_value=start):
+            self.opencode("go", usage={"monthly": go_meter(start + 3600, 100, "rate-limited")})
+        source = self.observations.LocalSource(self.settings)
+        route = dict(self.go_route, path="opencode-go-subscription")
+        paused = []
+        self.observations.eligible([route], source, at, paused=paused)
+        self.assertEqual(len(paused), 1)
+        for meters in ({}, {"monthly": dict(exhausted=False, observed_at=at + 1, reset_at=start + 3600)}):
+            with self.subTest(meters=meters):
+                self.openc._transition(self.settings, "go", lambda part: dict(
+                    go_quota=dict(part["go_quota"], meters=meters)))
+                fact = source.billing(route, at)
+                self.assertEqual(source.rechecked_quota(paused[0], at, fact), "quota_exhausted")
+
     def test_go_entitlement_refusal_is_not_subscription_billing_proof(self):
         with mock.patch("time.time", return_value=self.now):
             self.opencode("go")

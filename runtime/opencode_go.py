@@ -172,9 +172,16 @@ def merge(previous, reading, now, *, strictly_newer=False):
     return found
 
 
-def active(meters, now):
-    return {name: meters[name] for name in WINDOWS if valid(name, meters.get(name)) and meters[name]['exhausted']
-            and meters[name]['observed_at'] <= now < meters[name]['reset_at']}
+def active(meters, now, *, original=None):
+    remaining = {name: meters[name] for name in WINDOWS if valid(name, meters.get(name)) and meters[name]['exhausted']
+                 and meters[name]['observed_at'] <= now < meters[name]['reset_at']}
+    # A withheld route stays blocked if its original meter disappears without newer evidence.
+    for name, prior in (original or {}).items():
+        latest = meters.get(name)
+        if now < prior['reset_at'] and (not valid(name, latest)
+                                       or not prior['observed_at'] < latest['observed_at'] <= now):
+            remaining[name] = prior
+    return remaining
 
 
 def _attempts(path):

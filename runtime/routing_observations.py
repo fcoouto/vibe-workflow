@@ -34,7 +34,7 @@ class LocalSource:
     def quota_recheck_key(self, route):
         from runtime import opencode_account
         family = opencode_account.family(route)
-        return family if family in ('chatgpt', 'claude') else None
+        return family if family in ('chatgpt', 'claude', 'go') else None
 
     def recheck_quota(self, route, *, marker, deadline, cancelled):
         from runtime import claude_probe, claude_usage, opencode_account
@@ -44,6 +44,9 @@ class LocalSource:
         if family == 'chatgpt':
             return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=marker,
                                                           deadline=deadline, cancelled=cancelled)
+        if family == 'go':
+            return opencode_account.recheck_go_quota(self.settings_path, route, marker=marker,
+                                                      deadline=deadline, cancelled=cancelled)
         if family != 'claude':
             return None
 
@@ -63,12 +66,15 @@ class LocalSource:
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'], rechecked=True)
 
     def quota_recheck_evidence(self, route, now, fact):
-        from runtime import claude_usage, opencode_account
-        if self.quota_recheck_key(route) != 'claude':
+        from runtime import claude_usage, opencode_account, opencode_go
+        family = self.quota_recheck_key(route)
+        if family not in ('claude', 'go'):
             return ()
-        current = opencode_account._account(self.settings_path, 'claude', now)
-        if current is None or opencode_account._producer('claude', current) != fact['producer']:
+        current = opencode_account._account(self.settings_path, family, now)
+        if current is None or opencode_account._producer(family, current) != fact['producer']:
             return None
+        if family == 'go':
+            return opencode_go.active(current['go_quota'], now) or None
         bound, meters = claude_usage._bound_exhaustion(self.settings_path, route, now, current['native'], capture=True)
         return meters if bound and meters else None
 

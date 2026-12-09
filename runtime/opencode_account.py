@@ -690,10 +690,10 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, ea
         if found is None:
             return None, None
         if name == 'go':
-            meters = found['go_quota']
+            meters = opencode_go.active(found['go_quota'], now,
+                                        original=route.get('_quota_evidence') if rechecked else None)
             boundary = min if earliest else max
-            left = boundary((meter['reset_at'] - now for meter in opencode_go.active(meters, now).values()),
-                            default=None)
+            left = boundary((meter['reset_at'] - now for meter in meters.values()), default=None)
             return (EXHAUSTED, left) if left is not None else (None, None)
         bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'],
                                                     required=rechecked, earliest=earliest,
