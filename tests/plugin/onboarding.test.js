@@ -109,7 +109,7 @@ test("apply checks snapshot and keeps existing opt-out and unknown fields", asyn
 
 test("Creative Tim defaults off and enables project policy separately from workspace availability", async (t) => {
   let data = [], lookups = 0
-  const { execute, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
+  const { execute, root, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
     ctx.skill.list = async () => { lookups++; return { data } }
   })
   const request = (input) => execute({ feature: "creative_tim_ui", ...input })
@@ -122,9 +122,19 @@ test("Creative Tim defaults off and enables project policy separately from works
   assert.equal(saved.state, "saved")
   assert.equal(saved.readiness.state, "setup_needed")
   assert.equal(assertCalls.length, 1)
-  data = [{ id: "creative-tim-ui", description: "Creative Tim UI", autoinvoke: false }]
-  assert.equal((await request({ op: "preview" })).readiness.state, "setup_needed")
-  data = [{ id: "creative-tim-ui", description: "Creative Tim UI" }]
+  const folder = join(root, ".agents", "skills", "creative-tim-ui")
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "vibe-global-skill-")))
+  t.after(() => rm(outside, { recursive: true }))
+  const globalPath = join(outside, "SKILL.md")
+  await writeFile(globalPath, "---\nname: creative-tim-ui\n---\n")
+  data = [{ id: "creative-tim-ui", description: "Creative Tim UI", path: globalPath }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_missing")
+  await mkdir(folder, { recursive: true })
+  const local = join(folder, "SKILL.md")
+  await writeFile(local, "---\nname: creative-tim-ui\n---\n")
+  data = [{ ...data[0], path: local, autoinvoke: false }]
+  assert.equal((await request({ op: "preview" })).readiness.reason, "skill_not_advertised")
+  data[0].autoinvoke = true
   const ready = await request({ op: "preview" })
   assert.equal(ready.previous_enabled, true)
   assert.equal(ready.readiness.state, "ready")
@@ -345,6 +355,23 @@ test("git workflow can save locally but reports unavailable when main cannot be 
   const file = JSON.parse(await readFile(join(root, "linked", ".vibe-workflow", "settings.json"), "utf8"))
   assert.deepEqual(file.features, [{ git_workflow: choice }])
   assert.equal((await prefs(execute, { op: "inspect" })).state, "blocked")
+})
+
+test("Creative Tim inspect reports main's opt-in without changing the checkout", async (t) => {
+  const { execute, write, root, assertCalls } = await fixture(t, undefined, inLinked)
+  const folder = join(root, "linked", ".vibe-workflow")
+  await mkdir(folder)
+  await writeFile(join(folder, "settings.json"), JSON.stringify({
+    version: 1, features: [{ creative_tim_ui: { enabled: true } }],
+  }))
+  await write({ version: 1, features: [{ creative_tim_ui: { enabled: false } }] })
+  const feature = "creative_tim_ui"
+  assert.equal((await execute({ op: "preview", feature })).previous_enabled, true)
+  assert.deepEqual(await execute({ op: "inspect", feature }),
+    { client: "opencode", state: "off", reason: null, enabled: false })
+  await write({ version: 1, features: [{ creative_tim_ui: { enabled: true } }] })
+  assert.equal((await execute({ op: "inspect", feature })).enabled, true)
+  assert.equal(assertCalls.length, 0)
 })
 
 test("Creative Tim reports a local-only save when the canonical checkout is unavailable", async (t) => {
@@ -734,15 +761,23 @@ test("security_review preview defaults on, writes nothing and reports partner re
   await assert.rejects(stat(path), { code: "ENOENT" })
 })
 
-test("security_review readiness is ready once all four partner skills are installed", async (t) => {
+test("security_review readiness counts only the current worktree's partner skills", async (t) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-home-")))
   t.after(() => rm(home, { recursive: true }))
-  for (const name of SECURITY_PARTNERS) {
-    await mkdir(join(home, ".agents", "skills", name), { recursive: true })
-    await writeFile(join(home, ".agents", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`)
+  async function install(directory) {
+    for (const name of SECURITY_PARTNERS) {
+      const path = join(directory, ".agents", "skills", name)
+      await mkdir(path, { recursive: true })
+      await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\n---\n`)
+    }
   }
+  await install(home)
   withHome(t, home)
-  const { execute } = await fixture(t)
+  const { execute, root } = await fixture(t, undefined, inLinked)
+  await install(root)
+  const preview = await security(execute, { op: "preview" })
+  assert.deepEqual(preview.readiness.missing, [...SECURITY_PARTNERS])
+  await install(preview.root)
   assert.deepEqual((await security(execute, { op: "preview" })).readiness, { state: "ready", reason: null, missing: [] })
 })
 

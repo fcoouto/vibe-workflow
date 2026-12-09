@@ -5,7 +5,7 @@ import { join, relative } from "node:path"
 import { test } from "node:test"
 import { SECURITY_PARTNERS, checkSecurityPartners } from "../../src/security-partners.js"
 
-const OPENCODE = [".config", "opencode", "skills"]
+const OPENCODE = [".opencode", "skills"]
 const SHARED = [".agents", "skills"]
 
 async function tempDir(t) {
@@ -35,13 +35,13 @@ test("the four Trail of Bits skills are named in the required order", () => {
 test("all four skills in the shared folder are ready", async (t) => {
   const home = await tempDir(t)
   await installAll(home)
-  assert.deepEqual(await checkSecurityPartners({ home }), { state: "ready", reason: null, missing: [] })
+  assert.deepEqual(await checkSecurityPartners(home), { state: "ready", reason: null, missing: [] })
 })
 
 test("an absent skill is reported as missing", async (t) => {
   const home = await tempDir(t)
   await installAll(home, SHARED, ["sharp-edges"])
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges"]))
+  assert.deepEqual(await checkSecurityPartners(home), missingOf(["sharp-edges"]))
 })
 
 test("a SKILL.md directory or an empty folder does not count", async (t) => {
@@ -49,7 +49,7 @@ test("a SKILL.md directory or an empty folder does not count", async (t) => {
   await installAll(home, SHARED, ["sharp-edges", "agentic-actions-auditor"])
   await mkdir(join(home, ...SHARED, "sharp-edges", "SKILL.md"), { recursive: true })
   await mkdir(join(home, ...SHARED, "agentic-actions-auditor"))
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges", "agentic-actions-auditor"]))
+  assert.deepEqual(await checkSecurityPartners(home), missingOf(["sharp-edges", "agentic-actions-auditor"]))
 })
 
 test("a link inside the OpenCode root into the shared root counts", async (t) => {
@@ -58,7 +58,7 @@ test("a link inside the OpenCode root into the shared root counts", async (t) =>
   await install(home, SHARED, "dr-target", "---\nname: differential-review\n---\n")
   await mkdir(join(home, ...OPENCODE), { recursive: true })
   await symlink(join(home, ...SHARED, "dr-target"), join(home, ...OPENCODE, "differential-review"), "dir")
-  assert.deepEqual(await checkSecurityPartners({ home }), { state: "ready", reason: null, missing: [] })
+  assert.deepEqual(await checkSecurityPartners(home), { state: "ready", reason: null, missing: [] })
 })
 
 test("an empty, unreadable or misnamed SKILL.md does not count", async (t) => {
@@ -70,14 +70,14 @@ test("an empty, unreadable or misnamed SKILL.md does not count", async (t) => {
     const home = await tempDir(t)
     await installAll(home, SHARED, ["sharp-edges"])
     await install(home, SHARED, "sharp-edges", document)
-    assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges"]), label)
+    assert.deepEqual(await checkSecurityPartners(home), missingOf(["sharp-edges"]), label)
   }
   if (process.getuid?.() === 0) return
   const home = await tempDir(t)
   await installAll(home)
   const path = join(home, ...SHARED, "sharp-edges", "SKILL.md")
   await chmod(path, 0o000)
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges"]), "unreadable")
+  assert.deepEqual(await checkSecurityPartners(home), missingOf(["sharp-edges"]), "unreadable")
 })
 
 // Readiness of a home whose sharp-edges document is `document`, the other three skills being valid.
@@ -85,7 +85,7 @@ async function withDocument(t, document) {
   const home = await tempDir(t)
   await installAll(home, SHARED, ["sharp-edges"])
   await install(home, SHARED, "sharp-edges", document)
-  return checkSecurityPartners({ home })
+  return checkSecurityPartners(home)
 }
 const READY = { state: "ready", reason: null, missing: [] }
 
@@ -132,13 +132,11 @@ test("only the first 8 KiB are read: a large body counts, a header that closes l
   assert.deepEqual(await withDocument(t, `${fits}body\n`), READY, "a header that closes exactly at 8 KiB")
 })
 
-test("a home that is not an absolute path reports every skill missing", async (t) => {
+test("a relative checkout path reports every skill missing", async (t) => {
   const home = await tempDir(t)
   await installAll(home)
   const below = relative(process.cwd(), home)
-  assert.deepEqual(await checkSecurityPartners({ home: below }), missingOf([...SECURITY_PARTNERS]))
-  await withHome(t, below)
-  assert.deepEqual(await checkSecurityPartners(), missingOf([...SECURITY_PARTNERS]), "from os.homedir()")
+  assert.deepEqual(await checkSecurityPartners(below), missingOf([...SECURITY_PARTNERS]))
 })
 
 test("a folder linked to a directory outside both roots does not count", async (t) => {
@@ -146,7 +144,7 @@ test("a folder linked to a directory outside both roots does not count", async (
   await installAll(home, SHARED, ["sharp-edges"])
   await install(outside, [], "sharp-edges")
   await symlink(join(outside, "sharp-edges"), join(home, ...SHARED, "sharp-edges"), "dir")
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["sharp-edges"]))
+  assert.deepEqual(await checkSecurityPartners(home), missingOf(["sharp-edges"]))
 })
 
 test("a SKILL.md linked to a file outside both roots does not count", async (t) => {
@@ -156,12 +154,12 @@ test("a SKILL.md linked to a file outside both roots does not count", async (t) 
   const folder = join(home, ...SHARED, "supply-chain-risk-auditor")
   await rm(join(folder, "SKILL.md"))
   await symlink(join(outside, "SKILL.md"), join(folder, "SKILL.md"))
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf(["supply-chain-risk-auditor"]))
+  assert.deepEqual(await checkSecurityPartners(home), missingOf(["supply-chain-risk-auditor"]))
 })
 
-test("a home that does not exist reports every skill missing without throwing", async (t) => {
+test("a checkout that does not exist reports every skill missing without throwing", async (t) => {
   const home = join(await tempDir(t), "missing")
-  assert.deepEqual(await checkSecurityPartners({ home }), missingOf([...SECURITY_PARTNERS]))
+  assert.deepEqual(await checkSecurityPartners(home), missingOf([...SECURITY_PARTNERS]))
 })
 
 async function withHome(t, home) {
@@ -170,21 +168,28 @@ async function withHome(t, home) {
   t.after(() => { if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous })
 }
 
-test("invalid options or home report every skill missing without throwing", async (t) => {
+test("an invalid checkout reports every skill missing without throwing", async (t) => {
   const home = await tempDir(t)
   await installAll(home)
   await withHome(t, home)
-  for (const options of [null, 42, { home: null }, { home: 42 }, { home: "" }]) {
+  for (const options of [undefined, null, 42, {}, ""]) {
     assert.deepEqual(await checkSecurityPartners(options), missingOf([...SECURITY_PARTNERS]), JSON.stringify(options))
   }
 })
 
-test("no options or no home uses os.homedir()", async (t) => {
-  const home = await tempDir(t)
+test("user and sibling copies do not count for this checkout, including through a linked root", async (t) => {
+  const home = await tempDir(t), checkout = await tempDir(t), sibling = await tempDir(t)
   await installAll(home)
+  await installAll(sibling)
   await withHome(t, home)
-  const ready = { state: "ready", reason: null, missing: [] }
-  assert.deepEqual(await checkSecurityPartners(), ready)
-  assert.deepEqual(await checkSecurityPartners({}), ready)
-  assert.deepEqual(await checkSecurityPartners({ home: undefined }), ready)
+  assert.deepEqual(await checkSecurityPartners(home), missingOf([...SECURITY_PARTNERS]))
+  await symlink(join(sibling, ".agents"), join(checkout, ".agents"), "dir")
+  assert.deepEqual(await checkSecurityPartners(checkout), missingOf([...SECURITY_PARTNERS]))
+})
+
+test("two distinct local copies do not count as one ready security skill", async (t) => {
+  const checkout = await tempDir(t)
+  await installAll(checkout)
+  await install(checkout, OPENCODE, "sharp-edges")
+  assert.deepEqual(await checkSecurityPartners(checkout), missingOf(["sharp-edges"]))
 })

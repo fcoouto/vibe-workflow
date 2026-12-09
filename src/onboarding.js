@@ -67,23 +67,27 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
           const { state, reason, enabled, ship_check } = await securityGate()
           return output({ state, reason, enabled, ship_check })
         }
+        if (feature === "creative_tim_ui") {
+          const { state, reason, enabled } = await project.inspect()
+          return output({ state, reason, enabled: enabled ?? null })
+        }
         if (!prefs) return output(blocked("invalid_request"))
         const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()
         return output({ state, reason, enabled, agent_merge, worktree_cleanup })
       }
       const values = prefs ? Object.fromEntries(["enabled", "agent_merge", "worktree_cleanup"].filter((key) => key in request)
         .map((key) => [key, request[key]])) : request.enabled
-      const ready = async (enabled, allowFetch) => {
+      const ready = async (enabled, allowFetch, root) => {
         if (!enabled) return { state: "off", reason: null }
         if (prefs) {
           const { reason } = await inspectGitWorkflow()
           return reason === "project_root_unavailable" ? { state: "setup_needed", reason } : prGuard()
         }
-        if (feature === "security_review") return securityGuard()
+        if (feature === "security_review") return securityGuard(root)
         if (feature === "creative_tim_ui") {
           const canonical = await project.inspect()
           return canonical.state === "blocked"
-            ? { state: "setup_needed", reason: canonical.reason } : creativeTimReadiness(ctx)
+            ? { state: "setup_needed", reason: canonical.reason } : creativeTimReadiness(ctx, root)
         }
         return feature === "session_titles" ? titlesGuard() : checkSetup(signal, allowFetch)
       }
@@ -91,7 +95,7 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       if (proposed.state === "blocked") return output(proposed)
       if (request.op === "preview") {
         if ("expected_snapshot" in request) return output(blocked("invalid_request"))
-        return output({ ...proposed, readiness: await ready(proposed.enabled, false) })
+        return output({ ...proposed, readiness: await ready(proposed.enabled, false, proposed.root) })
       }
       if (typeof request.enabled !== "boolean" || (prefs && (typeof request.agent_merge !== "boolean" || typeof request.worktree_cleanup !== "boolean")) ||
           typeof request.expected_snapshot !== "string" ||
@@ -111,7 +115,7 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       }
       const applied = await project.apply(values, request.expected_snapshot, { signal })
       if (applied.state === "blocked") return output(applied)
-      return output({ ...applied, readiness: await ready(applied.enabled, true) })
+      return output({ ...applied, readiness: await ready(applied.enabled, true, applied.root) })
     },
   }))
 }
