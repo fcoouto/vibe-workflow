@@ -94,9 +94,10 @@ def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, c
             with storage._locked(path, block=not owned) as writable:
                 if writable is None:
                     raise _Skip()
+                starts = _starts(probe)
+                state = native.observations._read(path)
                 now = int(time.time())
-                starts = {item: value for item, value in _starts(probe).items() if _live(value, now)}
-                state = storage._read(path)
+                starts = {item: value for item, value in starts.items() if _live(value, now)}
                 if key in starts or len(starts) >= PROBE_KEYS or _bound(state, expected, now) is None:
                     raise _Skip()
                 if owned:
