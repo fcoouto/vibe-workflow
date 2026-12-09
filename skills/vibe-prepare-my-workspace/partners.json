@@ -37,6 +37,14 @@
       "upstream": {"type": "presence"}
     },
     {
+      "id": "creative-tim-ui",
+      "why": "Creative Tim patterns for projects that opt in during onboarding.",
+      "docs": "https://skills.sh/creativetimofficial/ui/creative-tim-ui",
+      "optional": true,
+      "clients": {"opencode": {"kind": "skill", "name": "creative-tim-ui"}},
+      "upstream": {"type": "presence"}
+    },
+    {
       "id": "context7",
       "why": "Current library documentation instead of stale memory.",
       "docs": "https://github.com/upstash/context7",

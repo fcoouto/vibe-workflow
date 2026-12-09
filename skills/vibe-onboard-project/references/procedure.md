@@ -97,12 +97,12 @@ exactly as written, apart from the markers and the saved choice's place.
 
 - Header: Creative Tim UI
 - Question: Use Creative Tim patterns whenever agents build or change UI/UX in this project?
-- Context: Agents load Creative Tim UI before designing or editing UI, even if they import no blocks. The project keeps its approved design tokens. Turning this on does not install the skill or configure a registry.
+- Context: Agents load Creative Tim UI before designing or editing UI, even if they import no blocks. The project keeps its approved design tokens. Setup installs only the skill and leaves registries alone.
 - Choices:
   - Leave it out (Default) — Do not require Creative Tim patterns.
-  - Turn it on — Require the skill and its patterns for UI/UX work.
+  - Turn it on — Require Creative Tim patterns and install the skill for your OpenCode user if missing.
 - Choices when it is saved on:
-  - Keep it on (Current) — Continue to require Creative Tim for UI/UX work.
+  - Keep it on (Current) — Keep requiring Creative Tim patterns and install the skill for your OpenCode user if missing.
   - Leave it out (Default) — Remove the project requirement.
 - When saved off, label the first choice Leave it out (Current, Default).
 
@@ -178,8 +178,7 @@ not a git repository, needs no move.
    **Nothing to change.** and keep the saved choices. If Git workflow readiness
    has reason `project_root_unavailable`, report its saved-local status from
     step 11. Report the saved Creative Tim choice and its workspace readiness from the preview used for question 7.
-    Then stop, except for question 6's install step 10: run it when its conditions
-   hold and report security review readiness before stopping.
+     Then run step 10 for either eligible install and report fresh readiness before stopping.
    A yes to question 4 counts as a change, so it is never swallowed by that stop.
    Otherwise say what will be saved, in one plain line per change and not as a
    question, for example **Saving: Security review On, Smart Router On, Git workflow I merge them, cleanup on, Session titles On —
@@ -242,14 +241,29 @@ not a git repository, needs no move.
    back with the same `gh repo view` call and report one line: `GitHub auto-delete: turned on.`,
    or `GitHub auto-delete: not changed.` with the reported reason, or that it could not be
    verified. Never claim the change without the read-back.
-10. Install: run this step only when all of these hold in this run; otherwise skip it.
+10. Install: check each skill's eligibility independently. Skip all installs if the user
+    cancelled or native file-edit permission was denied.
+
+    **Security review.** Install only when all of these hold in this run:
    - The user answered question 6 with Turn it on or Keep it on. No answer, a skipped
      question or an OFF answer is never ON.
    - That answer is saved: step 8's `security_review` apply returned `saved` or `unchanged`
      with `enabled` `true`, or step 7 found Nothing to change.
    - In a fresh `security_review` preview, with no `enabled`, `previous_enabled` is `true`
      and readiness is `setup_needed`. A proposed `enabled` is not a saved choice.
-   - The home folder is confirmed and outside the project. First print the original value
+
+    **Creative Tim UI.** Install only when all of these hold in this run:
+    - The user answered question 7 with Turn it on or Keep it on. An OFF or skipped
+      answer never authorizes setup.
+    - Step 8's `creative_tim_ui` apply returned `saved` or `unchanged` with `enabled` `true`, or step 7 found Nothing to change.
+      An apply that failed does not authorize setup.
+    - In a fresh `creative_tim_ui` preview, with no `enabled`, `previous_enabled` is `true` and
+      `readiness.state` is `setup_needed` and its `reason` is `skill_missing`. Skip if
+      the skill is ready or hidden, the catalog could not be checked, or main could
+      not be resolved or read.
+
+    **Home check for both installs.** The home folder must be confirmed and outside
+    the project. First print the original value
      with `printf '%s' "$HOME"`. It must be an absolute path before any `cd`; if it is
      unset, empty or relative, run no command and report, in step 11,
      **Security review: On · Setup needed — the home folder could not be confirmed.**
@@ -257,15 +271,31 @@ not a git repository, needs no move.
      folder unconfirmed, with the same report. List the project's checkouts, from the
      project, with `git worktree list --porcelain`. The resolved path must not be
      the preview's `project`, its `root` or any listed worktree, or inside one of them;
-     otherwise run no command and report, in step 11,
-     **Security review: On · Setup needed — the home folder is inside this project.**
+      otherwise run no command and report, in step 11,
+      **Security review: On · Setup needed — the home folder is inside this project.**
+    Use Creative Tim UI in place of Security review when reporting this check for that skill.
 
-   Then run the following command once per name in `missing`, from that home folder:
+    For eligible Security Review setup, run the following command once per name in `missing`, from that home folder:
    `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
    Run even after Nothing to change; never when the answer was OFF, an apply failed, or
-   the user cancelled. If Node is missing or older than 22.20, or a command fails, report
-   the failure; it is not retried another way. After installation, preview again and use
-   that fresh readiness for step 11.
+    the user cancelled. If Node is missing or older than 22.20, or a command fails, report
+    the failure; it is not retried another way. After installation, preview again and use
+    that fresh readiness for step 11.
+
+    For eligible Creative Tim setup, use the same Node minimum. Before installing,
+    skip this install if a `creative-tim-ui` entry already exists under
+    `$HOME/.agents/skills`, `$HOME/.config/opencode/skills`, or
+    `$XDG_CONFIG_HOME/opencode/skills` when `XDG_CONFIG_HOME` is set. Count symlinks,
+    even dangling ones. If the check fails, report that file presence could not be
+    verified. If an entry exists, report that the files already exist but OpenCode
+    does not advertise the skill; do not overwrite or reinstall it.
+    Otherwise run this command once from the confirmed home:
+    `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui -g -a opencode -y`.
+    After the attempt, preview `creative_tim_ui` again with no `enabled` and use that
+    readiness for step 11. Report the actual failure if the command fails; do not retry
+    another way or undo the saved choice. Only a successful command and a fresh `ready`
+    result confirm installation. If the command succeeds but the skill is not yet
+    advertised, report that OpenCode has not confirmed setup.
 11. Report actual readiness, one line per feature, in the form
    **<Feature>: <state> — <detail>.** Use these lines, exactly:
    - Smart Router, `off`: Smart Router: Off — existing model selection.
@@ -291,7 +321,8 @@ not a git repository, needs no move.
     - Creative Tim UI, `ready`: Creative Tim UI: On — the skill is advertised in this workspace; agent permissions still apply.
     - Creative Tim UI, `setup_needed` with `project_root_unavailable`: Creative Tim UI: Saved locally — the main checkout could not be resolved, so the policy is inactive.
     - Creative Tim UI, `setup_needed` with `project_settings_invalid`: Creative Tim UI: On · Setup needed — the main checkout's settings could not be read, so the policy is inactive.
-    - Creative Tim UI, other `setup_needed`: Creative Tim UI: On · Setup needed — state whether the skill is missing, hidden, or its catalog could not be checked. Offer separate setup using the official single-skill page at https://skills.sh/creativetimofficial/ui/creative-tim-ui. Do not install it as part of this onboarding.
+    - Creative Tim UI, other `setup_needed`: Creative Tim UI: On · Setup needed — give the install error or explain whether files already exist, the skill is missing or hidden, or discovery could not be checked.
+    - Creative Tim UI, confirmed install in step 10: add **Creative Tim UI is installed for your user now.**
     - Creative Tim UI, not saved: Creative Tim UI: not saved — run onboarding again to finish.
     - Creative Tim UI, saved when `root` differs from `project` and main was resolved: add that the policy follows main and takes effect after merge.
 
@@ -308,10 +339,11 @@ not a git repository, needs no move.
    When it is not saved, the only Security review line is **Security review: not saved.**
    followed by how to recover, for example **Security review: not saved. Run onboarding again.**;
    add no readiness line and no timing line for it.
-   When step 10 installed skills, add: **The security skills are installed for your user now.**
+    When step 10 installed Security Review skills and a fresh Security Review
+    preview reports `ready`, add: **The security skills are installed for your user now.**
    Offer to open the pull request with `vibe-pull-requests`; do not merge unasked.
    Finish with one line: **Run onboarding again to change them.**
 
-Do not install anything except question 6's skills, as its install step says. Do not modify unrelated settings or ask about unshipped
+Install only what step 10 authorizes. Do not modify unrelated settings or ask about unshipped
 capabilities. When an enabled selector returns a fallback `notice`, show it,
 then continue without a recommendation, within the client's permissions.

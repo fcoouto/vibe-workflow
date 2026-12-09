@@ -206,8 +206,9 @@ Practices for substantive React and Next.js changes. Ask in plain language;
 no slash commands needed.
 
 Opt into [Creative Tim UI](https://skills.sh/creativetimofficial/ui/creative-tim-ui)
-during onboarding to require its patterns for this project's UI work. The
-default is **Leave it out**.
+during onboarding to require its patterns for the project's UI work. Onboarding
+installs the skill for your OpenCode user if it’s missing. The default is
+**Leave it out**. Workspace setup can check or repair the install on request.
 
 ## Getting Started
 
