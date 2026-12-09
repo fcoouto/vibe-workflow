@@ -6,7 +6,8 @@ Let the next routing request use an early quota reset when the subscription
 provider has supplied evidence. A cached exhaustion record should not be the
 last word on a route when the actual meter has recovered. This design covers
 ChatGPT, Claude, and OpenCode Go. Deliver ChatGPT first; Claude and Go can
-ship separately.
+merge separately. Release `0.18.0` includes all three after the combined
+release candidate passes its checks.
 
 ## Approaches
 
@@ -23,6 +24,12 @@ ship separately.
 
 ## Shared behavior
 
+- On-demand quota recovery is a default in the shared selector and council
+  paths for every client with an account-bound quota reader. Client adapters
+  supply account proof, the native read, and its meter scope. An adapter with
+  no supported reader keeps the existing eligibility rules and performs no
+  probe. OpenCode is the current client; future clients, including Google
+  Antigravity, use this policy when their quota evidence is supported.
 - Check billing and quota separately. A quota read cannot repair unverified
   billing. Refresh credentials only through the existing account proof path.
   Recheck an exhausted route only when it otherwise fits the request and a
@@ -40,6 +47,9 @@ ship separately.
   wait on a busy reader. Cancellation or timeout stops the owned read; an
   unfinished recheck cannot publish afterward. No background polling,
   model probes, or extra reads on the unpaused path.
+- Pass the withheld route's original opaque billing marker, the common
+  deadline, and the request's cancellation through the client adapter.
+  Selection never interprets the marker or renews the request budget.
 - Bind any result to the current account and original meter scope. A newer
   valid observation may end a block. Missing, stale, malformed, or ambiguous
   evidence must not clear, extend, or renew a block. A known deadline still
@@ -47,8 +57,9 @@ ship separately.
   paid-overflow status.
 - Apply decisions through shared eligibility, including named and automatic
   council picks. Distinguish confirmed exhaustion, an estimated ChatGPT
-  cooldown, and unverified billing. Report the available deadline or next
-  recheck time without promising capacity at that time.
+  cooldown, and unverified billing. For confirmed Claude or Go exhaustion,
+  report the earliest known blocking meter expiry as a time worth checking
+  again. Other meters can still block the route at that time.
 
 ## ChatGPT: refresh the Codex estimate
 
