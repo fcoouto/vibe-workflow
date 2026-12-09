@@ -57,6 +57,15 @@ def child(timeout):
     return 0
 
 
+def _unique_pairs(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('duplicate_go_usage_field')
+        value[key] = item
+    return value
+
+
 def request(key, deadline, *, env, cancelled=lambda: False):
     """Place the key on stdin, with the whole exchange including DNS inside the deadline."""
     left = deadline - time.monotonic()
@@ -88,7 +97,7 @@ def request(key, deadline, *, env, cancelled=lambda: False):
         if worker.returncode == REFUSED:
             raise processes.ReadError('opencode_go_unsupported')
         if worker.returncode == 0 and 0 < len(raw) <= MAX_BODY:
-            return json.loads(raw)
+            return json.loads(raw, object_pairs_hook=_unique_pairs)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         pass
     return None
@@ -118,10 +127,15 @@ def _meter(name, meter, observed_at):
     return entry if valid(name, entry) else None
 
 
-def sample(key, deadline, *, reader):
+def sample(key, deadline, *, reader, refused=None):
     """(Start time, usable entitlement meters, optional ranking batch)."""
     started = int(time.time())
-    answer = reader(key, deadline)
+    try:
+        answer = reader(key, deadline)
+    except processes.ReadError as error:
+        if refused is not None and str(error) == 'opencode_go_unsupported':
+            refused()
+        raise
     received = int(time.time())
     usage = answer.get('usage') if type(answer) is dict else None
     if type(usage) is not dict or not 0 <= started <= received:
@@ -190,11 +204,16 @@ def _attempts(path):
     record = storage._read(path)
     accounts = record.get('accounts')
     if set(record) != {'version', 'accounts'} or type(accounts) is not dict or len(accounts) > MAX_ACCOUNTS \
-            or any(not continuity._hex(key) or type(value) is not dict or set(value) != {'at', 'ok'}
-                   or not routing._amount(value['at']) or type(value['ok']) is not bool
-                   for key, value in accounts.items()):
+             or any(not continuity._hex(key) or type(value) is not dict or set(value) != {'at', 'ok', 'refused'}
+                    or not routing._amount(value['at']) or type(value['ok']) is not bool
+                    or type(value['refused']) is not bool or value['refused'] and value['ok']
+                    for key, value in accounts.items()):
         raise storage.StorageError('observation_store_invalid')
     return accounts
+
+
+def refused(settings_path, key):
+    return _attempts(Path(settings_path).parent / ATTEMPTS).get(key, {}).get('refused', False)
 
 
 @contextmanager
@@ -205,9 +224,12 @@ def guard(settings_path, key, deadline, *, cancelled):
             yield None
             return
         now = int(time.time())
-        live = {k: v for k, v in _attempts(path).items()
-                if now - v['at'] < (SPACING if v['ok'] else processes.FAILURE_BACKOFF)}
-        if key in live or len(live) >= MAX_ACCOUNTS:
+        def waiting(value):
+            return now - value['at'] < (SPACING if value['ok'] else processes.FAILURE_BACKOFF)
+
+        live = {k: v for k, v in _attempts(path).items() if v['refused'] or waiting(v)}
+        previous = live.get(key)
+        if previous is not None and waiting(previous) or previous is None and len(live) >= MAX_ACCOUNTS:
             yield None
             return
 
@@ -218,7 +240,8 @@ def guard(settings_path, key, deadline, *, cancelled):
                     raise storage.StorageError('go_recheck_expired')
 
             started = int(time.time())
-            live[key] = dict(at=started, ok=False)
+            denied = previous is not None and previous['refused']
+            live[key] = dict(at=started, ok=False, refused=denied)
             storage._write(path, dict(version=1, accounts=live), before_replace=verify)
 
             completed_start = None
@@ -227,11 +250,16 @@ def guard(settings_path, key, deadline, *, cancelled):
                 nonlocal completed_start
                 completed_start = max(started, read_started)
 
+            def refuse():
+                nonlocal denied
+                denied = True
+
             try:
-                yield finish
+                yield finish, refuse
             finally:
                 ok = completed_start is not None
-                live[key] = dict(at=completed_start if ok else max(started, int(time.time())), ok=ok)
+                live[key] = dict(at=completed_start if ok else max(started, int(time.time())), ok=ok,
+                                 refused=denied and not ok)
                 try:
                     storage._write(path, dict(version=1, accounts=live))
                 except (OSError, ValueError):

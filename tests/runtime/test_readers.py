@@ -87,7 +87,7 @@ class ReaderTest(unittest.TestCase):
         self.environ = dict(PATH="/usr/bin:/bin", HOME=str(self.root))
         self.real_catalog = self.openc.read_catalog
 
-        def fixture_catalog(_command, path, _env, _deadline, *, directory):
+        def fixture_catalog(_command, path, _env, _deadline, *, directory, cancelled=None):
             with self.trace.open("a") as out:
                 out.write(path + "\n")
             return json.loads(self.fixture.read_text())["answers"][path]
@@ -528,14 +528,16 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(self.go_requests, [])
         self.assertEqual(self.openc.quota_problem(self.settings, self.go_route, self.now), "quota_exhausted")
         self.assertEqual(self.openc.billing_fact(self.settings, self.go_route, self.now)["paid_crossover"], "unknown")
-        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider",
+                                                              "/api/provider", "/api/credential"])
         self.assertNotIn("CREDENTIAL-SENTINEL", "".join(p.read_text() for p in self.settings.parent.glob("*.json")))
 
     def test_go_proves_its_workspace_after_the_private_provider_catalog_is_ready(self):
         result = self.opencode("go", provider_requires_warmup=True)
         self.assertEqual(result, dict(state="stored", reason=None, families={"go": None}))
         self.assertEqual(self.go_requests, ["CREDENTIAL-SENTINEL"])
-        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider"])
+        self.assertEqual(self.trace.read_text().splitlines(), ["/api/credential", "/api/provider",
+                                                              "/api/provider", "/api/credential"])
 
     def test_go_refuses_a_catalog_without_authentication(self):
         result = self.opencode("go", catalog_fault="no_auth")
@@ -707,6 +709,16 @@ class ReaderTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(created.read_text()), 0)
 
+    def test_go_discovery_reaps_a_cancelled_credential_child(self):
+        created = self.root / "credential-child.pid"
+        script = ("import os, sys, time; from pathlib import Path; "
+                  "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(20)")
+        with self.assertRaises(KeyboardInterrupt):
+            self.openc._read_command([sys.executable, "-I", "-B", "-c", script, str(created)],
+                                      self.environ, time.monotonic() + 10, cancelled=created.exists)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(created.read_text()), 0)
+
     def test_go_clock_rollback_does_not_delete_known_quota(self):
         reset = self.now + 800
         with mock.patch("time.time", return_value=self.now):
@@ -840,9 +852,11 @@ class ReaderTest(unittest.TestCase):
         attempts = self.settings.parent / self.go.ATTEMPTS
         previous = attempts.read_bytes()
         with self.storage._locked(self.openc._store(self.settings)), \
-                mock.patch.object(self.openc, "_go_request") as read:
+                mock.patch.object(self.openc, "_go_request") as read, \
+                mock.patch.object(self.openc, "_api", wraps=self.openc._api) as discovery:
             self.go_recheck(start + 60)
             read.assert_not_called()
+            discovery.assert_not_called()
         self.assertEqual(attempts.read_bytes(), previous)
 
         def healthy(*args, **kwargs):
@@ -943,6 +957,7 @@ class ReaderTest(unittest.TestCase):
                 self.opencode("go", force=True, usage={"monthly": go_meter(start + 3600, 100, "rate-limited")})
             with mock.patch("time.time", return_value=at + 60), \
                     mock.patch.object(self.openc, "default_command", return_value=self.command), \
+                    mock.patch.object(self.openc, "recheck_go_quota", wraps=self.openc.recheck_go_quota) as adapter, \
                     mock.patch.object(self.openc, "_go_request", return_value=dict(
                         usage={"monthly": go_meter(start + 3600, 5)})) as native:
                 first, second = choose(), choose()
@@ -951,6 +966,7 @@ class ReaderTest(unittest.TestCase):
                     self.assertEqual(picked.get("provider"), "opencode-go", answer)
                     self.assertNotIn("_quota_evidence", picked)
                 native.assert_called_once()
+                adapter.assert_called_once()
 
     def test_go_reports_first_retry_time_while_omitted_monthly_meter_still_blocks(self):
         fixtures = importlib.import_module("tests.runtime.test_selector")
@@ -999,6 +1015,96 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result["families"]["go"], "opencode_go_unsupported")
         self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, self.now))
         self.assertIsNone(self.openc.quota_problem(self.settings, self.go_route, self.now))
+
+    def test_go_refusal_cannot_be_bypassed_by_a_throttled_or_empty_refresh(self):
+        start = self.now
+        for owner in ("refresh", "recheck"):
+            with self.subTest(owner=owner):
+                with mock.patch("time.time", return_value=start):
+                    self.opencode("go", force=True)
+                with mock.patch("time.time", return_value=start + 60), \
+                        mock.patch.object(self.openc, "_go_request",
+                                          side_effect=self.openc.ReadError("opencode_go_unsupported")):
+                    if owner == "refresh":
+                        self.openc.refresh(self.settings, families=("go",), force=True,
+                                            command=self.command, environ=self.environ)
+                    else:
+                        self.go_recheck(start + 60)
+                self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + 60))
+                for elapsed in (61, 360):
+                    with mock.patch("time.time", return_value=start + elapsed):
+                        self.opencode("go", force=True, usage={})
+                    self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + elapsed))
+                with mock.patch("time.time", return_value=start + 660):
+                    self.opencode("go", force=True, weekly=20)
+                self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
+                start += 720
+
+    def test_go_rotation_during_final_provider_proof_cannot_publish_old_meters(self):
+        start = self.now
+        with mock.patch("time.time", return_value=start):
+            self.opencode("go")
+        before = self.openc._account(self.settings, "go", start)
+        api = self.openc._api
+        reading = False
+
+        def healthy(*args, **kwargs):
+            nonlocal reading
+            reading = True
+            return dict(usage={"weekly": go_meter(start + 3600, 5)})
+
+        def rotate(command, path, *args, **kwargs):
+            answer = api(command, path, *args, **kwargs)
+            if reading and path == self.openc.PROVIDER:
+                fixture = json.loads(self.fixture.read_text())
+                fixture["answers"][self.openc.CREDENTIAL]["data"][0]["value"]["key"] = "NEXT-KEY-SENTINEL"
+                self.write(fixture)
+            return answer
+
+        with mock.patch.object(self.openc, "_api", side_effect=rotate), \
+                mock.patch.object(self.openc, "_go_request", side_effect=healthy):
+            self.go_recheck(start + 60)
+        self.assertEqual(self.openc._account(self.settings, "go", start + 60), before)
+
+    def test_go_normal_proof_keeps_old_meters_when_the_key_changes_during_usage(self):
+        start = self.now
+        with mock.patch("time.time", return_value=start):
+            self.opencode("go")
+        store = self.openc._store(self.settings)
+        original = self.storage._read(store)["go"]["go_quota"]
+
+        def healthy(*args):
+            fixture = json.loads(self.fixture.read_text())
+            fixture["answers"][self.openc.CREDENTIAL]["data"][0]["value"]["key"] = "NEXT-KEY-SENTINEL"
+            self.write(fixture)
+            return dict(usage={"weekly": go_meter(start + 3600, 5)})
+
+        at = start + 60
+        with mock.patch("time.time", return_value=at), \
+                mock.patch.object(self.openc, "_go_request", side_effect=healthy):
+            self.openc.refresh(self.settings, families=("go",), force=True,
+                                command=self.command, environ=self.environ)
+        self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, at))
+        self.assertEqual(self.storage._read(store)["go"]["go_quota"], original)
+
+    def test_go_rejects_an_ambiguous_workspace_header(self):
+        found = (dict(id="key", value=dict(key="synthetic")), "account", "org")
+        provider = dict(id="opencode-go", settings=dict(baseURL="https://opencode.ai/inference/go/v1"),
+                        headers={"x-opencode-org-id": "org", "X-OpenCode-Org-ID": "other"})
+        with self.assertRaises(self.openc.ReadError):
+            self.openc._go(found, dict(data=[provider]))
+
+    def test_go_rejects_duplicate_meter_names_in_both_orders(self):
+        rows = [json.dumps(go_meter(self.now + 3600, 100, "rate-limited")),
+                json.dumps(go_meter(self.now + 3600, 5))]
+        for first, last in (rows, rows[::-1]):
+            raw = ('{"usage":{"monthly":%s,"monthly":%s}}' % (first, last)).encode()
+            with self.subTest(first=first), mock.patch.dict(os.environ, {"VCW_TEST_HOME": ""}), \
+                    mock.patch.object(self.go.subprocess, "Popen") as start:
+                worker = start.return_value.__enter__.return_value
+                worker.communicate.return_value = raw, None
+                worker.returncode = 0
+                self.assertIsNone(self.openc._go_request("SYNTHETIC-KEY", time.monotonic() + 10))
 
     def test_go_legacy_console_meters_do_not_prove_key_bound_exhaustion(self):
         key, generation = "a" * 32, "b" * 32

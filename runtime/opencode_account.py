@@ -95,30 +95,42 @@ def default_command(environ):
     raise ReadError('opencode_unavailable')
 
 
-def _api(command, path, environ, deadline):
+def _api(command, path, environ, deadline, *, cancelled=None):
     """Private server only, with project config, auto-update and model fetch disabled."""
     folder = tempfile.mkdtemp(prefix='vibe-opencode-account-')  # 0700 and empty
     try:
         env = dict(child_env(environ), **LAUNCH_FLAGS, OPENCODE_CONFIG_DIR=folder)
+        options = {} if cancelled is None else dict(cancelled=cancelled)
         if path == PROVIDER:
-            return read_catalog(command, path, env, deadline, directory=folder)
-        return _call(command, path, env, deadline)
+            return read_catalog(command, path, env, deadline, directory=folder, **options)
+        return _call(command, path, env, deadline, **options)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTPUT, wait_for=None):
-    """Wait for plugins and read a catalog on one authenticated loopback server under a single deadline."""
-    def remaining():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise ReadError('opencode_timeout')
-        return left
+def _remaining(deadline, cancelled):
+    if cancelled is not None and cancelled():
+        raise KeyboardInterrupt
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ReadError('opencode_timeout')
+    return left
 
+
+def _wait_readable(selector, deadline, cancelled):
+    while True:
+        left = _remaining(deadline, cancelled)
+        if selector.select(left if cancelled is None else min(left, 0.1)):
+            _remaining(deadline, cancelled)
+            return
+
+
+def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTPUT, wait_for=None, cancelled=None):
+    """Wait for plugins and read a catalog on one authenticated loopback server under a single deadline."""
     password = secrets.token_urlsafe(32)
     no_proxy = ','.join(filter(None, (env.get('NO_PROXY') or env.get('no_proxy'), '127.0.0.1')))
     env = dict(env, OPENCODE_PASSWORD=password, NO_PROXY=no_proxy)
-    remaining()
+    _remaining(deadline, cancelled)
     try:
         server = subprocess.Popen([*command, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
                                   cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -128,8 +140,7 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(server.stdout, selectors.EVENT_READ)
-            if not selector.select(remaining()):
-                raise ReadError('opencode_timeout')
+            _wait_readable(selector, deadline, cancelled)
             raw = os.read(server.stdout.fileno(), 4096).split(b'\n', 1)[0]
         ready = json.loads(raw)
         url = ready.get('url') if isinstance(ready, dict) else None
@@ -137,7 +148,7 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
         if not match or int(match[1]) > 65535:
             raise ReadError('opencode_output_invalid')
         # A cold location can return an empty provider/model listing before its plugins finish loading.
-        _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory)
+        _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory, cancelled=cancelled)
         path += '?' + urlencode({'location[directory]': directory})
         boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_account import _catalog_child; ' \
                '_catalog_child(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))'
@@ -145,12 +156,13 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
                 match[1], path, str(max_output)]
         while True:
             # A bounded child covers headers and body. A direct HTTP read does not follow redirects.
-            body = _read_command(http, {'OPENCODE_PASSWORD': password}, deadline, max_output=max_output)
-            remaining()
+            body = _read_command(http, {'OPENCODE_PASSWORD': password}, deadline, max_output=max_output,
+                                 cancelled=cancelled)
+            _remaining(deadline, cancelled)
             value = json.loads(body)
             if wait_for is None or wait_for(value):
                 return value
-            time.sleep(min(0.5, remaining()))  # Only the development check waits for every subscription path.
+            time.sleep(min(0.5, _remaining(deadline, cancelled)))  # Only development waits for all paths.
     except (OSError, ValueError, RecursionError):
         raise ReadError('opencode_output_invalid') from None
     finally:
@@ -178,9 +190,8 @@ def _catalog_child(port, path, max_output):
         pass
 
 
-def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
-    if time.monotonic() >= deadline:
-        raise ReadError('opencode_timeout')
+def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT, cancelled=None):
+    _remaining(deadline, cancelled)
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=cwd,
@@ -193,9 +204,7 @@ def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                left = deadline - time.monotonic()
-                if left <= 0 or not selector.select(left):
-                    raise ReadError('opencode_timeout')
+                _wait_readable(selector, deadline, cancelled)
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
                     break
@@ -211,9 +220,10 @@ def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
     return b''.join(chunks)
 
 
-def _call(command, path, env, deadline):
+def _call(command, path, env, deadline, *, cancelled=None):
     try:
-        return json.loads(_read_command([*command, 'api', '--standalone', 'GET', path], env, deadline))
+        return json.loads(_read_command([*command, 'api', '--standalone', 'GET', path], env, deadline,
+                                        cancelled=cancelled))
     except ValueError:
         raise ReadError('opencode_output_invalid') from None
 
@@ -290,7 +300,9 @@ def _go(found, answer):
     entries = [item for item in listed if type(item) is dict and item.get('id') == 'opencode-go'] \
         if type(listed) is list else []
     headers = entries[0].get('headers') if len(entries) == 1 else None
-    attributed = headers.get('x-opencode-org-id') if type(headers) is dict else None
+    workspace = [value for name, value in headers.items() if name.lower() == 'x-opencode-org-id'] \
+        if type(headers) is dict else []
+    attributed = workspace[0] if len(workspace) == 1 else None
     if not routing._text(attributed):  # no single listed Go provider with its header: a read problem, proving nothing
         raise ReadError('opencode_go_provider_unlisted')
     if attributed != org:
@@ -303,6 +315,19 @@ def _go(found, answer):
 
 def _go_request(key, deadline, *, cancelled=lambda: False):
     return opencode_go.request(key, deadline, env=child_env(os.environ), cancelled=cancelled)
+
+
+def _go_live(command, environ, deadline, **options):
+    """Resolve the active credential after reading the provider, so rotation during the listing cannot pass."""
+    provider = _api(command, PROVIDER, environ, deadline, **options)
+    answer = _api(command, CREDENTIAL, environ, deadline, **options)
+    rows = answer.get('data') if type(answer) is dict else None
+    if type(rows) is not list:
+        raise ReadError('opencode_credential_invalid')
+    found = _console(rows)
+    if not _go(found, provider):
+        raise ReadError('opencode_go_unsupported')
+    return _go_key(found), found[0]['value']['key']
 
 
 def _go_quota(part, key, generation, reading, now, *, strictly_newer=False):
@@ -392,9 +417,11 @@ def _account(settings_path, family, now):
     try:
         part = _part(observations._read(_store(settings_path)), family)
         native = claude_usage.account(settings_path, now) if family == 'claude' else None
+        found = _complete(part, now)
+        if family == 'go' and found is not None and opencode_go.refused(settings_path, found['key']):
+            return None
     except (OSError, ValueError):
         return None
-    found = _complete(part, now)
     if found is None:
         return None
     if family == 'claude' and (native is None or found.get('native') != _native(native)):
@@ -740,22 +767,11 @@ def recheck_go_quota(settings_path, route, *, marker, deadline, cancelled, comma
         record = _billable(part, now)
         if record is None or record.get('go_usage') is not True or \
                 binding is not None and (record['key'], record['generation']) != binding or \
+                opencode_go.refused(settings_path, record['key']) or \
                 subscription_billing.marker(_fact('go', record, route, 'unknown'), route, now) != marker:
             raise ReadError('opencode_go_unsupported')
+        budget()
         return record
-
-    def credential():
-        budget()
-        answer = _api(command, CREDENTIAL, environ, deadline)
-        rows = answer.get('data') if type(answer) is dict else None
-        if type(rows) is not list:
-            raise ReadError('opencode_credential_invalid')
-        found = _console(rows)
-        budget()
-        if not _go(found, _api(command, PROVIDER, environ, deadline)):
-            raise ReadError('opencode_go_unsupported')
-        budget()
-        return _go_key(found), found[0]['value']['key']
 
     try:
         budget()
@@ -771,20 +787,21 @@ def recheck_go_quota(settings_path, route, *, marker, deadline, cancelled, comma
             with opencode_go.guard(settings_path, key, deadline, cancelled=cancelled) as reserve, ExitStack() as owned:
                 if reserve is None:
                     return
-                command = command or default_command(environ)
-                active, secret = credential()
-                if active != key:
-                    return
                 with storage._locked(path, block=False) as writable:
                     if writable is None:
                         return
                     verified(_part(observations._read(path), 'go'), (key, generation))
-                    finish = owned.enter_context(reserve())
+                    finish, refuse = owned.enter_context(reserve())
+                command = command or default_command(environ)
+                active, secret = _go_live(command, environ, deadline, cancelled=cancelled)
+                if active != key:
+                    return
                 verified(_part(observations._read(path), 'go'), (key, generation))
                 reading = opencode_go.sample(secret, deadline,
-                                             reader=lambda key, end: _go_request(key, end, cancelled=cancelled))
+                                             reader=lambda key, end: _go_request(key, end, cancelled=cancelled),
+                                             refused=refuse)
                 budget()
-                if not reading[1] or credential()[0] != key:
+                if not reading[1] or _go_live(command, environ, deadline, cancelled=cancelled)[0] != key:
                     return
 
                 def publish(part):
@@ -894,11 +911,15 @@ def _record(settings_path, name, rows, held, command, environ, deadline):
                 try:
                     reserve = usage.enter_context(opencode_go.guard(settings_path, key, deadline, cancelled=lambda: False))
                     if reserve is not None:
-                        finish = usage.enter_context(reserve())
+                        finish, refuse = usage.enter_context(reserve())
                 except (OSError, ValueError):
                     pass  # Optional usage does not invalidate complete billing proof.
                 if finish is not None:
-                    sample = opencode_go.sample(usage_key, deadline, reader=_go_request)
+                    sample = opencode_go.sample(usage_key, deadline, reader=_go_request, refused=refuse)
+                    if sample[1] and _go_live(command, environ, deadline)[0] != key:
+                        raise ReadError('opencode_go_workspace_mismatch')
+            if name == 'go' and opencode_go.refused(settings_path, key) and (sample is None or not sample[1]):
+                raise ReadError('opencode_go_unsupported')
             _transition(settings_path, name, continuity._observe(key, held))
             generation = held['observed']
             record = dict(key=key, generation=generation, observed_at=int(time.time()), **extra)
