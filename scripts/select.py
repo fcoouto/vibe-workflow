@@ -18,9 +18,12 @@ from runtime import continuity, council, opencode_account
 from runtime.selector import check_setup, feedback_submit, refresh, result, select
 
 MAX_BYTES = 65536
+_cancelled = False
 
 
 def interrupted(signum, frame):
+    global _cancelled
+    _cancelled = True
     # Let native exchanges finish their existing finally-based cleanup.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -126,7 +129,8 @@ def main():
                 raise ValueError()
             call = council.roster if args.council_roster else council.pick if args.council_pick \
                 else feedback_submit if args.feedback else refresh if args.refresh else select
-            answer = call(json.loads(raw), state_dir=Path(args.state_dir))
+            options = dict(cancelled=lambda: _cancelled) if call in (select, council.roster, council.pick) else {}
+            answer = call(json.loads(raw), state_dir=Path(args.state_dir), **options)
         encoded = encode(answer)
     except (Exception, KeyboardInterrupt):
         answer = dict(state="failed") if args.usage_refresh or args.chatgpt_limit or args.claude_limit \

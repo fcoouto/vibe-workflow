@@ -586,6 +586,20 @@ lock and spacing. Synthetic tests cover an early weekly reset, concurrent picks,
 account rotation, and stopping the Codex child when the request is cancelled.
 Revised estimates report `source: "codex"` and `recovery: "unverified"`.
 
+### Default quota rechecks
+
+Selection and council use the same on-demand policy for every source that
+can identify a recheckable plan and prove the original billing binding.
+One decision shares a 10-second budget across its attempts. A complete pick
+or council roster starts no quota recheck.
+
+The OpenCode Claude adapter reuses the native usage probe without
+refreshing billing. Its conservative observation span includes Claude's
+60-second usage cache. Newer evidence can clear a meter; an omitted or still
+exhausted meter can still block the route. `quota_retry_at` reports the
+first known expiry of a confirmed blocking meter. Synthetic CLI tests cover
+same-request recovery and cancellation of the owned child.
+
 ## Context instructions on claude-agent: what is known
 
 Read from OpenCode 2.3.2's code: the `claude-agent` provider registers its own

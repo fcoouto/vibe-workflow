@@ -1127,11 +1127,11 @@ class ReaderTest(unittest.TestCase):
         self.data["initialize"]["models"] += [dict(value=alias, resolvedModel=resolved, supportsEffort=False)
                                               for alias, resolved in pairs]
 
-    def baseline(self):
+    def baseline(self, at=None):
         """A proved OpenCode Claude login with a healthy reading and its stored catalog; the fixture is native again.
         It is observed before the probes, since only a provably newer observation may replace its meters."""
         self.write(self.data)
-        with mock.patch("time.time", return_value=self.now - 120):
+        with mock.patch("time.time", return_value=self.now - 120 if at is None else at):
             self.assertEqual(self.refresh(need=())["state"], "stored")
             self.assertEqual(self.opencode()["state"], "stored")
         self.write(self.data)
@@ -1207,6 +1207,88 @@ class ReaderTest(unittest.TestCase):
         current = iter((True, False))
         self.assertEqual(self.recheck(self.now + 61, current=lambda: next(current, False)), dict(state="skipped"))
         self.assertEqual(self.quota_state(), before)
+
+    def test_claude_recheck_does_not_reserve_or_run_when_the_store_is_busy(self):
+        self.baseline()
+        self.trace.unlink(missing_ok=True)
+        with self.storage._locked(self.native._store(self.settings)):
+            self.assertEqual(self.recheck(self.now), dict(state="skipped"))
+        self.assertFalse(self.cooldown_path().exists())
+        self.assertFalse(self.trace.exists())
+
+    def test_claude_retry_time_is_the_first_confirmed_expiry_even_when_another_meter_blocks(self):
+        self.baseline()
+        self.weekly_only()
+        self.data["usage"]["rate_limits"]["five_hour"] = dict(utilization=100, resets_at=iso(self.now + 120))
+        self.write(self.data)
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        source = self.observations.LocalSource(self.settings)
+        self.assertEqual(source.quota_retry_at(self.route, self.now), self.now + 120)
+        self.assertEqual(source.quota(self.route, self.now + 120), "quota_exhausted")
+        self.assertEqual(source.quota_retry_at(self.route, self.now + 120), self.now + 600)
+
+    def claude_cli_roster(self):
+        executable, child_pid = self.root / "claude", self.root / "claude.pid"
+        executable.write_text("#!%s\nimport os\nfrom pathlib import Path\n"
+                              "Path(%r).write_text(str(os.getpid()))\nos.execv(%r, %r)\n"
+                              % (sys.executable, str(child_pid), sys.executable, self.command))
+        executable.chmod(0o700)
+        worker = subprocess.Popen([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.settings.parent),
+                                   "--council-roster"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=dict(self.environ, PATH=str(self.root) + ":/usr/bin:/bin"))
+        request = dict(v=1, models=[dict(provider="claude-agent", id="invented", model=None, family=None,
+                                       variants=["high"], context=None, released=5)])
+        worker.stdin.write(json.dumps(request).encode())
+        worker.stdin.close()
+        return worker, child_pid
+
+    def test_claude_council_cli_recovers_the_same_seat_without_renewing_billing(self):
+        self.baseline(self.now - 180)
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now - 61):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        self.assertEqual(self.openc.quota_problem(self.settings, self.route, self.now), "quota_exhausted")
+        before = self.openc._account(self.settings, "claude", self.now)
+        self.weekly_only(percent=5)
+        worker, child = self.claude_cli_roster()
+        with worker:
+            worker.wait(15)
+            answer = json.loads(worker.stdout.read())
+        self.assertEqual(answer["seats"][0]["status"], "ok", answer)
+        self.assertTrue(child.exists())
+        self.assertIs(answer["admission"], False)
+        self.assertEqual(self.openc._account(self.settings, "claude", self.now), before)
+
+    def test_claude_council_cli_cancellation_stops_the_child_and_keeps_backoff(self):
+        self.baseline(self.now - 180)
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now - 61):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        before = self.quota_state()
+        self.weekly_only(percent=5)
+        ready, release = self.root / "ready.fifo", self.root / "release.fifo"
+        os.mkfifo(ready)
+        os.mkfifo(release)
+        self.write(dict(self.data, reached=str(ready), release=str(release)))
+        worker, pid = self.claude_cli_roster()
+        with worker:
+            try:
+                if not reached_barrier(ready, lambda: worker.poll() is None):
+                    output = worker.stdout.read() if worker.poll() is not None else b''
+                    self.fail(f"Claude quota child did not reach its barrier: {output!r}, started={pid.exists()}")
+                worker.terminate()
+                worker.wait(10)
+                self.assertEqual(json.loads(worker.stdout.read()), {"state": "failed"})
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+        self.assertEqual(self.quota_state(), before)
+        expected = self.native.account(self.settings, self.now)["key"]
+        attempt = json.loads(self.cooldown_path().read_text())["accounts"][expected]["failed_at"]
+        self.assertEqual(self.recheck(attempt + 299), dict(state="skipped"))
 
     def probe_requests(self):
         return [json.loads(line)["request"]["subtype"] for line in self.trace.read_text().splitlines()]

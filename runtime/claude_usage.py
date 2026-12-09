@@ -434,7 +434,7 @@ def scopes(use, models):
             for _, item in sorted(found.items())]
 
 
-def _bound_exhaustion(settings_path, route, now, native):
+def _bound_exhaustion(settings_path, route, now, native, *, required=False, earliest=False):
     """`(binding_current, remaining)` from one state read: whether `native` is still the current account's binding,
     and the seconds until its bound quota's reset (None when that account has no usable quota row). This takes no
     lock; it is the gate's private read, and `exhaustion_left` is its public number-or-None form."""
@@ -449,11 +449,17 @@ def _bound_exhaustion(settings_path, route, now, native):
     found = state.get('quota')
     if type(found) is not dict or found.get('key') != current['key'] \
             or found.get('generation') != current['generation']:
+        if required:
+            raise storage.StorageError('claude_quota_unavailable')
         return True, None
     snapshot = native_catalog.stored(settings_path, CLIENT)
     bound = snapshot is not None and snapshot['binding'] == _binding_of(current)
     alias = route.get('model') if type(route.get('model')) is str else ''
-    return True, claude_quota.remaining(found.get('record'), alias, snapshot['models'] if bound else [], now=now)
+    record = found.get('record')
+    if required and (type(record) is not dict or type(record.get('meters')) is not dict
+                     or not bound and any(key.startswith(('model:', 'family:')) for key in record['meters'])):
+        raise storage.StorageError('claude_quota_unavailable')
+    return True, claude_quota.remaining(record, alias, snapshot['models'] if bound else [], now=now, earliest=earliest)
 
 
 def ranking_meters(settings_path, route, now, *, native):

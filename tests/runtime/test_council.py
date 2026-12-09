@@ -75,7 +75,8 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual(len(facts.rechecks), 1)
 
     def test_named_seat_uses_the_current_chatgpt_pause(self):
-        facts = Facts()
+        facts = sel.RecheckFacts()
+        facts.exhausted.clear()
         original_billing = facts.billing
 
         def billing(route, now):
@@ -86,6 +87,16 @@ class CouncilTest(unittest.TestCase):
         facts.billing = billing
         rows = self.roster([model("openai", "x"), model("claude-agent", "opus")], facts)["seats"]
         self.assertEqual([row["status"] for row in rows], ["quota_exhausted", "ok"])
+
+    def test_named_seat_uses_quota_recovery_without_client_specific_routing(self):
+        facts = Facts()
+        facts.exhausted.add(sel.PATHS[0])
+        facts.quota_recheck_key = lambda route: "another-client" if route["path"] == sel.PATHS[0] else None
+        def recheck(route, *, marker, deadline, cancelled):
+            self.assertEqual(marker, route["account_marker"])
+            facts.exhausted.remove(route["path"])
+        facts.recheck_quota = recheck
+        self.assertEqual(self.roster([model("claude-agent", "opus")], facts)["seats"][0]["status"], "ok")
 
     def test_order_and_duplicates(self):
         facts = Facts()

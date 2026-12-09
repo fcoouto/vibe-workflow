@@ -237,12 +237,12 @@ def merge(previous, sample, *, now):
     return dict(meters=_capped(meters, before), inventory=inventory)
 
 
-def remaining(record, model, models, *, now):
-    """Seconds until the latest reset of a confirmed exhausted meter that covers `model`, or None."""
+def remaining(record, model, models, *, now, earliest=False):
+    """Time to the last covering reset, or the first for a recheck diagnostic."""
     meters, _ = _kept(record, now)
     left = [entry['reset_at'] - now for key, entry in meters.items()
             if entry['exhausted'] and covers(key, model, models)]
-    return max(left) if left else None
+    return (min(left) if earliest else max(left)) if left else None
 
 
 def _bounded(reset, received, length):

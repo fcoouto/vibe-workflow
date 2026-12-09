@@ -782,9 +782,12 @@ def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
     return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, floor=floor) or original
 
 
-def recheck_chatgpt_limit(settings_path, route, now, *, marker):
-    deadline = time.monotonic() + codex_reset.TIMEOUT
+def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, cancelled=lambda: False):
+    bound = time.monotonic() + codex_reset.TIMEOUT
+    deadline = bound if deadline is None else min(deadline, bound)
     try:
+        if cancelled() or time.monotonic() >= deadline:
+            return False
         original = chatgpt_limit._valid(Path(settings_path).parent, now)
         if not original or original.get('source') != 'codex' or family(route) != 'chatgpt' \
                 or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
@@ -797,14 +800,14 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker):
             return False
         if _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None:
             return True
-        if refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline) != 'stored':
+        if cancelled() or refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline) != 'stored':
             return False
-        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None
+        return not cancelled() and _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None
     except (OSError, ValueError, TypeError, LookupError, RecursionError):
         return False
 
 
-def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
+def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):
     """Refuse confirmed exhaustion until reset. A Go or Claude billing producer must still be current; ChatGPT
     retains its separate limit mark."""
     name = family(route)
@@ -818,11 +821,13 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
             return None, None
         if name == 'go':
             meters = found['go_quota']
-            left = max((meters[name]['reset_at'] - now for name in GO_WINDOWS
+            boundary = min if earliest else max
+            left = boundary((meters[name]['reset_at'] - now for name in GO_WINDOWS
                         if _go_valid(name, meters.get(name)) and meters[name]['exhausted']
                         and meters[name]['observed_at'] <= now < meters[name]['reset_at']), default=None)
             return (EXHAUSTED, left) if left is not None else (None, None)
-        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'])
+        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'],
+                                                    required=rechecked, earliest=earliest)
         if not bound and producer is not None:
             return BILLING_UNVERIFIED, None  # the native login changed after the fact's read: its proof is lost
         return (EXHAUSTED, left) if left is not None else (None, None)
