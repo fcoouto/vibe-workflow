@@ -538,8 +538,11 @@ test("Creative Tim installs only after a saved opt-in and verified absence", asy
   assert.match(install, /`creative_tim_ui` apply returned `saved` or `unchanged` with `enabled` `true`, or step 7 found Nothing to change/)
   assert.match(install, /fresh `creative_tim_ui` preview, with no `enabled`, .*`previous_enabled` is `true` .*`reason` is `skill_missing`/)
   assert.ok(install.indexOf('cd "$HOME"') < install.indexOf(command))
+  assert.match(install.slice(0, install.indexOf(command)), /skip this install if a `creative-tim-ui` entry already exists/i)
   assert.match(install.slice(install.indexOf(command)), /After the attempt, preview `creative_tim_ui` again/)
   assert.match(stepOf(text, 11), /installed for your user now/)
+  assert.match(text, /^Install only what step 10 authorizes\./m)
+  assert.doesNotMatch(text, /Do not install anything except question 6/)
 })
 
 test("the security review is applied with the answered value, and an unsaved OFF stops later saves", async (t) => {
@@ -570,7 +573,7 @@ test("the closing status says when a worktree's security choice and its skills t
     "When it is not saved, the only Security review line is **Security review: not saved.** followed by how to recover, for example **Security review: not saved. Run onboarding again.**",
     "add no readiness line and no timing line for it",
     "**Security review: saved in this branch. Reminders follow main, so this choice takes effect once the branch is merged into main; until then main's choice applies, also to this branch's pull request.**",
-    "When step 10 installed skills, add: **The security skills are installed for your user now.**"]) {
+    "When step 10 installed Security Review skills and a fresh Security Review preview reports `ready`, add: **The security skills are installed for your user now.**"]) {
     assert.ok(report.includes(phrase), phrase)
   }
   assert.ok(report.includes("Security review: Off — no security reminders."), "the readiness line stays")

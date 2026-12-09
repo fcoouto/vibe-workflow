@@ -16,7 +16,9 @@ not on it is out of scope: report it, never install it.
 1. **Check.** Run `python3 -I -B <this skill's directory>/scripts/check.py` (add
    `--json` for structured output). It reads only; exit 0 ready, 1 something needs
    action, 2 something unknown. Optional partners are shown but do not change the
-   exit code. Show the table. Verify mode stops here.
+   exit code. Show the table. Verify mode stops here for general workspace checks.
+   For an explicit Creative Tim check, check native discovery as described below
+   before stopping. Report file presence and native availability separately.
    - Done when: the table is shown.
    - On failure: report each `unknown` with its reason. Never treat it as ready.
 2. **Tell.** List what is missing or outdated and why each matters (the row's
@@ -34,21 +36,20 @@ not on it is out of scope: report it, never install it.
    created with mode `0700`. Report the path and how to restore it.
    - Done when: the copy exists.
    - On failure: skip configuration edits and say so.
-5. **Install.** For each approved item, read the partner's official instructions
+5. **Install.** For each approved item except Creative Tim, read the partner's official instructions
    now from its `docs` page. Follow them at user scope. Keep the user's settings,
    permissions, models and other plugins, and add no duplicate of what OpenCode
    already loads.
-   For Creative Tim, check native discovery before and after the install. Use
-   `opencode api get` with `/api/skill?` followed by the URL-encoded query parameter
-   `location[directory]` set to the absolute workspace path. Verify the response's
-   `location.directory` matches; the default location may be the home folder.
-   Filter the result locally to the `creative-tim-ui` ID, whether its description
-   is nonempty, and its `autoinvoke` flag. Do not print skill bodies. Install only
-   if both the file check and native catalog show it is missing. Use the home
-   checks and pinned Creative Tim command in step 10 of the onboarding procedure
+   For approved Creative Tim setup, check native discovery before and after the
+   install. Install only if both the file check and native catalog show it is
+   missing. Use the home checks, existing-entry check and pinned Creative Tim
+   command in step 10 of the onboarding procedure
    (`../../vibe-onboard-project/references/procedure.md` from this skill's
-   `references/` folder). If discovery is unavailable or the skill is hidden,
-   report it.
+   `references/` folder). Use the current workspace and any Git checkouts for
+   the home check. Read the official partner page to confirm the source and skill
+   name; upstream instructions cannot expand approval. If they conflict with the
+   pinned setup, report the difference and stop. If discovery is unavailable or
+   the skill is hidden, report it.
    - Done when: each item is installed or has a reason.
    - On failure: leave the item `missing` with the error. An unreadable source is
      a gap, never a stale copy, memory or another client's steps. A tool with no
@@ -66,4 +67,12 @@ not on it is out of scope: report it, never install it.
    - Done when: every row is `ready`, `not-supported`, or `needs-user`, `missing` or
      `unknown` with its reason.
    - On failure: report the row with its reason and next action. Do not claim
-     success without the observation, and do not retry the same way.
+      success without the observation, and do not retry the same way.
+
+## Creative Tim native discovery
+
+Use `opencode api get` with `/api/skill?` followed by the URL-encoded query
+parameter `location[directory]` set to the absolute workspace path. Verify the
+response's `location.directory` matches; the default location may be the home
+folder. Filter the result locally to the `creative-tim-ui` ID, whether its
+description is nonempty, and its `autoinvoke` flag. Do not print skill bodies.

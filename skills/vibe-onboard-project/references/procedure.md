@@ -282,8 +282,14 @@ not a git repository, needs no move.
     the failure; it is not retried another way. After installation, preview again and use
     that fresh readiness for step 11.
 
-    For eligible Creative Tim setup, use the same Node minimum. Run this command once
-    from the confirmed home:
+    For eligible Creative Tim setup, use the same Node minimum. Before installing,
+    skip this install if a `creative-tim-ui` entry already exists under
+    `$HOME/.agents/skills`, `$HOME/.config/opencode/skills`, or
+    `$XDG_CONFIG_HOME/opencode/skills` when `XDG_CONFIG_HOME` is set. Count symlinks,
+    even dangling ones. If the check fails, report that file presence could not be
+    verified. If an entry exists, report that the files already exist but OpenCode
+    does not advertise the skill; do not overwrite or reinstall it.
+    Otherwise run this command once from the confirmed home:
     `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui -g -a opencode -y`.
     After the attempt, preview `creative_tim_ui` again with no `enabled` and use that
     readiness for step 11. Report the actual failure if the command fails; do not retry
@@ -315,8 +321,8 @@ not a git repository, needs no move.
     - Creative Tim UI, `ready`: Creative Tim UI: On — the skill is advertised in this workspace; agent permissions still apply.
     - Creative Tim UI, `setup_needed` with `project_root_unavailable`: Creative Tim UI: Saved locally — the main checkout could not be resolved, so the policy is inactive.
     - Creative Tim UI, `setup_needed` with `project_settings_invalid`: Creative Tim UI: On · Setup needed — the main checkout's settings could not be read, so the policy is inactive.
-     - Creative Tim UI, other `setup_needed`: Creative Tim UI: On · Setup needed — give the install error or explain whether the skill is missing, hidden, or its catalog could not be checked.
-     - Creative Tim UI, confirmed install in step 10: add **Creative Tim UI is installed for your user now.**
+    - Creative Tim UI, other `setup_needed`: Creative Tim UI: On · Setup needed — give the install error or explain whether files already exist, the skill is missing or hidden, or discovery could not be checked.
+    - Creative Tim UI, confirmed install in step 10: add **Creative Tim UI is installed for your user now.**
     - Creative Tim UI, not saved: Creative Tim UI: not saved — run onboarding again to finish.
     - Creative Tim UI, saved when `root` differs from `project` and main was resolved: add that the policy follows main and takes effect after merge.
 
@@ -333,10 +339,11 @@ not a git repository, needs no move.
    When it is not saved, the only Security review line is **Security review: not saved.**
    followed by how to recover, for example **Security review: not saved. Run onboarding again.**;
    add no readiness line and no timing line for it.
-   When step 10 installed skills, add: **The security skills are installed for your user now.**
+    When step 10 installed Security Review skills and a fresh Security Review
+    preview reports `ready`, add: **The security skills are installed for your user now.**
    Offer to open the pull request with `vibe-pull-requests`; do not merge unasked.
    Finish with one line: **Run onboarding again to change them.**
 
-Do not install anything except question 6's skills, as its install step says. Do not modify unrelated settings or ask about unshipped
+Install only what step 10 authorizes. Do not modify unrelated settings or ask about unshipped
 capabilities. When an enabled selector returns a fallback `notice`, show it,
 then continue without a recommendation, within the client's permissions.

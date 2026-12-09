@@ -57,4 +57,7 @@ test("optional Creative Tim repair needs individual approval and native discover
   assert.match(flat, /check native discovery before and after/)
   assert.match(flat, /`location\[directory\]` set to the absolute workspace path/)
   assert.match(flat, /verify the response's `location\.directory` matches/i)
+  assert.match(flat, /for an explicit Creative Tim check, check native discovery.*before stopping/i)
+  assert.match(flat, /report file presence and native availability separately/i)
+  assert.match(flat, /upstream instructions cannot expand approval/i)
 })
