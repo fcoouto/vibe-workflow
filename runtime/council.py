@@ -35,15 +35,13 @@ def roster(request, *, state_dir, source=None, now=None, cancelled=None):
     if paused:
         added = routing_observations.reconsider_quota(source, paused, paused, clock,
                                                        needs_more=lambda items: len(paused) - len(items),
-                                                       cancelled=cancelled)
+                                                       cancelled=cancelled, excluded=excluded)
         kept.extend(added)
         reopened = {item['route'] for item in added}
         excluded = [entry for entry in excluded if entry['route'] not in reopened]
-    check = [item for item in kept if routing_observations.quota_recheck_key(source, item) is not None]
-    if check:
+    if kept:
         pool = dict(source=source, fixed=fixed, excluded=excluded, rechecked=reopened)
-        keep = {item['route'] for item in check}
-        kept = [item for item in kept if item['route'] not in keep] + selector._confirm(check, pool, len(check))
+        kept = selector._confirm(kept, pool, len(kept))
     status = {item['route']: ('ok', item['paid_overflow']) for item in kept}
     status.update({item['route']: ('billing_unverified' if item['reason'] == 'account_changed' else item['reason'], None)
                    for item in excluded})

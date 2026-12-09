@@ -203,6 +203,29 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(attempts, PATHS[:2])
         self.assertEqual([item["path"] for item in kept], [PATHS[1]])
 
+    def test_a_near_floor_recovery_does_not_skip_the_qualifying_plan(self):
+        source = self.source
+        source.exhausted.update((PATHS[1], PATHS[2]))
+        source.quota_recheck_key = lambda route: route["path"]
+        attempts = []
+
+        def recheck(route, **kw):
+            attempts.append(route["path"])
+            source.exhausted.remove(route["path"])
+
+        source.recheck_quota = recheck
+        self.fetch = Fetch(body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6),
+                                ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
+                                ("google/gemini-4-neon", 30, 4, 20, 61.4),
+                                ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
+                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60)))
+        self.warm()
+        models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra"),
+                  model("opencode-go", "glm-5.3-flash")]
+        result = self.run_select(self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical")))
+        self.assertIn(PATHS[1], attempts)
+        self.assertFalse(result["below_level"])
+
     def test_chatgpt_recheck_only_trades_a_below_level_fallback_for_a_qualifying_route(self):
         models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra")]
         request = self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical"))

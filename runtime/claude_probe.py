@@ -74,6 +74,14 @@ def _budget(deadline, cancelled):
     return left
 
 
+def _explicit_refusal(init):
+    """Unknown or missing account fields do not prove a logout or a change of billing source."""
+    account = init.get('account')
+    return type(account) is dict and routing._text(account.get('email')) \
+        and routing._optional(account.get('organization'), routing._text) \
+        and any(routing._text(account.get(field)) for field in ('tokenSource', 'apiKeySource'))
+
+
 def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, command, environ):
     owned = current is not None
     key, generation = expected if type(expected) is tuple and len(expected) == 2 else (None, None)
@@ -91,7 +99,7 @@ def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, c
                 raise _Skip()
             probe = path.parent / PROBE_FILE
             # Do not reserve an attempt behind a busy account writer.
-            with storage._locked(path, block=not owned) as writable:
+            with storage._locked(path, block=False) as writable:
                 if writable is None:
                     raise _Skip()
                 starts = _starts(probe)
@@ -111,13 +119,14 @@ def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, c
                 starts[key] = dict(failed_at=now) if owned else now
                 storage._write(probe, dict(version=1, accounts=starts))
 
+            init = None
             try:
                 init, use, started, received = native.exchange(
                     command, environ, min(native.TIMEOUT, _budget(deadline, cancelled)))
                 native.check_quiet(use)
                 observed = native.parse_identity(init, use)
             except native.ReadError as error:
-                if not owned or str(error) != 'claude_account_unsupported':
+                if not owned or str(error) != 'claude_account_unsupported' or init is None or not _explicit_refusal(init):
                     raise
                 observed = None
             if observed != key:
@@ -145,7 +154,13 @@ def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, c
                 outcome['state'] = 'stored' if usable else 'skipped'
                 return native._quota_change(state, expected, sample, at, merge=usable)
 
-            native._transition(settings_path, commit, block=not owned)
+            def verify(state):
+                at = int(time.time())
+                if _bound(state, expected, at) is None or (not current() if owned else not _hint(reset_at, at)):
+                    raise _Skip()
+                _budget(deadline, cancelled)
+
+            native._transition(settings_path, commit, block=False, before_replace=verify)
             if owned:
                 starts[key] = now
                 storage._write(probe, dict(version=1, accounts=starts))

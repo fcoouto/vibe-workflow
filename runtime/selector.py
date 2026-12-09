@@ -283,9 +283,8 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
                                             for candidate in stale)
                     chosen = [candidate for candidate in chosen if candidate not in stale]
                     found = bool(qualifies and any(qualifies(candidate) for candidate in chosen))
-        elif routing_observations.quota_recheck_key(pool['source'], item) is not None and (
-                problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
-                                                                  required=item['route'] in pool.get('rechecked', ()))):
+        elif problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
+                                                               required=item['route'] in pool.get('rechecked', ())):
             pool['excluded'].append(dict(route=item['route'], reason=problem))
         elif len(chosen) < limit:
             chosen.append(item)
@@ -492,7 +491,8 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
 
 def _reconsider(pool, wanted, held, *, needs_more, cancelled):
     eligible = routing_observations.reconsider_quota(pool['source'], wanted, held, lambda: _clock(pool),
-                                                      needs_more=needs_more, cancelled=cancelled)
+                                                      needs_more=needs_more, cancelled=cancelled,
+                                                      excluded=pool['excluded'])
     if eligible:
         fresh = pool['rechecked'] = {item['route'] for item in eligible}
         pool['excluded'][:] = [entry for entry in pool['excluded'] if entry['route'] not in fresh]
@@ -523,17 +523,23 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     chosen, below, independent, group, qualifies = _choose(candidates, level, anchor, pool, reviewing, lab)
     if held and (not chosen or below or lab is not None and not independent):
         withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
-        clearing = routing.order(withheld, level, anchor) if anchor is not None else []
+        floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
+        clearing = [item for item in (routing.order(withheld, level, anchor) if anchor is not None else [])
+                    if item['score'] >= floor]
+        preferred = {item['route'] for item in clearing if lab is not None
+                     and pool['labs'].get(item['route']) not in (None, lab)}
         if chosen and not below:
-            clearing = [item for item in clearing if item['score'] >= routing.bars(anchor)[level - 1] - routing.TOLERANCE
-                        and pool['labs'].get(item['route']) not in (None, lab)]
+            clearing = [item for item in clearing if item['route'] in preferred]
         elif not chosen and not clearing:
             clearing = routing.strongest(withheld)
         if clearing:
             viable = {item['route'] for item in clearing}
 
             def needs_more(reopened):
-                return int(not any(item['route'] in viable for item in reopened))
+                names = {item['route'] for item in reopened}
+                if preferred:
+                    return 0 if names & preferred else 1 if names & viable else 2
+                return int(not names & viable)
 
             additions = _reconsider(pool, clearing, withheld, needs_more=needs_more, cancelled=cancelled)
             if additions:
@@ -546,8 +552,9 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                                                          pool['excluded'], chosen))
     details.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], _clock(pool),
                                                             pool['excluded']))
+    public = [{key: value for key, value in item.items() if key != '_quota_evidence'} for item in chosen]
     answer = result('selected' if chosen else 'no_selection', reason, level=level, excluded=pool['excluded'],
-                    route=chosen[0] if chosen else None, alternatives=chosen[1:], below_level=below and bool(chosen),
+                     route=public[0] if public else None, alternatives=public[1:], below_level=below and bool(chosen),
                     **details)
     if chosen:
         answer['size_group'] = size

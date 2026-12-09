@@ -124,7 +124,7 @@ def _valid_reference(reference):
         and meter['discrete'] is True and meter['duration'] == usage_balance.LENGTHS.get(window)
 
 
-def apply(state_dir, original, binding, meters, now, deadline, *, floor=None):
+def apply(state_dir, original, binding, meters, now, deadline, *, floor=None, cancelled=lambda: False):
     """Publish initial or revised evidence only against the untouched failure, under its private lock."""
     with storage._locked(state_dir / FILE, block=False, lock='.chatgpt-limit.lock') as path:
         if path is None or _valid(state_dir, now) != original:
@@ -153,9 +153,11 @@ def apply(state_dir, original, binding, meters, now, deadline, *, floor=None):
             window = reference['window'] if reference is not None else '7d'
             updated = dict(original, revision=dict(until=end, binding=list(binding), watermark=watermark(original),
                                                    reference=_reference(window, meters)))
-        if time.monotonic() >= deadline:
-            return None
-        storage._write(path, updated)
+        def verify():
+            if cancelled() or time.monotonic() >= deadline:
+                raise storage.StorageError('chatgpt_recheck_expired')
+
+        storage._write(path, updated, before_replace=verify)
         return updated
 
 

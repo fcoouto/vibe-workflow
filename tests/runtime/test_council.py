@@ -75,8 +75,7 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual(len(facts.rechecks), 1)
 
     def test_named_seat_uses_the_current_chatgpt_pause(self):
-        facts = sel.RecheckFacts()
-        facts.exhausted.clear()
+        facts = Facts()
         original_billing = facts.billing
 
         def billing(route, now):
@@ -97,6 +96,20 @@ class CouncilTest(unittest.TestCase):
             facts.exhausted.remove(route["path"])
         facts.recheck_quota = recheck
         self.assertEqual(self.roster([model("claude-agent", "opus")], facts)["seats"][0]["status"], "ok")
+
+    def test_named_seat_reports_lost_billing_after_a_quota_recheck(self):
+        facts = Facts()
+        facts.exhausted.add(sel.PATHS[0])
+        facts.quota_recheck_key = lambda route: "claude"
+        facts.quota_retry_at = lambda route, now: now + 600
+
+        def recheck(*args, **kwargs):
+            facts.has_billing = False
+
+        facts.recheck_quota = recheck
+        answer = self.roster([model("claude-agent", "opus")], facts)
+        self.assertEqual(answer["seats"][0]["status"], "billing_unverified")
+        self.assertNotIn("quota_retry_at", answer)
 
     def test_order_and_duplicates(self):
         facts = Facts()

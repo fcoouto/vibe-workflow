@@ -198,7 +198,12 @@ def exchange(command, environ, timeout=TIMEOUT):
             if reading:
                 raise KeyboardInterrupt
 
+    def propagate_cancellation():
+        if cancelled:
+            raise KeyboardInterrupt
+
     with ExitStack() as owned:
+        owned.callback(propagate_cancellation)
         # Latch cancellation through spawn and reap. Only interrupt blocking protocol I/O once cleanup is registered.
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -229,8 +234,6 @@ def exchange(command, environ, timeout=TIMEOUT):
             raise
         finally:
             reading = False
-    if cancelled:
-        raise KeyboardInterrupt
     return init, use, started, received
 
 
@@ -434,7 +437,7 @@ def scopes(use, models):
             for _, item in sorted(found.items())]
 
 
-def _bound_exhaustion(settings_path, route, now, native, *, required=False, earliest=False):
+def _bound_exhaustion(settings_path, route, now, native, *, required=False, earliest=False, capture=False, original=None):
     """`(binding_current, remaining)` from one state read: whether `native` is still the current account's binding,
     and the seconds until its bound quota's reset (None when that account has no usable quota row). This takes no
     lock; it is the gate's private read, and `exhaustion_left` is its public number-or-None form."""
@@ -449,17 +452,26 @@ def _bound_exhaustion(settings_path, route, now, native, *, required=False, earl
     found = state.get('quota')
     if type(found) is not dict or found.get('key') != current['key'] \
             or found.get('generation') != current['generation']:
+        if original:
+            return True, claude_quota.unresolved(None, original, now=now)
         if required:
             raise storage.StorageError('claude_quota_unavailable')
         return True, None
     snapshot = native_catalog.stored(settings_path, CLIENT)
     bound = snapshot is not None and snapshot['binding'] == _binding_of(current)
     alias = route.get('model') if type(route.get('model')) is str else ''
+    models = snapshot['models'] if bound else []
     record = found.get('record')
+    if capture:
+        return True, claude_quota.blocking(record, alias, models, now=now)
+    if original:
+        left = claude_quota.unresolved(record, original, now=now)
+        if left is not None:
+            return True, left
     if required and (type(record) is not dict or type(record.get('meters')) is not dict
                      or not bound and any(key.startswith(('model:', 'family:')) for key in record['meters'])):
         raise storage.StorageError('claude_quota_unavailable')
-    return True, claude_quota.remaining(record, alias, snapshot['models'] if bound else [], now=now, earliest=earliest)
+    return True, claude_quota.remaining(record, alias, models, now=now, earliest=earliest)
 
 
 def ranking_meters(settings_path, route, now, *, native):
@@ -652,7 +664,7 @@ def _owned(path):
         return dict(version=1)
 
 
-def _transition(settings_path, step, *, block=True):
+def _transition(settings_path, step, *, block=True, before_replace=None):
     """One read-validate-write of the producer state under its lock: `step(state)` validates the state just read and
     returns the change to write (ValueError aborts with nothing written). An optional ranking batch that strict JSON
     cannot store is dropped first, so it never blocks the account or its pause record."""
@@ -663,7 +675,10 @@ def _transition(settings_path, step, *, block=True):
         value.update(step(value))
         if 'quota' in value:
             value['quota'] = usage_balance.storable_ranking(value['quota'])
-        observations._write(path, value)
+        if before_replace is None:
+            observations._write(path, value)
+        else:
+            observations._write(path, value, before_replace=lambda: before_replace(value))
 
 
 def _quota_change(state, expected, sample, now, *, merge=True):

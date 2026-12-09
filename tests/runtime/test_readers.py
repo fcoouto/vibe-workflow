@@ -1208,6 +1208,58 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.recheck(self.now + 61, current=lambda: next(current, False)), dict(state="skipped"))
         self.assertEqual(self.quota_state(), before)
 
+    def test_claude_recheck_preserves_valid_billing_on_indeterminate_identity(self):
+        self.baseline()
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        before = self.quota_state()
+        self.data["initialize"]["account"].pop("email")
+        self.write(self.data)
+        at = self.now + 61
+        self.assertEqual(self.recheck(at), dict(state="failed"))
+        self.assertEqual(self.quota_state(), before)
+        self.assertIsNotNone(self.openc.billing_fact(self.settings, self.route, at))
+        self.assertEqual(self.recheck(at + 299), dict(state="skipped"))
+
+    def test_claude_recheck_does_not_clear_a_meter_that_disappears_without_evidence(self):
+        self.baseline()
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        source = self.observations.LocalSource(self.settings)
+        self.route.update(path="opencode-claude-subscription")
+        paused = []
+        self.observations.eligible([self.route], source, self.now + 1, paused=paused)
+        original = self.quota_state()
+        for meters in ({}, {"7d": {"exhausted": "unknown"}}):
+            with self.subTest(meters=meters):
+                record = dict(original["record"], meters=meters)
+                self.native._save(self.settings, quota=dict(original, record=record))
+                fact = source.billing(self.route, self.now + 1)
+                self.assertEqual(source.rechecked_quota(paused[0], self.now + 1, fact), "quota_exhausted")
+
+    def test_claude_recheck_refuses_publication_at_deadline_after_flush(self):
+        self.baseline()
+        self.weekly_only()
+        with mock.patch("time.time", return_value=self.now):
+            self.assertEqual(self.probe(), dict(state="stored"))
+        before = self.quota_state()
+        self.weekly_only(percent=5)
+        clock, fsync = [10.0], os.fsync
+        writes = []
+
+        def finish(fd):
+            fsync(fd)
+            writes.append(fd)
+            if len(writes) == 2:  # owned attempt, then the native quota record
+                clock[0] = 18.0
+
+        with mock.patch("time.monotonic", side_effect=lambda: clock[0]), mock.patch.object(os, "fsync", side_effect=finish):
+            self.assertEqual(self.recheck(self.now + 61, deadline=18.0), dict(state="failed"))
+        self.assertEqual(self.quota_state(), before)
+        self.assertEqual(self.recheck(self.now + 360), dict(state="skipped"))
+
     def test_claude_recheck_does_not_reserve_or_run_when_the_store_is_busy(self):
         self.baseline()
         self.trace.unlink(missing_ok=True)
@@ -2300,6 +2352,26 @@ class ChatgptUsageTest(unittest.TestCase):
         self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_330)
         self.assertEqual(self.recheck_quota(at + 1, {}), (False, 0))
         self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at + 1), 518_329)
+
+    def test_cancelled_chatgpt_read_leaves_the_reserved_attempt_without_a_batch(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 60
+        stopped = False
+        meters = self.meters(at, weekly=(5, 518_340), five=None)
+
+        def read(**kwargs):
+            nonlocal stopped
+            stopped = True
+            return meters, meters
+
+        with mock.patch("time.time", return_value=at), \
+                mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=read):
+            self.assertFalse(self.openc.recheck_chatgpt_limit(
+                self.settings, self.gpt_route, at, marker=self.marker(at), cancelled=lambda: stopped))
+        self.assertIs(self.usage()["ok"], False)
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.gpt_route, at), 518_340)
 
     def test_a_pre_limit_ranking_batch_cannot_replace_the_first_limit_estimate(self):
         self.chatgpt()

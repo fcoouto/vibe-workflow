@@ -106,7 +106,7 @@ def storable(value):
     return True
 
 
-def _write(path, value):
+def _write(path, value, *, before_replace=None):
     path = _resolved(path)
     private(path.parent, True)
     try:
@@ -123,6 +123,8 @@ def _write(path, value):
             out.write(raw)
             out.flush()
             os.fsync(out.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)

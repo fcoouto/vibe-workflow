@@ -62,6 +62,16 @@ class LocalSource:
         from runtime import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'], rechecked=True)
 
+    def quota_recheck_evidence(self, route, now, fact):
+        from runtime import claude_usage, opencode_account
+        if self.quota_recheck_key(route) != 'claude':
+            return ()
+        current = opencode_account._account(self.settings_path, 'claude', now)
+        if current is None or opencode_account._producer('claude', current) != fact['producer']:
+            return None
+        bound, meters = claude_usage._bound_exhaustion(self.settings_path, route, now, current['native'], capture=True)
+        return meters if bound and meters else None
+
     def quota_retry_at(self, route, now):
         from runtime import opencode_account
         if opencode_account.family(route) not in ('claude', 'go'):
@@ -142,7 +152,16 @@ def eligible(routes, source, now=None, *, paused=None):
         if reason:
             excluded.append(dict(route=route['route'], reason=reason))
             if paused is not None and reason == 'quota_exhausted' and quota_recheck_key(source, route) is not None:
-                paused.append(dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']]))
+                try:
+                    capture = getattr(source, 'quota_recheck_evidence', None)
+                    evidence = capture(route, now, found) if callable(capture) else ()
+                    if evidence is not None:
+                        candidate = dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']])
+                        if evidence:
+                            candidate['_quota_evidence'] = evidence
+                        paused.append(candidate)
+                except Exception:
+                    pass  # The already confirmed pause remains in force.
         else:
             kept.append(dict(route, account_marker=marker, paid_overflow=PAID[found['paid_crossover']]))
     return kept, excluded
@@ -159,14 +178,14 @@ def rechecked_problem(source, route, now, fact, *, required=True):
         reason = check(copy.deepcopy(route), now, fact) if callable(check) else _quota(source, route, now, fact)
         return reason if reason in REFUSALS else None
     except Exception:
-        return 'quota_exhausted'
+        return 'quota_exhausted' if required else None
 
 
-def reconsider_quota(source, wanted, paused, clock, *, needs_more, cancelled=None):
+def reconsider_quota(source, wanted, paused, clock, *, needs_more, cancelled=None, excluded=None):
     """Try each worthwhile plan once; a busy reader may have published by confirmation."""
     deadline = time.monotonic() + RECHECK_BUDGET
     cancelled = cancelled if cancelled is not None else lambda: False
-    groups, kept = {}, {}
+    groups, kept, lost = {}, {}, set()
     for candidate in wanted:
         key = quota_recheck_key(source, candidate)
         if key is not None:
@@ -181,9 +200,14 @@ def reconsider_quota(source, wanted, paused, clock, *, needs_more, cancelled=Non
         if needs_more(list((kept | possible).values())) >= gap:
             continue
         current = clock()
-        route = next((candidate for candidate in group if subscription_billing.marker(
-            subscription_billing.fact(source, candidate, current), candidate, current)
-            == candidate['account_marker']), None)
+        valid = []
+        for candidate in group:
+            fact = subscription_billing.fact(source, candidate, current)
+            if subscription_billing.marker(fact, candidate, current) == candidate['account_marker']:
+                valid.append(candidate)
+            else:
+                lost.add(candidate['route'])
+        route = valid[0] if valid else None
         if route is None:
             continue
         try:
@@ -197,9 +221,17 @@ def reconsider_quota(source, wanted, paused, clock, *, needs_more, cancelled=Non
         kept = {}
         for candidate in paused:
             fact = subscription_billing.fact(source, candidate, current)
-            if subscription_billing.marker(fact, candidate, current) == candidate['account_marker'] \
-                    and rechecked_problem(source, candidate, current, fact) is None:
+            if subscription_billing.marker(fact, candidate, current) != candidate['account_marker']:
+                lost.add(candidate['route'])
+                continue
+            problem = rechecked_problem(source, candidate, current, fact)
+            if problem is None:
                 kept[candidate['route']] = candidate
+            elif problem == 'billing_unverified':
+                lost.add(candidate['route'])
+    if excluded is not None:
+        excluded[:] = [dict(entry, reason='billing_unverified') if entry['route'] in lost.difference(kept) else entry
+                       for entry in excluded]
     return list(kept.values())
 
 
