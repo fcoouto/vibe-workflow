@@ -441,7 +441,7 @@ class MainTest(unittest.TestCase):
             (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
             self.assertEqual(self.check.judge(partner, {}, env)["state"], state)
 
-    def test_creative_tim_is_visible_without_blocking_workspace_readiness(self):
+    def test_creative_tim_is_project_managed_even_when_installed_for_the_user(self):
         skill_id = "creative-tim-ui"
         shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
         partner = next((p for p in shipped["partners"] if p["id"] == skill_id), None)
@@ -450,17 +450,18 @@ class MainTest(unittest.TestCase):
         self.partners.write_text(json.dumps({"version": 1, "partners": [partner]}))
         env = self.check.Env(home=self.home, run=lambda argv: self.fail("unexpected command"),
                              fetch=lambda url: self.fail("unexpected network"))
-        for expected in ("missing", "ready"):
+        for globally_installed in (False, True):
+            if globally_installed:
+                folder = self.config_dir / "skills" / skill_id
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text("---\nname: creative-tim-ui\n---\n")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = self.check.main(["--partners", str(self.partners), "--json"], env)
             row, = json.loads(out.getvalue())["rows"]
-            self.assertEqual((code, row["id"], row["state"], row["optional"]), (0, skill_id, expected, True))
-            if expected == "missing":
-                self.assertIn("missing (optional)", self.run_main()[1])
-                folder = self.config_dir / "skills" / skill_id
-                folder.mkdir(parents=True)
-                (folder / "SKILL.md").write_text("---\nname: creative-tim-ui\n---\n")
+            self.assertEqual((code, row["id"], row["state"], row["reason"], row["optional"]),
+                             (0, skill_id, "project_setup", "check_in_project", True))
+        self.assertIn("project setup (optional)", self.run_main()[1])
 
     def test_shared_folder_alone_makes_a_skill_partner_ready(self):
         partner = {"id": "differential", "why": "Review.", "docs": "https://x.test",

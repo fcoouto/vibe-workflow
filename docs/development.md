@@ -1006,23 +1006,26 @@ Observed live, 27 November 2026, OpenCode 2.3.2, before implementation. Each pro
   detected with `[ -L ]`; `git clean -ndx` lists the folder.
 - On this machine `uv` is installed; `gitleaks`, `semgrep` and `codeql` are not.
 
-Onboarding question 6 offers security review on (recommended) or off. On includes
-the four Trail of Bits skills; off installs nothing and does not uninstall them.
-For each missing or untrusted skill, the agent runs from the user's home directory:
-`DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> -g -a opencode -y`.
-Node 22.20 or later is required. The install runs only after an explicit ON in that run
-that is saved and shown as `previous_enabled` `true` by a fresh preview. The original
-`HOME` value must be absolute before it is resolved, and the resolved folder must be outside
-the project's main checkout and worktrees. An OFF answer that could not be saved stops the
-later feature saves, unless a fresh preview still shows OFF as saved, because another saved
-feature without it would turn the reminders on. The closing status calls the choice saved
-only after a matching `saved` or `unchanged` result or a verified no-change choice.
-Readiness counts a skill only when a readable `SKILL.md` within the resolved
-`~/.agents/skills/` or `~/.config/opencode/skills/` roots declares that skill's name as the
-one top-level `name` of a frontmatter block that closes within the first 8 KiB, the only
-part read; a relative home reports every skill missing. The CLI
-installs the shared copy under `~/.agents/skills/<name>/`. Question 6, its install
-step, readiness and the new gate have not been observed live.
+Onboarding question 6 offers Security Review on (recommended) or off; question 7
+offers Creative Tim UI, default off. On installs the feature's missing skills in
+the current checkout, after an explicit saved ON and fresh preview. Setup in a
+new checkout uses an explicit ON from the canonical `inspect` result. Off neither
+installs nor uninstalls skills. An unsaved Security Review OFF blocks later saves
+unless a fresh preview confirms OFF, because other settings can activate the
+legacy security reminders.
+
+The setup procedure uses Node 22.20 or later and the pinned Skills CLI in a
+private staging directory. It fetches the exact names from the official Trail of
+Bits or Creative Tim repository on each missing-skill install. Only the verified
+skill tree goes into the checkout's `.agents/skills/`; Git excludes the exact
+local paths, and no lockfile or skill content is staged. Existing user-scope
+copies are left alone.
+
+Readiness only counts regular `SKILL.md` files resolving inside the checkout's
+`.agents/skills/` or `.opencode/skills/` roots. The one top-level `name` must match
+within the first 8 KiB. Distinct competing files do not count as one skill.
+Creative Tim also requires an advertised native definition for that exact file.
+Onboarding's install procedure has not been observed live.
 
 Notes, as built (`src/skill-advice.js`, `src/pr-advice.js`). All four are advisory
 and gated on effective security review state in the main checkout, regardless of git

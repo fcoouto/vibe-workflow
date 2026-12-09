@@ -134,9 +134,8 @@ problems before it ships. A text change gets a quick note. A change to sign-in,
 passwords, or dependencies gets its own reviewer. The result appears in the pull
 request.
 
-Turning it on also installs four security skills from
-[Trail of Bits](https://github.com/trailofbits/skills), once for you. Leave it
-off, and there are no security reminders.
+Turning it on installs four [Trail of Bits](https://github.com/trailofbits/skills)
+skills in the project checkout. Leave it off, and there are no security reminders.
 
 Want a full check of your whole project? Ask anytime, even with it off:
 
@@ -206,14 +205,16 @@ Practices for substantive React and Next.js changes. Ask in plain language;
 no slash commands needed.
 
 Opt into [Creative Tim UI](https://skills.sh/creativetimofficial/ui/creative-tim-ui)
-during onboarding to require its patterns for the project's UI work. Onboarding
-installs the skill for your OpenCode user if it’s missing. The default is
-**Leave it out**. Workspace setup can check or repair the install on request.
+during onboarding to require its patterns for the project's UI work. The default
+is **Leave it out**.
+
+Optional project skills stay out of version control. Agents set up missing
+copies in the current checkout from their official sources.
 
 ## Getting Started
 
-You’ll need Git and Python 3.11 or later, on macOS or Linux. Security Review
-also needs Node.js 22.20 or later.
+You’ll need Git and Python 3.11 or later, on macOS or Linux. Optional skill
+setup also needs Node.js 22.20 or later.
 
 ### 1. Install it in your client
 

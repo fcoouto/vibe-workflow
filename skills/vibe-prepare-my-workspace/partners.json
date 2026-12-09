@@ -40,6 +40,7 @@
       "id": "creative-tim-ui",
       "why": "Creative Tim patterns for projects that opt in during onboarding.",
       "docs": "https://skills.sh/creativetimofficial/ui/creative-tim-ui",
+      "scope": "project",
       "optional": true,
       "clients": {"opencode": {"kind": "skill", "name": "creative-tim-ui"}},
       "upstream": {"type": "presence"}
