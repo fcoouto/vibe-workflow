@@ -9,7 +9,8 @@ import unittest
 
 from runtime import routing
 from runtime import routing_paths
-from runtime import chatgpt_limit, council, feedback, native_catalog, scores, selector, subscription_billing, usage_balance
+from runtime import chatgpt_limit, council, feedback, native_catalog, routing_observations, scores, selector, \
+    subscription_billing, usage_balance
 from unittest import mock
 try:
     from runtime.selector import select
@@ -50,7 +51,10 @@ class RecheckFacts(Facts):
         self.rechecks = []
         self.published_elsewhere = published_elsewhere
 
-    def recheck_chatgpt_limit(self, route, now):
+    def quota_recheck_key(self, route):
+        return route["path"] if route["path"] == PATHS[1] else None
+
+    def recheck_quota(self, route, *, marker, deadline, cancelled):
         self.rechecks.append(route["route"])
         self.exhausted.remove(PATHS[1])
         return not self.published_elsewhere
@@ -154,6 +158,99 @@ class SelectionTest(unittest.TestCase):
         self.assertIs(result["reviewer_independent"], True)
         self.assertEqual(result["route"]["provider"], "openai")
         self.assertEqual(len(self.source.rechecks), 1)
+
+    def test_future_adapter_uses_default_policy_to_fill_an_independent_review_gap(self):
+        self.warm()
+        source = self.source
+        source.exhausted.add(PATHS[0])
+        seen = []
+
+        def recheck(route, *, marker, deadline, cancelled):
+            seen.append((route["account_marker"], marker, cancelled()))
+            source.exhausted.remove(PATHS[0])
+
+        source.quota_recheck_key = lambda route: "future-client-claude" if route["path"] == PATHS[0] else None
+        source.recheck_quota = recheck
+        result = self.run_select(self.request(reviewing="openai/gpt-6-2-sol"))
+        self.assertEqual(result["route"]["provider"], "claude-agent")
+        self.assertTrue(result["reviewer_independent"])
+        self.assertEqual(seen, [(result["route"]["account_marker"], result["route"]["account_marker"], False)])
+
+    def test_quota_rechecks_share_one_deadline_across_plans_and_aliases(self):
+        routes = list(routing_paths.routes(self.models))
+        source = self.source
+        source.exhausted.update((PATHS[0], PATHS[1]))
+        source.quota_recheck_key = lambda route: route["path"]
+        clock, attempts = [100.0], []
+
+        def recheck(route, *, marker, deadline, cancelled):
+            self.assertEqual(marker, route["account_marker"])
+            self.assertEqual(deadline, 110.0)
+            attempts.append(route["path"])
+            if route["path"] == PATHS[0]:
+                clock[0] += 4
+            else:
+                clock[0] += 3  # credential and workspace checks
+                self.assertEqual(deadline - clock[0], 3.0)
+                source.exhausted.remove(route["path"])
+
+        source.recheck_quota = recheck
+        paused = []
+        routing_observations.eligible(routes, source, NOW, paused=paused)
+        with mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+            kept = routing_observations.reconsider_quota(
+                source, paused, paused, lambda: NOW, needs_more=lambda items: int(not items))
+        self.assertEqual(attempts, PATHS[:2])
+        self.assertEqual([item["path"] for item in kept], [PATHS[1]])
+
+    def test_go_gets_only_the_decision_time_left_after_claude(self):
+        routes = list(routing_paths.routes([model("claude-agent", "opus"), model("opencode-go", "glm-5.3-flash")]))
+        for claude_seconds, expected in ((4.0, PATHS[::2]), (10.0, PATHS[:1])):
+            with self.subTest(claude_seconds=claude_seconds):
+                source = Facts()
+                source.exhausted.update(PATHS[::2])
+                source.quota_recheck_key = lambda route: route["path"]
+                clock, attempts = [100.0], []
+
+                def recheck(route, *, deadline, **kwargs):
+                    attempts.append(route["path"])
+                    if route["path"] == PATHS[0]:
+                        clock[0] += claude_seconds
+                    else:
+                        self.assertEqual(deadline - clock[0], 6.0)
+                        source.exhausted.remove(route["path"])
+
+                source.recheck_quota = recheck
+                paused = []
+                routing_observations.eligible(routes, source, NOW, paused=paused)
+                with mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+                    reopened = routing_observations.reconsider_quota(
+                        source, paused, paused, lambda: NOW, needs_more=lambda items: int(not items))
+                self.assertEqual(attempts, expected)
+                self.assertEqual([item["path"] for item in reopened], expected[1:])
+
+    def test_a_near_floor_recovery_does_not_skip_the_qualifying_plan(self):
+        source = self.source
+        source.exhausted.update((PATHS[1], PATHS[2]))
+        source.quota_recheck_key = lambda route: route["path"]
+        attempts = []
+
+        def recheck(route, **kw):
+            attempts.append(route["path"])
+            source.exhausted.remove(route["path"])
+
+        source.recheck_quota = recheck
+        self.fetch = Fetch(body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6),
+                                ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
+                                ("google/gemini-4-neon", 30, 4, 20, 61.4),
+                                ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
+                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60)))
+        self.warm()
+        models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra"),
+                  model("opencode-go", "glm-5.3-flash")]
+        result = self.run_select(self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical")))
+        self.assertIn(PATHS[1], attempts)
+        self.assertFalse(result["below_level"])
 
     def test_chatgpt_recheck_only_trades_a_below_level_fallback_for_a_qualifying_route(self):
         models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra")]

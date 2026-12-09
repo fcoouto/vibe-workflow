@@ -125,7 +125,7 @@ def _reviewing_ok(value):
     return len(parts) in (2, 3) and all(parts)
 
 
-def select(request, *, state_dir, source=None, fetch=None, now=None):
+def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=None):
     # Only the caller's own fields are its mistake; everything after them is the selector's.
     try:
         if type(request) is not dict or type(request.get('v')) is not int or request['v'] != 2 \
@@ -142,7 +142,7 @@ def select(request, *, state_dir, source=None, fetch=None, now=None):
     seen = {}
     try:
         answer = _select(request, level, constraints, state_dir=state_dir, source=source, fetch=fetch, now=now,
-                         unmatched=unmatched, seen=seen)
+                          unmatched=unmatched, seen=seen, cancelled=cancelled)
     except Exception:
         if seen:
             unmatched = _unmatched(seen['routed'], seen['allkeys'], entries)
@@ -178,14 +178,14 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     allkeys = pool['allkeys'] = {item['route']: _key(item, catalog) for item in routed}
     if seen is not None:
         seen.update(routed=routed, allkeys=allkeys)
-    paused = [] if callable(getattr(source, 'recheck_chatgpt_limit', None)) else None
-    kept, excluded = routing_observations.eligible(routed, source, now, chatgpt_paused=paused)
+    paused = []
+    kept, excluded = routing_observations.eligible(routed, source, now, paused=paused)
     held = pool['held'] = []
     pool.update(excluded=excluded, kept=len(kept), rechecked=set())
     if not kept and not paused:
         return dict(pool, reason='no_eligible_route')
-    pending = {item['route'] for item in paused or ()}
-    keys = pool['keys'] = {item['route']: allkeys[item['route']] for item in kept + (paused or [])}
+    pending = {item['route'] for item in paused}
+    keys = pool['keys'] = {item['route']: allkeys[item['route']] for item in kept + paused}
     cache = scores.load(state_dir)
     had = _has_scores(cache)
     if not had:
@@ -193,7 +193,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     if not _has_scores(cache):
         return dict(pool, reason='scores_unavailable' if kept else 'no_eligible_route')
     pool.update(had=had, cache=cache)
-    for item in kept + (paused or []):
+    for item in kept + paused:
         on_hold = item['route'] in pending
         key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
         own = scores.lookup(cache, key, scores.CREATOR.get(item['path']))
@@ -283,9 +283,8 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
                                             for candidate in stale)
                     chosen = [candidate for candidate in chosen if candidate not in stale]
                     found = bool(qualifies and any(qualifies(candidate) for candidate in chosen))
-        elif routing_observations.is_chatgpt(item) and (
-                problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
-                                                                  required=item['route'] in pool.get('rechecked', ()))):
+        elif problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
+                                                               required=item['route'] in pool.get('rechecked', ())):
             pool['excluded'].append(dict(route=item['route'], reason=problem))
         elif len(chosen) < limit:
             chosen.append(item)
@@ -490,8 +489,10 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
     return chosen, below, independent, group, qualifies
 
 
-def _reconsider(pool, candidate, held):
-    eligible = routing_observations.reconsider_chatgpt(pool['source'], candidate, held, lambda: _clock(pool))
+def _reconsider(pool, wanted, held, *, needs_more, cancelled):
+    eligible = routing_observations.reconsider_quota(pool['source'], wanted, held, lambda: _clock(pool),
+                                                      needs_more=needs_more, cancelled=cancelled,
+                                                      excluded=pool['excluded'])
     if eligible:
         fresh = pool['rechecked'] = {item['route'] for item in eligible}
         pool['excluded'][:] = [entry for entry in pool['excluded'] if entry['route'] not in fresh]
@@ -499,7 +500,7 @@ def _reconsider(pool, candidate, held):
     return eligible
 
 
-def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen):
+def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled):
     pool = _candidates(request['models'], level, constraints, request['task'].get('context_tokens', 0),
                        state_dir=state_dir, source=source, fetch=fetch, fixed=now, task=request['task'], seen=seen,
                        work_kind=request['work_kind'])
@@ -510,6 +511,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     if pool['reason'] and not held:
         details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), pool['now'],
                                                              pool['excluded'], []))
+        details.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], pool['now'],
+                                                                pool['excluded']))
         return result('no_selection', pool['reason'], level=level, excluded=pool['excluded'], **details)
     anchor = scores.anchor(pool['cache'])
     size = routing.size_group(request['task'])
@@ -520,14 +523,25 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     chosen, below, independent, group, qualifies = _choose(candidates, level, anchor, pool, reviewing, lab)
     if held and (not chosen or below or lab is not None and not independent):
         withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
-        clearing = routing.order(withheld, level, anchor) if anchor is not None else []
+        floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
+        clearing = [item for item in (routing.order(withheld, level, anchor) if anchor is not None else [])
+                    if item['score'] >= floor]
+        preferred = {item['route'] for item in clearing if lab is not None
+                     and pool['labs'].get(item['route']) not in (None, lab)}
         if chosen and not below:
-            clearing = [item for item in clearing if item['score'] >= routing.bars(anchor)[level - 1] - routing.TOLERANCE
-                        and pool['labs'].get(item['route']) not in (None, lab)]
+            clearing = [item for item in clearing if item['route'] in preferred]
         elif not chosen and not clearing:
             clearing = routing.strongest(withheld)
         if clearing:
-            additions = _reconsider(pool, clearing[0], withheld)
+            viable = {item['route'] for item in clearing}
+
+            def needs_more(reopened):
+                names = {item['route'] for item in reopened}
+                if preferred:
+                    return 0 if names & preferred else 1 if names & viable else 2
+                return int(not names & viable)
+
+            additions = _reconsider(pool, clearing, withheld, needs_more=needs_more, cancelled=cancelled)
             if additions:
                 drifted = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
                 candidates = [item for item in candidates if item['route'] not in drifted] + additions
@@ -536,8 +550,11 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     reason = None if chosen else pool['reason'] or _empty_reason(pool)
     details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), _clock(pool),
                                                          pool['excluded'], chosen))
+    details.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], _clock(pool),
+                                                            pool['excluded']))
+    public = [{key: value for key, value in item.items() if key != '_quota_evidence'} for item in chosen]
     answer = result('selected' if chosen else 'no_selection', reason, level=level, excluded=pool['excluded'],
-                    route=chosen[0] if chosen else None, alternatives=chosen[1:], below_level=below and bool(chosen),
+                     route=public[0] if public else None, alternatives=public[1:], below_level=below and bool(chosen),
                     **details)
     if chosen:
         answer['size_group'] = size

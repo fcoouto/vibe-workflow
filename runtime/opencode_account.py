@@ -25,8 +25,7 @@ kept beside the proved ChatGPT binding as ranking hints only, on the accepted as
 they order comparable picks and never start, extend or clear a pause.
 """
 import base64
-from contextlib import closing
-from datetime import datetime
+from contextlib import ExitStack, closing
 import hashlib
 import http.client
 import json
@@ -42,7 +41,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, processes as lifecycle, routing, \
+from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, processes as lifecycle, routing, \
     routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance
 
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
@@ -51,12 +50,8 @@ POOLS = dict(claude='claude-subscription', chatgpt='chatgpt-subscription', go='o
 FAMILIES = tuple(PATHS)
 STORE_FILE = 'opencode-account.json'
 LOCK = 'opencode-account'
+GO_PROOF_LOCK = 'opencode-go-binding'
 CREDENTIAL = '/api/credential'
-GO_HOST = 'opencode.ai'
-GO_USAGE = '/inference/go/v1/usage'
-GO_WINDOWS = dict(rolling=5 * 3600, weekly=7 * 86400, monthly=31 * 86400)
-GO_MAX_BODY = 32 << 10
-GO_REFUSED = 3  # The private HTTPS child returns this only for an uncached 401/403.
 EXHAUSTED = 'quota_exhausted'
 BILLING_UNVERIFIED = 'billing_unverified'
 CHATGPT_LOCK = '.chatgpt-usage.lock'  # held by the one usage worker of this store; never the store's write lock
@@ -100,30 +95,42 @@ def default_command(environ):
     raise ReadError('opencode_unavailable')
 
 
-def _api(command, path, environ, deadline):
+def _api(command, path, environ, deadline, *, cancelled=None):
     """Private server only, with project config, auto-update and model fetch disabled."""
     folder = tempfile.mkdtemp(prefix='vibe-opencode-account-')  # 0700 and empty
     try:
         env = dict(child_env(environ), **LAUNCH_FLAGS, OPENCODE_CONFIG_DIR=folder)
+        options = {} if cancelled is None else dict(cancelled=cancelled)
         if path == PROVIDER:
-            return read_catalog(command, path, env, deadline, directory=folder)
-        return _call(command, path, env, deadline)
+            return read_catalog(command, path, env, deadline, directory=folder, **options)
+        return _call(command, path, env, deadline, **options)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTPUT, wait_for=None):
-    """Wait for plugins and read a catalog on one authenticated loopback server under a single deadline."""
-    def remaining():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise ReadError('opencode_timeout')
-        return left
+def _remaining(deadline, cancelled):
+    if cancelled is not None and cancelled():
+        raise KeyboardInterrupt
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ReadError('opencode_timeout')
+    return left
 
+
+def _wait_readable(selector, deadline, cancelled):
+    while True:
+        left = _remaining(deadline, cancelled)
+        if selector.select(left if cancelled is None else min(left, 0.1)):
+            _remaining(deadline, cancelled)
+            return
+
+
+def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTPUT, wait_for=None, cancelled=None):
+    """Wait for plugins and read a catalog on one authenticated loopback server under a single deadline."""
     password = secrets.token_urlsafe(32)
     no_proxy = ','.join(filter(None, (env.get('NO_PROXY') or env.get('no_proxy'), '127.0.0.1')))
     env = dict(env, OPENCODE_PASSWORD=password, NO_PROXY=no_proxy)
-    remaining()
+    _remaining(deadline, cancelled)
     try:
         server = subprocess.Popen([*command, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
                                   cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -133,8 +140,7 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(server.stdout, selectors.EVENT_READ)
-            if not selector.select(remaining()):
-                raise ReadError('opencode_timeout')
+            _wait_readable(selector, deadline, cancelled)
             raw = os.read(server.stdout.fileno(), 4096).split(b'\n', 1)[0]
         ready = json.loads(raw)
         url = ready.get('url') if isinstance(ready, dict) else None
@@ -142,7 +148,7 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
         if not match or int(match[1]) > 65535:
             raise ReadError('opencode_output_invalid')
         # A cold location can return an empty provider/model listing before its plugins finish loading.
-        _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory)
+        _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory, cancelled=cancelled)
         path += '?' + urlencode({'location[directory]': directory})
         boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_account import _catalog_child; ' \
                '_catalog_child(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))'
@@ -150,12 +156,13 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
                 match[1], path, str(max_output)]
         while True:
             # A bounded child covers headers and body. A direct HTTP read does not follow redirects.
-            body = _read_command(http, {'OPENCODE_PASSWORD': password}, deadline, max_output=max_output)
-            remaining()
+            body = _read_command(http, {'OPENCODE_PASSWORD': password}, deadline, max_output=max_output,
+                                 cancelled=cancelled)
+            _remaining(deadline, cancelled)
             value = json.loads(body)
             if wait_for is None or wait_for(value):
                 return value
-            time.sleep(min(0.5, remaining()))  # Only the development check waits for every subscription path.
+            time.sleep(min(0.5, _remaining(deadline, cancelled)))  # Only development waits for all paths.
     except (OSError, ValueError, RecursionError):
         raise ReadError('opencode_output_invalid') from None
     finally:
@@ -183,9 +190,8 @@ def _catalog_child(port, path, max_output):
         pass
 
 
-def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
-    if time.monotonic() >= deadline:
-        raise ReadError('opencode_timeout')
+def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT, cancelled=None):
+    _remaining(deadline, cancelled)
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=cwd,
@@ -198,9 +204,7 @@ def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                left = deadline - time.monotonic()
-                if left <= 0 or not selector.select(left):
-                    raise ReadError('opencode_timeout')
+                _wait_readable(selector, deadline, cancelled)
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
                     break
@@ -216,9 +220,10 @@ def _read_command(command, env, deadline, *, cwd='/', max_output=MAX_OUTPUT):
     return b''.join(chunks)
 
 
-def _call(command, path, env, deadline):
+def _call(command, path, env, deadline, *, cancelled=None):
     try:
-        return json.loads(_read_command([*command, 'api', '--standalone', 'GET', path], env, deadline))
+        return json.loads(_read_command([*command, 'api', '--standalone', 'GET', path], env, deadline,
+                                        cancelled=cancelled))
     except ValueError:
         raise ReadError('opencode_output_invalid') from None
 
@@ -295,7 +300,9 @@ def _go(found, answer):
     entries = [item for item in listed if type(item) is dict and item.get('id') == 'opencode-go'] \
         if type(listed) is list else []
     headers = entries[0].get('headers') if len(entries) == 1 else None
-    attributed = headers.get('x-opencode-org-id') if type(headers) is dict else None
+    workspace = [value for name, value in headers.items() if name.lower() == 'x-opencode-org-id'] \
+        if type(headers) is dict else []
+    attributed = workspace[0] if len(workspace) == 1 else None
     if not routing._text(attributed):  # no single listed Go provider with its header: a read problem, proving nothing
         raise ReadError('opencode_go_provider_unlisted')
     if attributed != org:
@@ -306,152 +313,28 @@ def _go(found, answer):
         and not any(header.lower() in ('authorization', 'api-key', 'x-api-key') for header in headers)
 
 
-def _go_http(key, timeout):
-    """One fixed-host TLS GET; run only inside the disposable quota child."""
-    try:
-        with closing(http.client.HTTPSConnection(GO_HOST, timeout=timeout)) as conn:
-            conn.request('GET', GO_USAGE, headers={'Authorization': 'Bearer ' + key, 'Accept': 'application/json',
-                                                  'Cache-Control': 'no-cache, no-store'})
-            with conn.getresponse() as response:
-                if response.getheader('Age') not in (None, '0'):
-                    return None
-                if response.status in (401, 403):
-                    raise ReadError('opencode_go_unsupported')
-                if response.status != 200:
-                    return None
-                raw = bytearray()
-                while len(raw) <= GO_MAX_BODY:
-                    chunk = response.read1(GO_MAX_BODY + 1 - len(raw))
-                    if not chunk:
-                        return bytes(raw) if response.length in (None, 0) else None
-                    raw.extend(chunk)
-    except (OSError, ValueError, http.client.HTTPException):
-        return None
-    return None
+def _go_request(key, deadline, *, cancelled=lambda: False):
+    return opencode_go.request(key, deadline, env=child_env(os.environ), cancelled=cancelled)
 
 
-def _go_child(timeout):
-    key = sys.stdin.buffer.read(routing.MAX_ID + 1).decode('ascii')
-    try:
-        body = _go_http(key, timeout)
-    except ReadError:
-        return GO_REFUSED
-    if body is not None:
-        sys.stdout.buffer.write(body)
-    return 0
+def _go_live(command, environ, deadline, **options):
+    """Resolve the active credential after reading the provider, so rotation during the listing cannot pass."""
+    provider = _api(command, PROVIDER, environ, deadline, **options)
+    answer = _api(command, CREDENTIAL, environ, deadline, **options)
+    rows = answer.get('data') if type(answer) is dict else None
+    if type(rows) is not list:
+        raise ReadError('opencode_credential_invalid')
+    found = _console(rows)
+    if not _go(found, provider):
+        raise ReadError('opencode_go_unsupported')
+    return _go_key(found), found[0]['value']['key']
 
 
-def _go_request(key, deadline):
-    """Use stdin for the key and bound the entire HTTPS exchange, including DNS, by the refresh deadline."""
-    left = deadline - time.monotonic()
-    if left <= 0 or os.environ.get('VCW_TEST_HOME') or not routing._text(key) or not key.isascii() \
-            or any(c.isspace() for c in key):
-        return None
-    boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_account import _go_child; ' \
-           'sys.exit(_go_child(float(sys.argv[2])))'
-    try:
-        reply = subprocess.run([sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[1]),
-                                str(left)], input=key.encode('ascii'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               env=child_env(os.environ), cwd='/', timeout=left)
-        if time.monotonic() >= deadline:
-            return None
-        if reply.returncode == GO_REFUSED:
-            raise ReadError('opencode_go_unsupported')
-        if reply.returncode == 0 and 0 < len(reply.stdout) <= GO_MAX_BODY:
-            return json.loads(reply.stdout)
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        pass
-    return None
-
-
-def _go_valid(name, entry):
-    return type(entry) is dict and set(entry) == {'exhausted', 'reset_at', 'observed_at'} \
-        and type(entry['exhausted']) is bool and routing._amount(entry['reset_at']) \
-        and routing._amount(entry['observed_at']) \
-        and 0 < entry['reset_at'] - entry['observed_at'] <= GO_WINDOWS[name] + storage.CLOCK_MARGIN
-
-
-def _go_meter(name, meter, observed_at):
-    if type(meter) is not dict:
-        return None
-    status, percent, reset = meter.get('status'), meter.get('percent'), meter.get('resetsAt')
-    if status not in ('ok', 'rate-limited') or type(percent) is not int or not 0 <= percent <= 100 \
-            or status == 'ok' and percent == 100 or not routing._text(reset) or len(reset) > 40:
-        return None
-    try:
-        stamp = datetime.fromisoformat(reset.replace('Z', '+00:00'))
-        if stamp.tzinfo is None:
-            return None
-        entry = dict(exhausted=status == 'rate-limited', reset_at=int(stamp.timestamp()), observed_at=observed_at)
-    except (ValueError, OverflowError, OSError):
-        return None
-    return entry if _go_valid(name, entry) else None
-
-
-GO_RANKING = ('5h', '7d', 'monthly')  # Go's rolling and weekly windows, aliased to the account windows
-GO_ALIAS = dict(rolling='5h', weekly='7d')
-GO_NATIVE = {GO_ALIAS.get(name, name): name for name in GO_WINDOWS}  # a ranking key's native window
-
-
-def _go_hint(name, meter, entry, started):
-    """The ranking meter of one Go row already validated as `entry` (the same parse); `rate-limited` counts as full."""
-    return GO_ALIAS.get(name, name), dict(
-        used_percent=100 if entry['exhausted'] else meter['percent'], earliest=started, latest=entry['observed_at'],
-        reset_at=entry['reset_at'], duration=None if name == 'monthly' else GO_WINDOWS[name], discrete=True)
-
-
-def _go_sample(key, deadline):
-    """`(started, exhaustion meters, ranking)` of one provider read. `ranking` is `(received, hints)` only for a usage
-    object, so a failed transport renews no ranking batch; `started` is stamped before the request."""
-    started = int(time.time())
-    answer = _go_request(key, deadline)
-    received = int(time.time())
-    usage = answer.get('usage') if type(answer) is dict else None
-    if type(usage) is not dict or not 0 <= started <= received:
-        return started, {}, None
-    meters, hints = {}, {}
-    for name in GO_WINDOWS:
-        entry = _go_meter(name, usage.get(name), received)
-        if entry is not None:
-            meters[name] = entry
-            alias, hint = _go_hint(name, usage[name], entry, started)
-            hints[alias] = hint
-    return started, meters, (received, hints)
-
-
-def _bound_go(part, key, generation):
-    quota = part.get('go_quota')
-    if type(quota) is dict and quota.get('key') == key and quota.get('generation') == generation \
-            and type(quota.get('meters')) is dict:
-        return quota['meters']
-    return {}
-
-
-def _go_ranking(part, key, generation, sample):
-    """The Go ranking batch after `sample`: a recognized usage answer replaces it under the interval rule; a failed
-    read keeps the batch the same key and generation already hold."""
-    quota = part.get('go_quota')
-    previous = quota.get('ranking') if type(quota) is dict and quota.get('key') == key \
-        and quota.get('generation') == generation else None
-    if sample[2] is None:
-        return previous
-    received, hints = sample[2]
-    try:
-        return usage_balance.batch_after(previous, earliest=sample[0], latest=received, meters=hints)
-    except Exception:  # optional, as for Claude: the exhaustion meters of this same publication still stand
-        return None
-
-
-def _merge_go(previous, sample, now):
-    """Retain known meters across clock rollback; exhaustion wins a same-second tie, recovery must be newer."""
-    started, meters = sample[0], sample[1]
-    found = {name: previous[name] for name in GO_WINDOWS if _go_valid(name, previous.get(name))}
-    for name, entry in meters.items():
-        old = found.get(name)
-        if entry['observed_at'] <= now and (old is None or started > old['observed_at']
-                or started == old['observed_at'] and entry['exhausted'] and not old['exhausted']):
-            found[name] = entry
-    return found
+def _go_quota(part, key, generation, reading, now, *, strictly_newer=False):
+    previous = opencode_go.bound(part, key, generation)
+    meters = opencode_go.merge(previous, reading, now, strictly_newer=strictly_newer)
+    return dict(key=key, generation=generation, meters=meters,
+                ranking=opencode_go.ranked(part, key, generation, reading))
 
 
 def _store(settings_path):
@@ -494,7 +377,7 @@ def _storable(value):
     return kept
 
 
-def _transition(settings_path, family, step, *, block=True):
+def _transition(settings_path, family, step, *, block=True, before_replace=None):
     """One read-validate-write of one family's state under the store lock (ValueError aborts)."""
     with observations._locked(_store(settings_path), block=block) as path:
         if path is None:
@@ -502,7 +385,11 @@ def _transition(settings_path, family, step, *, block=True):
         value = continuity._owned(path)
         part = _part(value, family)
         value[family] = dict(part, **step(part))
-        observations._write(path, _storable(value))
+        value = _storable(value)
+        if before_replace is None:
+            observations._write(path, value)
+        else:
+            observations._write(path, value, before_replace=lambda: before_replace(_part(value, family)))
 
 
 def _complete(part, now):
@@ -530,15 +417,17 @@ def _account(settings_path, family, now):
     try:
         part = _part(observations._read(_store(settings_path)), family)
         native = claude_usage.account(settings_path, now) if family == 'claude' else None
+        found = _complete(part, now)
+        if family == 'go' and found is not None and opencode_go.refused(settings_path, found['key']):
+            return None
     except (OSError, ValueError):
         return None
-    found = _complete(part, now)
     if found is None:
         return None
     if family == 'claude' and (native is None or found.get('native') != _native(native)):
         return None
     if family == 'go':
-        return dict(found, go_quota=_bound_go(part, found['key'], found['generation'])
+        return dict(found, go_quota=opencode_go.bound(part, found['key'], found['generation'])
                     if found.get('go_usage') is True else {})
     return found
 
@@ -618,9 +507,9 @@ def ranking_meters(settings_path, route, now, *, marker):
     if name != 'go' or record.get('go_usage') is not True or type(quota) is not dict \
             or quota.get('key') != record['key'] or quota.get('generation') != record['generation']:
         return {}
-    hints = usage_balance.batch_meters(quota.get('ranking'), now=now, keep=lambda key: key in GO_RANKING)
+    hints = usage_balance.batch_meters(quota.get('ranking'), now=now, keep=lambda key: key in opencode_go.NATIVE)
     # A cached hint must pass the native parser's reset horizon again: the month has no duration to bound it.
-    return {key: value for key, value in hints.items() if _go_valid(GO_NATIVE[key], dict(
+    return {key: value for key, value in hints.items() if opencode_go.valid(opencode_go.NATIVE[key], dict(
         exhausted=False, reset_at=value['reset_at'], observed_at=value['latest']))}
 
 
@@ -664,7 +553,8 @@ def chatgpt_usage_due(settings_path, route, now, *, marker):
         return False
 
 
-def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=None, deadline=None):
+def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=None, deadline=None,
+                          cancelled=lambda: False):
     """One bounded Codex window read for the proved ChatGPT OAuth binding: `stored`, `busy`, `not_due`, `unbound` or
     `failed`, and nothing else.
 
@@ -697,7 +587,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                 if wrong or not _usage_due(part.get('chatgpt_usage') if paused else usage, now, paused=paused):
                     skip.append('unbound' if wrong else 'not_due')
                     raise ValueError('skipped')
-                if paused and time.monotonic() >= deadline:
+                if paused and (cancelled() or time.monotonic() >= deadline):
                     raise ValueError('deadline')
                 marks.append(chatgpt_limit.watermark(chatgpt_limit._valid(Path(settings_path).parent, now)))
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None, ok=False,
@@ -710,13 +600,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                     return skip[0]
                 raise
             timeout = min(codex_reset.TIMEOUT, deadline - time.monotonic()) if paused else codex_reset.TIMEOUT
-            if timeout <= 0:
+            if cancelled() or timeout <= 0:
                 return 'failed'
             meters, quota = codex_reset.read_windows(environ=environ, command=command, timeout=timeout, quota=True)
             finished = int(time.time())  # the exchange's completion: what a failure cools down from
 
             def publish(part):
-                if paused and time.monotonic() >= deadline:
+                if paused and (cancelled() or time.monotonic() >= deadline):
                     raise ValueError('deadline')
                 record = _billable(part, int(time.time()))  # read while the account lock is held
                 usage = _usage(part, record) if record else None
@@ -736,8 +626,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                         if marks[0] is not None:
                             change['quota_mark'] = marks[0]
                 return dict(chatgpt_usage=change)
+
+            def verify(part):
+                if _billable(part, int(time.time())) is None or cancelled() or time.monotonic() >= deadline:
+                    raise ValueError('deadline')
+
             try:
-                _transition(settings_path, 'chatgpt', publish, block=not paused)
+                _transition(settings_path, 'chatgpt', publish, block=not paused, before_replace=verify if paused else None)
             except ValueError:
                 if not skip:
                     raise
@@ -751,7 +646,7 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
         return 'failed'  # an interrupted or broken read publishes nothing; its start record keeps the cooldown
 
 
-def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor=None):
+def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor=None, cancelled=lambda: False):
     with storage._locked(_store(settings_path), block=False) as path:
         if path is None:
             return None
@@ -767,7 +662,8 @@ def _apply_chatgpt_snapshot(settings_path, original, binding, deadline, *, floor
         meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: CHATGPT_KEY.fullmatch(key) is not None)
         if not meters or len(meters) != len(batch['meters']):
             return None
-        return chatgpt_limit.apply(Path(settings_path).parent, original, binding, meters, now, deadline, floor=floor)
+        return chatgpt_limit.apply(Path(settings_path).parent, original, binding, meters, now, deadline,
+                                   floor=floor, cancelled=cancelled)
 
 
 def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
@@ -782,9 +678,12 @@ def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
     return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, floor=floor) or original
 
 
-def recheck_chatgpt_limit(settings_path, route, now, *, marker):
-    deadline = time.monotonic() + codex_reset.TIMEOUT
+def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, cancelled=lambda: False):
+    bound = time.monotonic() + codex_reset.TIMEOUT
+    deadline = bound if deadline is None else min(deadline, bound)
     try:
+        if cancelled() or time.monotonic() >= deadline:
+            return False
         original = chatgpt_limit._valid(Path(settings_path).parent, now)
         if not original or original.get('source') != 'codex' or family(route) != 'chatgpt' \
                 or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
@@ -795,16 +694,17 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker):
         binding = (account['key'], account['generation'])
         if 'binding' in original and original['binding'] != list(binding):
             return False
-        if _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None:
+        if _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None:
             return True
-        if refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline) != 'stored':
+        if cancelled() or refresh_chatgpt_usage(settings_path, binding=binding, deadline=deadline,
+                                                 cancelled=cancelled) != 'stored':
             return False
-        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline) is not None
+        return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None
     except (OSError, ValueError, TypeError, LookupError, RecursionError):
         return False
 
 
-def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
+def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):
     """Refuse confirmed exhaustion until reset. A Go or Claude billing producer must still be current; ChatGPT
     retains its separate limit mark."""
     name = family(route)
@@ -817,12 +717,14 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False):
         if found is None:
             return None, None
         if name == 'go':
-            meters = found['go_quota']
-            left = max((meters[name]['reset_at'] - now for name in GO_WINDOWS
-                        if _go_valid(name, meters.get(name)) and meters[name]['exhausted']
-                        and meters[name]['observed_at'] <= now < meters[name]['reset_at']), default=None)
+            meters = opencode_go.active(found['go_quota'], now,
+                                        original=route.get('_quota_evidence') if rechecked else None)
+            boundary = min if earliest else max
+            left = boundary((meter['reset_at'] - now for meter in meters.values()), default=None)
             return (EXHAUSTED, left) if left is not None else (None, None)
-        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'])
+        bound, left = claude_usage._bound_exhaustion(settings_path, route, now, found['native'],
+                                                    required=rechecked, earliest=earliest,
+                                                    original=route.get('_quota_evidence') if rechecked else None)
         if not bound and producer is not None:
             return BILLING_UNVERIFIED, None  # the native login changed after the fact's read: its proof is lost
         return (EXHAUSTED, left) if left is not None else (None, None)
@@ -847,6 +749,76 @@ def quota_retry_after(settings_path, route, now):
     return _quota_gate(settings_path, route, now)[1]
 
 
+def recheck_go_quota(settings_path, route, *, marker, deadline, cancelled, command=None, environ=None):
+    """Recheck bound Go meters without acquiring or renewing billing."""
+    if settings_path is None or type(marker) is not str or family(route) != 'go' or route.get('pool') != POOLS['go']:
+        return
+    environ = os.environ if environ is None else environ
+
+    def budget():
+        if cancelled():
+            raise KeyboardInterrupt
+        if time.monotonic() >= deadline:
+            raise ReadError('opencode_timeout')
+
+    def verified(part, binding=None):
+        budget()
+        now = int(time.time())
+        record = _billable(part, now)
+        if record is None or record.get('go_usage') is not True or \
+                binding is not None and (record['key'], record['generation']) != binding or \
+                opencode_go.refused(settings_path, record['key']) or \
+                subscription_billing.marker(_fact('go', record, route, 'unknown'), route, now) != marker:
+            raise ReadError('opencode_go_unsupported')
+        budget()
+        return record
+
+    try:
+        budget()
+        with lifecycle._pool_lock(settings_path, GO_PROOF_LOCK) as locked:
+            if not locked:
+                return
+            path = _store(settings_path)
+            part = _part(observations._read(path), 'go')
+            record = verified(part)
+            key, generation = record['key'], record['generation']
+            if not opencode_go.active(opencode_go.bound(part, key, generation), int(time.time())):
+                return
+            with opencode_go.guard(settings_path, key, deadline, cancelled=cancelled) as reserve, ExitStack() as owned:
+                if reserve is None:
+                    return
+                with storage._locked(path, block=False) as writable:
+                    if writable is None:
+                        return
+                    verified(_part(observations._read(path), 'go'), (key, generation))
+                    finish, refuse = owned.enter_context(reserve())
+                command = command or default_command(environ)
+                active, secret = _go_live(command, environ, deadline, cancelled=cancelled)
+                if active != key:
+                    return
+                verified(_part(observations._read(path), 'go'), (key, generation))
+                reading = opencode_go.sample(secret, deadline,
+                                             reader=lambda key, end: _go_request(key, end, cancelled=cancelled),
+                                             refused=refuse)
+                budget()
+                if not reading[1] or _go_live(command, environ, deadline, cancelled=cancelled)[0] != key:
+                    return
+
+                def publish(part):
+                    verified(part, (key, generation))
+                    now = int(time.time())
+                    quota = _go_quota(part, key, generation, reading, now, strictly_newer=True)
+                    if quota['meters'] == opencode_go.bound(part, key, generation):
+                        raise ReadError('opencode_go_unsupported')
+                    return dict(go_quota=quota)
+
+                _transition(settings_path, 'go', publish, block=False,
+                            before_replace=lambda part: verified(part, (key, generation)))
+                finish(reading[0])
+    except (OSError, ReadError, ValueError):
+        return
+
+
 def _native_account(settings_path, now):
     try:
         return claude_usage.account(settings_path, now)
@@ -865,8 +837,7 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
     found = _console(rows)
     observed.append(_go_key(found))
     supported = _go(found, _api(command, PROVIDER, environ, deadline))
-    return observed[0], dict(go_usage=supported, sample=_go_sample(found[0]['value']['key'], deadline)
-                             if supported else None)
+    return observed[0], dict(go_usage=supported, usage_key=found[0]['value']['key'] if supported else None)
 
 
 def refresh(settings_path, *, families=FAMILIES, force=False, command=None, environ=None, timeout=TIMEOUT, need=()):
@@ -878,7 +849,7 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
     environ = os.environ if environ is None else environ
     wanted = tuple(name for name in FAMILIES if name in families)
     try:
-        with lifecycle._pool_lock(settings_path, LOCK, timeout + lifecycle.LOCK_EXTRA) as locked:
+        with lifecycle._pool_lock(settings_path, LOCK, timeout + lifecycle.LOCK_EXTRA) as locked, ExitStack() as readers:
             if not locked:
                 return dict(state='busy', reason='reader_busy', families={})
             now = int(time.time())
@@ -893,6 +864,11 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
                     reason = failures[0].get('reason')
                     return dict(state='backoff', reason=reason if reason in REASONS else 'observation_store_invalid',
                                 families={})
+            go_busy = 'go' in wanted and not readers.enter_context(lifecycle._pool_lock(settings_path, GO_PROOF_LOCK))
+            if go_busy:
+                wanted = tuple(name for name in wanted if name != 'go')
+                if not wanted:
+                    return dict(state='busy', reason='reader_busy', families={})
             if 'claude' in wanted and (_native_account(settings_path, now) is None
                                        or need and not claude_usage.usable(settings_path, now)):
                 # The OpenCode Claude identity is the native login: the existing bounded native reader, with the
@@ -914,7 +890,7 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
                     _transition(settings_path, name, lambda part, name=name: dict(
                         continuity._settle(part, held[name]), failure=dict(at=int(time.time()), reason=reason)))
                 return dict(state='failed', reason=reason, families={name: reason for name in wanted})
-            outcome = {}
+            outcome = {'go': 'reader_busy'} if go_busy else {}
             for name in wanted:
                 outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline)
             return dict(state='stored' if not any(outcome.values()) else 'partial', reason=None, families=outcome)
@@ -927,23 +903,39 @@ def _record(settings_path, name, rows, held, command, environ, deadline):
     """Record one family's observation (its complete account) or its refusal; returns the fixed reason or None."""
     observed = []
     try:
-        key, extra = _observe(rows, name, settings_path, command, environ, deadline, observed)
-        _transition(settings_path, name, continuity._observe(key, held))
-        generation = held['observed']
-        sample = extra.pop('sample', None)
-        record = dict(key=key, generation=generation, observed_at=int(time.time()), **extra)
+        with ExitStack() as usage:
+            key, extra = _observe(rows, name, settings_path, command, environ, deadline, observed)
+            usage_key = extra.pop('usage_key', None)
+            sample = finish = None
+            if usage_key is not None:
+                try:
+                    reserve = usage.enter_context(opencode_go.guard(settings_path, key, deadline, cancelled=lambda: False))
+                    if reserve is not None:
+                        finish, refuse = usage.enter_context(reserve())
+                except (OSError, ValueError):
+                    pass  # Optional usage does not invalidate complete billing proof.
+                if finish is not None:
+                    sample = opencode_go.sample(usage_key, deadline, reader=_go_request, refused=refuse)
+                    if sample[1] and _go_live(command, environ, deadline)[0] != key:
+                        raise ReadError('opencode_go_workspace_mismatch')
+            if name == 'go' and opencode_go.refused(settings_path, key) and (sample is None or not sample[1]):
+                raise ReadError('opencode_go_unsupported')
+            _transition(settings_path, name, continuity._observe(key, held))
+            generation = held['observed']
+            record = dict(key=key, generation=generation, observed_at=int(time.time()), **extra)
 
-        def publish(part):  # the complete account, only while the state still proves its generation
-            if continuity._proved(part, key) != generation:
-                raise ValueError('observation_store_invalid')
-            change = dict(account=record, failure=None)
-            if name == 'go' and sample is not None:
-                meters = _merge_go(_bound_go(part, key, generation), sample, record['observed_at'])
-                change['go_quota'] = dict(key=key, generation=generation, meters=meters,
-                                          ranking=_go_ranking(part, key, generation, sample))
-            return change
-        _transition(settings_path, name, publish)
-        return None
+            def publish(part):  # the complete account, only while the state still proves its generation
+                if continuity._proved(part, key) != generation:
+                    raise ValueError('observation_store_invalid')
+                change = dict(account=record, failure=None)
+                if sample is not None:
+                    change['go_quota'] = _go_quota(part, key, generation, sample, record['observed_at'])
+                return change
+
+            _transition(settings_path, name, publish)
+            if finish is not None and sample[1]:
+                finish(sample[0])
+            return None
     except (ReadError, OSError, ValueError) as error:
         reason = str(error) if str(error) in REASONS else 'observation_store_invalid'
         ended = dict(account=None, identity=None) if reason in REFUSED else None

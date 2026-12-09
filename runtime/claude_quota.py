@@ -237,12 +237,33 @@ def merge(previous, sample, *, now):
     return dict(meters=_capped(meters, before), inventory=inventory)
 
 
-def remaining(record, model, models, *, now):
-    """Seconds until the latest reset of a confirmed exhausted meter that covers `model`, or None."""
+def blocking(record, model, models, *, now):
+    """The live exhausted meters that cover the route, keyed by their exact scope."""
     meters, _ = _kept(record, now)
-    left = [entry['reset_at'] - now for key, entry in meters.items()
-            if entry['exhausted'] and covers(key, model, models)]
-    return max(left) if left else None
+    return {key: entry for key, entry in meters.items() if entry['exhausted'] and covers(key, model, models)}
+
+
+def remaining(record, model, models, *, now, earliest=False):
+    """Time to the last covering reset, or the first for a recheck diagnostic."""
+    left = [entry['reset_at'] - now for entry in blocking(record, model, models, now=now).values()]
+    return (min(left) if earliest else max(left)) if left else None
+
+
+def unresolved(record, original, *, now):
+    """An earlier confirmed pause survives missing newer evidence until its own deadline."""
+    meters, inventory = _kept(record, now)
+    remaining = []
+    for key, prior in original.items():
+        if now >= prior['reset_at']:
+            continue
+        latest = meters.get(key)
+        if latest and not latest['exhausted'] and latest['earliest'] > prior['latest']:
+            continue
+        if key.startswith(('family:', 'model:')) and inventory \
+                and inventory['earliest'] > prior['latest'] and key not in inventory['scopes']:
+            continue
+        remaining.append(prior['reset_at'] - now)
+    return max(remaining, default=None)
 
 
 def _bounded(reset, received, length):

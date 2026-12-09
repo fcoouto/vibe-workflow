@@ -586,6 +586,28 @@ lock and spacing. Synthetic tests cover an early weekly reset, concurrent picks,
 account rotation, and stopping the Codex child when the request is cancelled.
 Revised estimates report `source: "codex"` and `recovery: "unverified"`.
 
+### Default quota rechecks
+
+Selection and council use the same on-demand policy for every source that
+can identify a recheckable plan and prove the original billing binding.
+One decision shares a 10-second budget across its attempts. A complete pick
+or council roster starts no quota recheck.
+
+The OpenCode Claude adapter reuses the native usage probe without
+refreshing billing. Its conservative observation span includes Claude's
+60-second usage cache. Newer evidence can clear a meter; an omitted or still
+exhausted meter can still block the route. `quota_retry_at` reports the
+first known expiry of a confirmed blocking meter. Synthetic CLI tests cover
+same-request recovery and cancellation of the owned child.
+
+The Go adapter verifies the active key, Console account and workspace, and
+provider endpoint before reading usage and again before publication. It shares
+the usage guard with normal account proof acquisition. A newer healthy row only
+clears its own meter. An explicit entitlement refusal stays bound to its key
+until an allowed read returns a valid meter. Synthetic fixtures cover selection
+and both council paths, partial replies, rotation, contention, cancellation and
+deadline expiry.
+
 ## Context instructions on claude-agent: what is known
 
 Read from OpenCode 2.3.2's code: the `claude-agent` provider registers its own
@@ -802,7 +824,7 @@ using only the selected Go key. Skip quota reads and decisions for an unverified
 or an alternate authorization header without changing the existing billing proof. The isolated
 reader uses the refresh deadline, receives the key on stdin, and does not follow redirects, use
 proxies, retry, or persist the key or response. An uncached 401 or 403 cannot prove an included Go
-route. No usage read runs while the account cache is current.
+route. Ordinary billing refresh does not read usage while the account cache is current.
 
 Validate rolling, weekly and monthly meters independently. A `rate-limited` meter with a
 plausible future reset pauses the matching Go connection, including when it ties a healthy
