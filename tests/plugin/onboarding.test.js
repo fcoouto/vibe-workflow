@@ -431,6 +431,12 @@ test("every onboarding question has the same control-shaped form", async (t) => 
       assert.equal(groups[1][0][1], "Keep it on (Current)")
       assert.match(groups[0][1][2], /install.*if missing/i)
       assert.match(groups[1][0][2], /install.*if missing/i)
+      assert.equal(field("Question"), "Use Creative Tim's design guidelines as the foundation for UI work in this project?")
+      assert.match(field("Context"), /theme and tokens stay yours/)
+      assert.doesNotMatch(block, /shadcn/i)
+      assert.match(block, /^- When the project already has UI.*Existing screens change only when touched.*foundation pass/m)
+      assert.match(block, /^- When saved off, label the first choice Leave it out \(Current, Default\)\.$/m)
+      assert.doesNotMatch(block, /require Creative Tim patterns|requiring Creative Tim patterns|project requirement/i)
     } else {
       assert.match(groups[0][0][1], /\(Recommended\)$/, field("Header"))
       for (const saved of groups.slice(1)) assert.match(saved[0][1], /\(Current, Recommended\)$/, field("Header"))
