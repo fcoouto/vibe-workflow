@@ -40,25 +40,36 @@ export function noteFrontendSkills(event, creativeTimOn) {
   if (id.description !== wanted) id.description = wanted
 }
 
-export async function creativeTimReadiness(ctx, root) {
-  const id = "creative-tim-ui"
-  try {
-    const { data } = await ctx.skill.list()
-    const skill = data.find((entry) => entry.id === id)
-    const projectFile = (await projectSkillFiles(root, [id])).get(id)
-    const nativePath = typeof skill?.path === "string" && isAbsolute(skill.path) ? skill.path : null
-    const nativeFile = nativePath ? await realpath(nativePath).catch(() => null) : null
-    const localNative = [nativePath, nativeFile].some((path) => path?.startsWith(root + sep))
-    if (!projectFile && !localNative && (!skill || nativeFile)) {
-      return { state: "setup_needed", reason: "skill_missing" }
-    }
-    if (nativeFile !== projectFile || skill.autoinvoke === false || !skill.description?.trim()) {
-      return { state: "setup_needed", reason: "skill_not_advertised" }
-    }
-    return { state: "ready", reason: null }
-  } catch {
-    return { state: "setup_needed", reason: "skill_catalog_unavailable" }
+async function skillReadiness(data, id, root, projectFile) {
+  const skill = data.find((entry) => entry.id === id)
+  const nativePath = typeof skill?.path === "string" && isAbsolute(skill.path) ? skill.path : null
+  const nativeFile = nativePath ? await realpath(nativePath).catch(() => null) : null
+  const localNative = [nativePath, nativeFile].some((path) => path?.startsWith(root + sep))
+  if (!projectFile && !localNative && (!skill || nativeFile)) {
+    return { state: "setup_needed", reason: "skill_missing" }
   }
+  if (nativeFile !== projectFile || skill.autoinvoke === false || !skill.description?.trim()) {
+    return { state: "setup_needed", reason: "skill_not_advertised" }
+  }
+  return { state: "ready", reason: null }
+}
+
+async function projectSkillReadiness(ctx, root, names) {
+  try {
+    const [{ data }, files] = await Promise.all([ctx.skill.list(), projectSkillFiles(root, names)])
+    return Object.fromEntries(await Promise.all(names.map(async (id) =>
+      [id, await skillReadiness(data, id, root, files.get(id))])))
+  } catch {
+    return Object.fromEntries(names.map((id) => [id, { state: "setup_needed", reason: "skill_catalog_unavailable" }]))
+  }
+}
+
+export async function creativeTimReadiness(ctx, root) {
+  return (await projectSkillReadiness(ctx, root, ["creative-tim-ui"]))["creative-tim-ui"]
+}
+
+export function frontendSkillsReadiness(ctx, root) {
+  return projectSkillReadiness(ctx, root, ["impeccable", "vercel-react-best-practices"])
 }
 
 export async function registerFrontendSkillGuidance(ctx) {

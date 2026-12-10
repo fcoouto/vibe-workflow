@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises"
 import { relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { creativeTimReadiness, QUESTION_GUIDANCE } from "./skill-advice.js"
+import { creativeTimReadiness, frontendSkillsReadiness, QUESTION_GUIDANCE } from "./skill-advice.js"
 
 const name = "vibe-onboard-project"
 const toolName = "vibe_workflow_onboard"
@@ -35,13 +35,25 @@ export async function registerSkillCommand(ctx, { name, description, line }) {
   }))
 }
 
-const features = ["smart_router", "git_workflow", "session_titles", "security_review", "creative_tim_ui"]
+const features = ["smart_router", "git_workflow", "session_titles", "security_review", "creative_tim_ui", "frontend_skills"]
+const hasSavedChoice = ({ enabled, others }) => typeof enabled === "boolean" || others.length > 0
+
+async function previewFrontendSkills(ctx, { inspectCheckout, inspectProject }) {
+  const [checkout, primary] = await Promise.all([inspectCheckout(), inspectProject()])
+  if (checkout.state === "blocked") return blocked(checkout.reason)
+  if (primary.state === "blocked") return blocked(primary.reason)
+  const { root, project } = checkout
+  if (primary.root !== project) return blocked("project_root_unavailable")
+  return { state: "preview", root, project, checkout_onboarded: hasSavedChoice(checkout),
+    project_onboarded: hasSavedChoice(primary), readiness: await frontendSkillsReadiness(ctx, root) }
+}
 
 export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {
   await registerSkill(ctx, name)
   await ctx.tool.transform((editor) => editor.add({
     name: toolName,
     description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, security review, or Creative Tim UI. ` +
+      `The frontend_skills feature is a read-only project setup preview. ` +
       `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
     input: {
       type: "object", additionalProperties: false, required: ["v", "op"],
@@ -61,6 +73,10 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       }
       const { signal } = invocation, project = projects[feature]
       if (signal?.aborted) return output(blocked("project_settings_cancelled"))
+      if (feature === "frontend_skills") {
+        if (request.op !== "preview" || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
+        return output(await previewFrontendSkills(ctx, project))
+      }
       if (request.op === "inspect") {
         if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
         if (feature === "security_review") {

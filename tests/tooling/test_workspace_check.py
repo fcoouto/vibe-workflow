@@ -426,20 +426,25 @@ class MainTest(unittest.TestCase):
                 self.assertTrue(self.check.latest_version(upstream, lambda url: self.assertTrue(
                     self.check._allowed(url), url) or '{"version": "1", "tag_name": "1"}'))
 
-    def test_workspace_checks_only_the_selected_vercel_skill(self):
-        skill_id = "vercel-react-best-practices"
+    def test_frontend_pair_never_enters_user_scope_install_gate(self):
+        skill_ids = {"impeccable", "vercel-react-best-practices"}
         shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
-        partner = next((p for p in shipped["partners"] if p["id"] == skill_id), None)
-        self.assertIsNotNone(partner)
-        self.assertEqual(partner["docs"], f"https://skills.sh/vercel-labs/agent-skills/{skill_id}")
+        partners = [p for p in shipped["partners"] if p["id"] in skill_ids]
+        self.partners.write_text(json.dumps({"version": 1, "partners": partners}))
         env = self.check.Env(home=self.home, run=lambda argv: self.fail("unexpected command"),
                              fetch=lambda url: self.fail("unexpected network"))
-        skills = self.home / ".config/opencode/skills"
-        for name, state in [("web-design-guidelines", "missing"), (skill_id, "ready")]:
-            folder = skills / name
-            folder.mkdir(parents=True)
-            (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
-            self.assertEqual(self.check.judge(partner, {}, env)["state"], state)
+        for globally_installed in (False, True):
+            if globally_installed:
+                for name in skill_ids:
+                    folder = self.config_dir / "skills" / name
+                    folder.mkdir(parents=True)
+                    (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = self.check.main(["--partners", str(self.partners), "--json"], env)
+            self.assertEqual(code, 0)
+            self.assertEqual({(row["id"], row["state"], row["reason"]) for row in json.loads(out.getvalue())["rows"]},
+                             {(name, "project_setup", "check_in_project") for name in skill_ids})
 
     def test_creative_tim_is_project_managed_even_when_installed_for_the_user(self):
         skill_id = "creative-tim-ui"

@@ -56,7 +56,16 @@ not on it is out of scope: report it, never install it.
    - On failure: report the row with its reason and next action. Do not claim
       success without the observation, and do not retry the same way.
 
-## Optional project skills
+## Project skills
+
+The frontend pair (Impeccable and Vercel React Best Practices) is managed in the
+project. For a targeted check, use a read-only `vibe_workflow_onboard` preview
+with `feature: "frontend_skills"`. Match its `root` to the resolved checkout the
+user named, or the current checkout if none was named. Report each member's
+readiness. For a targeted setup request, use **Frontend skills** and the shared
+project setup procedure in step 10 of
+`../../vibe-onboard-project/references/procedure.md`. If `project_onboarded`
+is false, use project onboarding.
 
 Creative Tim UI and Trail of Bits are managed in the project. For a targeted
 check, use a read-only `vibe_workflow_onboard` preview with `enabled: true` for
