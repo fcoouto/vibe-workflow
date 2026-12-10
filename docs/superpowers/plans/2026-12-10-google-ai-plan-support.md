@@ -18,7 +18,7 @@
   - Package boundary: `python3 -B scripts/validate.py`
 - **Full gate command:**
   `python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && out="$(mktemp -d)" && trap 'rm -rf "$out"' EXIT && python3 -B scripts/package.py --output "$out/dist" && python3 -B scripts/validate.py --root "$out/dist"`
-- **Where the full gate runs:** `ci test` (`.github/workflows/check.yml` job `test` across Ubuntu/macOS and Python 3.11/3.x); locally via `python3 -B '/Users/fcouto/.cache/opencode/npm/git-vibe-workflow-bdb0d0e8d765/1796888910779/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 10 -- sh -c '<full gate command>'`.
+- **Where the full gate runs:** `ci test` (`.github/workflows/check.yml` job `test` across Ubuntu/macOS and Python 3.11/3.x); locally via `python3 -B '<vibe-workflow-scripts>/run_queued.py' --deadline-minutes 10 -- sh -c '<full gate command>'`.
 - **Expected full-run duration:** ~20–30 seconds locally (~2–3 minutes in CI).
 - **Per-test timeout:** None enforced by `unittest` or `node --test` by default (internal subprocess calls carry 5s–60s timeouts; `run_queued.py` enforces the full-run deadline).
 
@@ -96,7 +96,7 @@ Expected: FAIL (`KeyError: 'opencode-google-subscription'`, `google-ai-plan` abs
 
 Run:
 ```sh
-python3 -B '/Users/fcouto/.cache/opencode/npm/git-vibe-workflow-bdb0d0e8d765/1796888910779/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 10 -- sh -c 'python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && out="$(mktemp -d)" && trap '\''rm -rf "$out"'\'' EXIT && python3 -B scripts/package.py --output "$out/dist" && python3 -B scripts/validate.py --root "$out/dist"'
+python3 -B '<vibe-workflow-scripts>/run_queued.py' --deadline-minutes 10 -- sh -c 'python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && out="$(mktemp -d)" && trap '\''rm -rf "$out"'\'' EXIT && python3 -B scripts/package.py --output "$out/dist" && python3 -B scripts/validate.py --root "$out/dist"'
 ```
 Expected: PASS across validation, Python tests, Node tests, and package export.
 
@@ -308,7 +308,7 @@ Expected: FAIL (`ERR_MODULE_NOT_FOUND` for `src/google-limit-events.js`, missing
 
 Run:
 ```sh
-python3 -B '/Users/fcouto/.cache/opencode/npm/git-vibe-workflow-bdb0d0e8d765/1796888910779/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 10 -- sh -c 'python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && out="$(mktemp -d)" && trap '\''rm -rf "$out"'\'' EXIT && python3 -B scripts/package.py --output "$out/dist" && python3 -B scripts/validate.py --root "$out/dist"'
+python3 -B '<vibe-workflow-scripts>/run_queued.py' --deadline-minutes 10 -- sh -c 'python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && out="$(mktemp -d)" && trap '\''rm -rf "$out"'\'' EXIT && python3 -B scripts/package.py --output "$out/dist" && python3 -B scripts/validate.py --root "$out/dist"'
 ```
 Expected: PASS.
 

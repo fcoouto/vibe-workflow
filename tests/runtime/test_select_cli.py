@@ -292,7 +292,7 @@ class GoogleLimitCliTest(unittest.TestCase):
     def test_google_modes_refuse_to_combine_with_the_usage_worker(self):
         for flags in (["--usage-refresh", "--google-limit"], ["--usage-refresh", "--google-limit-clear"]):
             with self.subTest(flags=flags):
-                done = self.run_cli(self.mark() if "--google-limit" in flags else self.clear(), *flags)
+                done = self.run_cli(b"{}", *flags)  # valid worker input: only the combination can fail it
                 self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
         self.assertFalse((self.state / "google-limit.json").exists())
 

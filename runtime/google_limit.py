@@ -130,15 +130,21 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
     return value
 
 
-def clear(state_dir, now, *, observed_at_ms, event_id, binding, verify=None):
+def clear(state_dir, now, *, observed_at_ms, event_id, binding, verify=None, replace_stale_binding=False):
     """Clear this binding's active pause after a newer live success. `now=None` reads the clock under the lock.
-    Return the tombstone, or None if nothing changed or `verify()` (run under the lock before the write) refuses."""
+    Return the tombstone, or None if nothing changed or `verify()` (run under the lock before the write) refuses.
+    `replace_stale_binding` also tombstones another binding's pause, only when `verify()` proves `binding` current:
+    a rotated generation never returns, so its watermark orders nothing."""
     event_id, binding = _event(event_id), _binding(binding)
     with _guarded(state_dir, now) as (path, current):
         observed_at_ms = _observed(observed_at_ms, current if now is None else now)
         old = _read(state_dir, current, strict=True)
-        if not _active(old, current) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
-                or event_id == old['event_id']:
+        if not _active(old, current) or event_id == old['event_id']:
+            return None
+        if old['binding'] == binding:
+            if observed_at_ms <= old['observed_at_ms']:
+                return None
+        elif not replace_stale_binding or verify is None:
             return None
         value = dict(version=1, cleared=True, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
         if verify is not None and not verify():
@@ -191,5 +197,5 @@ def clear_for_account(settings_path, *, observed_at_ms, event_id, command=None, 
         return dict(state='skipped')
     binding = (account['key'], account['generation'])
     tombstone = clear(state_dir, None, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding,
-                      verify=lambda: _still_proved(settings_path, binding))
+                      verify=lambda: _still_proved(settings_path, binding), replace_stale_binding=True)
     return dict(state='cleared' if tombstone is not None else 'skipped')

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { execFileSync } from "node:child_process"
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -294,4 +295,61 @@ test("disabled router, closed handler, or non-google providerID skips all work",
   assert.equal(foreign.seen.cloned, 0)
   assert.equal(foreignRecovery.seen.cloned, 0)
   other.handler.close()
+})
+
+const activeRecord = () => JSON.stringify({ version: 1, cleared: false, until: NOW_SECONDS + 3600 })
+
+test("a stalled enabled() check cannot hold a 402 past the inline deadline", async () => {
+  let answer
+  const h = harness({ inlineBudgetMs: 40, enabled: () => new Promise((resolve) => { answer = resolve }) })
+  const outcome = await Promise.race([h.handler.handle(event402(monthly("2h 30m"))).then(() => "returned"),
+    sleep(300).then(() => "hung")])
+  assert.equal(outcome, "returned")
+  answer(true)
+  await sleep(10)
+  assert.deepEqual(h.calls, [])
+  h.handler.close()
+})
+
+test("an older 200 whose store read resolves late cannot replace a newer queued mark", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "google-limit-events-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(join(dir, "google-limit.json"), activeRecord())
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const h = harness({ stateDir: dir, run: (n) => (n === 1 ? gate : undefined) })
+  // Fake bodies resolve in microtasks, so both marks are offered before the 200's file read can finish.
+  const limited = () => {
+    const fake = stream(async () => ({ done: false, value: Buffer.from(body(monthly("2h 30m"))) }), async () => ({ done: true }))
+    return { response: { status: 402, headers: new Headers(), clone: () => ({ body: fake.body }) } }
+  }
+  const stale = h.handler.handle({ response: ok() })
+  h.set(T + 1000)
+  const first = h.handler.handle(limited())
+  h.set(T + 2000)
+  const second = h.handler.handle(limited())
+  await stale
+  release()
+  await Promise.all([first, second])
+  await h.handler.settle(undefined)
+  assert.deepEqual(h.calls.map((call) => [call.operation, call.payload.observed_at_ms]),
+    [["google_limit", T + 1000], ["google_limit", T + 2000]])
+  h.handler.close()
+})
+
+test("monthly wording is matched only across a bounded gap", async () => {
+  const h = harness()
+  await h.handler.handle(event402(`You've reached your monthly ${"x".repeat(201)} allowance.`))
+  assert.deepEqual(h.calls, [])
+  h.handler.close()
+})
+
+test("a FIFO in place of the store reads as unpaused without blocking", { skip: process.platform === "win32" }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "google-limit-events-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  execFileSync("mkfifo", [join(dir, "google-limit.json")])
+  const h = harness({ stateDir: dir })
+  await h.handler.handle({ response: ok() })
+  assert.deepEqual(h.calls, [])
+  h.handler.close()
 })

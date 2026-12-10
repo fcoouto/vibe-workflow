@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
-import { lstat, readFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { open } from "node:fs/promises"
 import { join } from "node:path"
 
 const PROVIDER = "google-ai-plan"
@@ -12,7 +13,7 @@ const MAX_PAUSE = 31 * 86400 + 60
 const EXPIRED = Symbol("expired")
 const UNIT = { d: 86400, h: 3600, m: 60, s: 1 }
 // OpenCode's rewritten 402 and Google's raw 429 wording for the monthly and daily allowances.
-const MONTHLY = /reached (?:your monthly|today's) .*?(?:allowance|limit)/i
+const MONTHLY = /reached (?:your monthly|today's) .{0,200}?(?:allowance|limit)/i
 const RATE_MONTHLY = /rate limit exceeded(?: for model \S+)? \((?:limit: \d+ )?(?:tokens|requests|usage|allowance) per (?:month|day)\)/i
 const INELIGIBLE = /doesn['’]t have an eligible Google AI/i
 const QUOTA_ID = /Month|Per30Days|Week|PerDay/
@@ -128,8 +129,8 @@ export function createGoogleLimitHandler({ stateDir, enabled, run, now = Date.no
     work.finally(() => { active.finish(); current = null; schedule() })
   }
 
-  // A pending mark of the same kind merges into the newer event and keeps the longer deadline. Any other event
-  // replaces the pending job, which then finishes without running.
+  // A pending mark of the same kind merges into the newer event and keeps the longer deadline. Otherwise an older
+  // event is dropped, and a newer one replaces the pending job, which then finishes without running.
   function offer(operation, payload) {
     if (closed) return Promise.resolve()
     if (queued?.operation === "google_limit" && operation === "google_limit" && queued.payload.kind === payload.kind) {
@@ -140,6 +141,7 @@ export function createGoogleLimitHandler({ stateDir, enabled, run, now = Date.no
       queued.payload = { ...base, retry_after_seconds: payload.kind === "ineligible" || fallback ? null : seconds }
       return queued.settled
     }
+    if (queued && queued.payload.observed_at_ms > payload.observed_at_ms) return queued.settled
     queued?.finish()
     queued = job(operation, payload)
     const waiting = queued
@@ -148,15 +150,23 @@ export function createGoogleLimitHandler({ stateDir, enabled, run, now = Date.no
   }
 
   // Whether a pause is active in the store. Symlinks, non-files, oversize, malformed and expired stores all read as none.
+  // One handle for check and read, so the path cannot be swapped between them. O_NONBLOCK keeps a FIFO from hanging.
   async function paused(observed) {
+    let handle
     try {
-      const info = await lstat(join(stateDir, FILE))
+      handle = await open(join(stateDir, FILE),
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      const info = await handle.stat()
       if (!info.isFile() || info.size > MAX_BODY) return false
-      const record = JSON.parse(await readFile(join(stateDir, FILE), "utf8"))
+      const buffer = Buffer.alloc(info.size)
+      const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
+      const record = JSON.parse(buffer.toString("utf8", 0, bytesRead))
       return Boolean(record && typeof record === "object" && record.cleared !== true
         && Number.isFinite(record.until) && record.until > Math.floor(observed / 1000))
     } catch {
       return false
+    } finally {
+      await handle?.close().catch(() => {})
     }
   }
 
@@ -176,7 +186,8 @@ export function createGoogleLimitHandler({ stateDir, enabled, run, now = Date.no
     const budget = deadline(inlineBudgetMs)
     let reader = null
     try {
-      if (!(await enabled()) || closed) return
+      const on = await Promise.race([enabled(), budget.expired])
+      if (on === EXPIRED || !on || closed) return
       reader = body.getReader()
       const text = await Promise.race([readBody(reader), budget.expired])
       if (text === EXPIRED || observed <= latestRecoveryMs) return

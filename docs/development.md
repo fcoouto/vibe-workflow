@@ -803,29 +803,35 @@ was only tested synthetically.
   the OpenRouter cache. Observed model IDs: `gemini-4-neon`, `gemini-4-hydrogen`,
   `gemini-4-carbon`, `gemini-3.5-flash-lite` and `gemini-flash-lite-latest`. The routing
   rules do not name them.
-- `agy usage --json` shows Antigravity's separate 5-hour and weekly buckets. Google's
-  third-party pilot draws `google-ai-plan` from one monthly account-wide allowance, with no
-  effect on Antigravity, so `agy` is not read for `google-ai-plan`: reading it would produce
-  false blocks and false clearances.
-- `scripts/live_check.py` `AUTHORIZED` stays on the three CLI-2.3.2 paths. `google-ai-plan`
-  is listed in `config/routes.json` but is never probed. Live `--injection` on it waits until
-  `opencode` 2.5.1 or later is on `PATH` and the user authorizes it. This machine has 2.3.2 on
-  `PATH`, and 2.3.2 does not register these models under `--standalone`.
+- `agy usage --json` printed Antigravity's 5-hour and weekly buckets.
+- This machine has 2.3.2 on `PATH`, and 2.3.2 does not register these models under
+  `--standalone`.
+
+**From Google's pilot documentation (not observed):** `google-ai-plan` draws from one monthly
+account-wide allowance, with no effect on Antigravity. So `agy` is not read for
+`google-ai-plan`: reading it would produce false blocks and false clearances.
 
 **What Smart Router does (verified by synthetic tests only):**
 
 - Pauses `google-ai-plan` on a monthly `402` and on a raw monthly/daily `429`, honouring
-  Google's reset countdown (up to 31 days, one-hour fallback when none is given).
+  Google's reset countdown. A missing countdown, or one under 5 minutes or over 31 days, uses
+  the one-hour fallback.
+- Never pauses on a one-minute burst `429`, or on a zero-quota or unsupported-feature `429`.
 - Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
-- Clears an active pause early on any live HTTP `200` from `google-ai-plan`.
+- Clears an active pause early on any live HTTP `200` from `google-ai-plan`, including a
+  pause left by a previously connected Google account.
 - Selection, feedback, council three-lab seat picks and cross-lab review with `google` as the
   third lab. Fake transports, stub processes and isolated homes only.
-- Tests only confirm `google-ai-plan` is accepted in `config/routes.json` and excluded from
-  `check_injection`. Note delivery to a `google-ai-plan` model is **not verified** live or
-  synthetically.
 
-Unobserved: Google's own usage meter (it is "coming soon"). Other OpenCode versions are
-unverified.
+**Not verified:**
+
+- Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
+  `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
+- `scripts/live_check.py` `AUTHORIZED` stays on the three CLI-2.3.2 paths, so `google-ai-plan`
+  is never probed. Live `--injection` on it waits until `opencode` 2.5.1 or later is on `PATH`
+  and the user authorizes it.
+- Google's own usage meter (it is "coming soon") is unobserved.
+- Other OpenCode versions.
 
 ## Claude subscription limits: what is known
 

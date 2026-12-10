@@ -451,15 +451,40 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertIs(self.stored(state)['cleared'], True)
         self.assertEqual(self.status(state, NOW), (None, None))
 
-    def test_clear_for_account_does_not_clear_once_the_refreshed_account_rotated(self):
+    def test_clear_for_account_tombstones_the_pause_orphaned_by_an_account_switch(self):
         state = self.store()
         settings = state / 'router.json'
         binding, _command, _environ = self.seed_pause(settings, 'sub-1')
         command, environ = self.sign_in('sub-2')
         self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2),
+                                                        command=command, environ=environ), {'state': 'cleared'})
+        current = opencode_account._account(settings, 'google', NOW)
+        self.assertNotEqual((current['key'], current['generation']), binding)
+        self.assertEqual(self.stored(state), dict(version=1, cleared=True, observed_at_ms=NOW * 1000,
+                                                  event_id=event(2),
+                                                  binding=[current['key'], current['generation']]))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        reads = self.credential_reads()
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(3),
                                                         command=command, environ=environ), {'state': 'skipped'})
-        self.assertEqual(self.stored(state)['binding'], list(binding))
-        self.assertIs(self.stored(state)['cleared'], False)
+        self.assertEqual(self.credential_reads(), reads)
+
+    def test_stale_binding_replacement_needs_a_passing_proof_and_a_new_event(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        before = self.stored(state)
+
+        def attempt(number=2, verify=None):
+            return google_limit.clear(state, NOW + 1, observed_at_ms=NOW * 1000, event_id=event(number),
+                                      binding=OTHER, verify=verify, replace_stale_binding=True)
+
+        self.assertIsNone(attempt())
+        self.assertIsNone(attempt(verify=lambda: False))
+        self.assertIsNone(attempt(number=1, verify=lambda: True))
+        self.assertEqual(self.stored(state), before)
+        # The orphaned account never returns, so its watermark does not order the current account's success.
+        self.assertEqual(attempt(verify=lambda: True)['binding'], list(OTHER))
+        self.assertIs(google_limit.active_pause(state, NOW + 1), False)
 
     def test_delayed_writer_for_a_rotated_account_cannot_replace_the_current_pause(self):
         """Two accounts, one pause file: the delayed writer resolved account A before it waited for the lock, and
