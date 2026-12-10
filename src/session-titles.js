@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { realpath } from "node:fs/promises"
-import { isAbsolute, relative, resolve } from "node:path"
+import { realpath, stat } from "node:fs/promises"
+import { isAbsolute, join, relative, resolve } from "node:path"
 import { classify } from "./pr-advice.js"
-import { artifact, branchOf, commonDir, defaultRun, readFacts, readPlanPaths } from "./session-facts.js"
+import { artifact, branchOf, commonDir, defaultRun, readFacts, readPlanPaths, worktreesOf } from "./session-facts.js"
 
 export const MARK = "\uFFFB"
 export const PREFIX = /^\uFFFB?[▰▱]{5} (?:WAITING · )?/
@@ -58,6 +58,7 @@ const STEP = "session.step.ended"
 const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, "session.deleted"]
 const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
+const MAX_TREES = 32
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
 
@@ -305,9 +306,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     // checkout does not belong to the new one.
     const adopt = found.kind === "plan" && held && held.top !== top && !held.plan && found.slug === held.slug &&
       await sameRepository(held.top, top)
+    // The same spec path in another checkout of the repository (a task that followed its files) is the same document.
+    const sameDoc = found.kind === "spec" && held?.spec && held.spec !== file && held.top !== top &&
+      relative(held.top, held.spec) === relative(top, file) && await sameRepository(held.top, top)
     if (!current(sessionID, admitted)) return
     let entry = sessions.get(sessionID), early = false
-    if (!held || (found.kind === "spec" && held.spec !== file)) {
+    if (!held || (found.kind === "spec" && held.spec !== file && !sameDoc)) {
       cancelShellGrace(sessionID)
       const title = known.title ?? ""
       const ours = title.startsWith(MARK) && PREFIX.test(title)
@@ -407,10 +411,57 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     await load(sessionID, admitted, info)
     const entry = sessions.get(sessionID), task = entry?.task
     if (!current(sessionID, admitted) || !task || entry.silenced) return
-    const branch = await branchOf({ top: task.top, run })
-    if (!branch || task.remembered === branch || !current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
+    const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
+    let branch = await branchOf({ top: task.top, run })
+    if (!branch && !task.remembered && await follow(task, null, live)) branch = await branchOf({ top: task.top, run })
+    if (!branch || task.remembered === branch || !live()) return
     task.remembered = branch
     await save(sessionID, entry, admitted)
+  }
+
+  // A task whose checkout is listed on its default branch while exactly one other worktree of the repository, on its
+  // own branch, owns the task's spec or plan: the files reached it without the write tool (a shell copy, a commit), so
+  // the task moves there, keeping its cells and topic. A worktree owns a file it holds when the local default branch
+  // lacks that path or has other content; an inherited copy does not count. Only owned files are re-based. A failed
+  // read adopts nothing. `base` is the default branch when the caller already read it. Returns whether the task moved.
+  async function follow(task, base, live) {
+    const trees = await worktreesOf({ top: task.top, run })
+    if (!trees || !live()) return false
+    const git = (cwd, ...args) => run("git", args, { cwd, timeout: 2000 }).then((out) => out.trim(), () => null)
+    base ??= await git(task.top, "rev-parse", "--abbrev-ref", "origin/HEAD") || "origin/main"
+    const main = base.replace(/^origin\//, "")
+    const files = [task.spec, task.plan].filter(Boolean).map((file) => [file, relative(task.top, file)])
+      .filter(([, path]) => filePath(path))
+    let own, candidates = []
+    for (const { path, branch } of trees.slice(0, MAX_TREES)) {
+      const top = await realpath(path).catch(() => null)
+      if (top === task.top) own = branch
+      else if (top && branch && branch !== main) candidates.push(top)
+    }
+    if (own !== main || !files.length || !candidates.length) return false
+    const onMain = new Map()
+    for (const [, path] of files) onMain.set(path, await git(task.top, "rev-parse", "--verify", "-q", `${main}:${path}`))
+    let found = null
+    for (const top of candidates) {
+      const owned = []
+      for (const [file, path] of files) {
+        if (!await stat(join(top, path)).then((info) => info.isFile(), () => false)) continue
+        const blob = onMain.get(path)
+        if (blob) {
+          const hash = await git(top, "hash-object", "--", path)
+          if (!hash) return false
+          if (hash === blob) continue
+        }
+        owned.push(file)
+      }
+      if (!owned.length) continue
+      if (found) return false
+      found = { top, owned }
+    }
+    if (!found || !live()) return false
+    const moved = (file) => file && found.owned.includes(file) ? join(found.top, relative(task.top, file)) : file
+    Object.assign(task, { top: found.top, spec: moved(task.spec), plan: moved(task.plan), remembered: null, seen: null })
+    return true
   }
 
   // A session below a bound root ended: the root may now be idle with nothing running, so it re-evaluates its label.
@@ -781,8 +832,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const updates = {}
     if (ended) {
       const { state, project = null, worktree_cleanup } = await gitWorkflow.inspect()
-      facts = await readFacts({ top: task.top, plan: task.plan, remembered: task.remembered, seen: task.seen,
+      const read = () => readFacts({ top: task.top, plan: task.plan, remembered: task.remembered, seen: task.seen,
         bound: task.bound, fallback: project ?? task.top, run })
+      facts = await read()
+      const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
+      if (validLocal(facts) && !task.remembered && facts.branch === facts.base.replace(/^origin\//, "") &&
+          await follow(task, facts.base, live)) facts = await read()
       const clip = (value) => typeof value === "string" ? value.slice(0, 200) : null
       if (facts.head && facts.head === facts.branch) updates.remembered = facts.head
       // The branch seen here lets the PR be found once the checkout is removed or detached, even if it was never pushed
