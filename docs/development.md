@@ -785,7 +785,14 @@ The design is `docs/superpowers/specs/2026-12-10-google-ai-plan-support-design.m
 evidence and gap sections are the source; this section records what was seen and what
 was only tested synthetically.
 
-Observed live on 10 December 2026 (OpenCode 2.5.1 desktop service, `opencode` 2.3.2 CLI on
+**Read from OpenCode 2.5.1's code (not observed live):**
+
+- OpenCode 2.5.1's `opencode.provider.google-ai-plan` HTTP responses are rewritten as follows:
+  a one-minute burst `429` is retried by OpenCode; the monthly allowance exhaustion arrives
+  rewritten as `402`; an ineligible account is a separate refusal. The compiled binary is the
+  only source; no live `402` or ineligible response was seen.
+
+**Observed live on 10 December 2026** (OpenCode 2.5.1 desktop service, `opencode` 2.3.2 CLI on
 `PATH`, `agy usage --json`, OpenRouter cache):
 
 - The `google-ai-plan` credential in `/api/credential` is an `oauth` row with
@@ -796,29 +803,28 @@ Observed live on 10 December 2026 (OpenCode 2.5.1 desktop service, `opencode` 2.
   the OpenRouter cache. Observed model IDs: `gemini-4-neon`, `gemini-4-hydrogen`,
   `gemini-4-carbon`, `gemini-3.5-flash-lite` and `gemini-flash-lite-latest`. The routing
   rules do not name them.
-- OpenCode 2.5.1 maps the `opencode.provider.google-ai-plan` HTTP responses this way: a
-  one-minute burst `429` is retried by OpenCode and never pauses the route; the monthly
-  allowance exhaustion arrives rewritten as `402` and pauses it until Google's reset; an
-  ineligible account is a separate pause with no retry time.
-- `agy usage --json` is not used for `google-ai-plan`. Antigravity's 5-hour and weekly
-  buckets are a separate pool. Google's third-party pilot draws `google-ai-plan` from one
-  monthly account-wide allowance, with no effect on Antigravity, so reading `agy` would
-  produce false blocks and false clearances.
+- `agy usage --json` shows Antigravity's separate 5-hour and weekly buckets. Google's
+  third-party pilot draws `google-ai-plan` from one monthly account-wide allowance, with no
+  effect on Antigravity, so `agy` is not read for `google-ai-plan`: reading it would produce
+  false blocks and false clearances.
 - `scripts/live_check.py` `AUTHORIZED` stays on the three CLI-2.3.2 paths. `google-ai-plan`
   is listed in `config/routes.json` but is never probed. Live `--injection` on it waits until
   `opencode` 2.5.1 or later is on `PATH` and the user authorizes it. This machine has 2.3.2 on
   `PATH`, and 2.3.2 does not register these models under `--standalone`.
 
-Verified by synthetic tests only (fake transports, stub processes and isolated homes):
+**What Smart Router does (verified by synthetic tests only):**
 
-- A live `402` monthly exhaustion and the pause it records in `google-limit.json`.
-- A live HTTP `200` that clears an active pause, and the immediate re-route to another plan.
-- `--injection` delivery of the notes to any `google-ai-plan` model.
-- Council three-lab seat picks and cross-lab review with `google` as the third lab.
+- Pauses `google-ai-plan` on a monthly `402` and on a raw monthly/daily `429`, honouring
+  Google's reset countdown (up to 31 days, one-hour fallback when none is given).
+- Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
+- Clears an active pause early on any live HTTP `200` from `google-ai-plan`.
+- Selection, feedback, council three-lab seat picks and cross-lab review with `google` as the
+  third lab. Fake transports, stub processes and isolated homes only.
+- Tests only confirm `google-ai-plan` is accepted in `config/routes.json` and excluded from
+  `check_injection`. Note delivery to a `google-ai-plan` model is **not verified** live or
+  synthetically.
 
-Unobserved: Google's own usage meter (it is "coming soon"). Until it exists, a quota pause
-honours Google's full reset countdown (up to 31 days, one-hour fallback when none is given),
-and any live HTTP `200` from `google-ai-plan` clears it early. Other OpenCode versions are
+Unobserved: Google's own usage meter (it is "coming soon"). Other OpenCode versions are
 unverified.
 
 ## Claude subscription limits: what is known
