@@ -6,7 +6,7 @@ RUNTIME = (
     "council", "feedback", "usage_balance", "private_folder",
 )
 FILES = (
-    "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-titles.js", "src/council.js",
+    "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-titles.js", "src/council.js",
     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
