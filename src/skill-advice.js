@@ -12,8 +12,7 @@ const FRONTEND_GUIDANCE = {
     content: "Own the design direction and choose the playbook from the request. Verify the rendered result before delivery; " +
       "use a scoped audit for changes to interaction, accessibility, responsive behavior, or performance. For substantive " +
       "React/Next.js implementation decisions, also load vercel-react-best-practices if it is advertised to this agent. " +
-      "Reuse local components first. In the target app, use components.json only to identify approved registries, " +
-      "not to infer the project's Creative Tim policy. Inspect any selected free item and dependency changes before importing. " +
+      "Reuse local components first. Inspect any selected registry item and dependency changes before importing. " +
       "Preserve project tokens and existing primitives; do not configure registries, bulk import, or set up PRO credentials.",
   },
   "vercel-react-best-practices": {
@@ -25,10 +24,11 @@ const FRONTEND_GUIDANCE = {
 
 const FRONTEND_CONTEXT = "Vibe Workflow: Before UI/UX work, load Impeccable if advertised and use it to verify the rendered result. " +
   "Load vercel-react-best-practices if advertised for substantive React/Next.js engineering, not copy or styling alone."
-const CREATIVE_TIM_CONTEXT = "Vibe Workflow: This project requires Creative Tim. Load creative-tim-ui before designing or editing any UI/UX, " +
-  "even when no block is imported. An attachment resolved in this session also counts. Apply its patterns with project tokens and approved exceptions. " +
+const CREATIVE_TIM_CONTEXT = "Vibe Workflow: This project uses Creative Tim as its UI foundation. Load creative-tim-ui before designing " +
+  "or editing any UI/UX; an attachment resolved in this session also counts. The project's DESIGN.md and tokens lead identity " +
+  "(colors, fonts, themes) and its named rules; Creative Tim leads structure (spacing, type sizes, radius, anatomy, density, motion). " +
   "If it is not attached and cannot be loaded with this agent's permissions and advertised skills, pause UI work " +
-  "and ask for local setup or an explicit exception. This preference does not authorize installs or registry changes."
+  "and ask for local setup or an explicit exception. Install nothing and configure no registry for it."
 
 export function noteFrontendSkills(event, creativeTimOn) {
   const id = event?.tools?.skill?.input?.properties?.id
@@ -162,14 +162,26 @@ const SHIP_NOTES = {
     "check covers the current head and its Security section is in the body; run it if not. " + OVERRIDE,
 }
 
+const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creative Tim as its UI foundation. Identity comes from the project: " +
+  "its DESIGN.md and tokens set colors, fonts and themes, and its named rules (such as \"The ... Rule.\") and approved exceptions win; " +
+  "Creative Tim's own brand, such as its orange accent, never applies. Structure comes from Creative Tim: spacing scale, type sizes, " +
+  "radius scale, component anatomy, density, states and motion; plain recorded structural values in DESIGN.md or the code describe " +
+  "the current state and yield to it. For exact anatomy, states and motion, read shadcn source as a spec with " +
+  "`npx shadcn view @shadcn/<item>` or `npx shadcn docs <item>`, or its .md docs page; never run shadcn init or add for Creative Tim, " +
+  "configure a registry, call Creative Tim's registry or handle an API key. Compose Creative Tim blocks from those parts, map its " +
+  "semantic roles (primary, muted, border, destructive) onto the project's tokens, and write the result in the project's own stack. " +
+  "When the work settles a lasting structural token, record it in DESIGN.md through Impeccable's flow, asking first, without naming Creative Tim."
 const CREATIVE_TIM_REVIEW = "vibe-workflow: Before marking UI/UX work ready, verify a successful native creative-tim-ui load or resolved attachment " +
-  "in each implementing session before its first UI work. Name a Creative Tim pattern applied to the changed UI and any approved exception. " +
+  "in each implementing session before its first UI work. Confirm the change keeps the project's identity and named rules and takes " +
+  "its structure from Creative Tim; name one structural element it applied and any approved exception. " +
   "A parent or reviewer load does not count. Missing evidence is unverified: keep the UI work from ready status until checked or explicitly exempted."
 const CREATIVE_TIM_NOTES = {
   brainstorming: CREATIVE_TIM_CONTEXT,
   "writing-plans": CREATIVE_TIM_CONTEXT,
+  "creative-tim-ui": CREATIVE_TIM_FOUNDATION,
+  impeccable: CREATIVE_TIM_FOUNDATION,
   "subagent-driven-development": "vibe-workflow: Require each UI implementer to load creative-tim-ui before design or edits. " +
-    "Ask for the implementing session's load evidence and one applied pattern.\n" + CREATIVE_TIM_REVIEW,
+    "Ask for the implementing session's load evidence and one structural element it applied.\n" + CREATIVE_TIM_REVIEW,
   "requesting-code-review": CREATIVE_TIM_REVIEW,
   "finishing-a-development-branch": CREATIVE_TIM_REVIEW,
   "vibe-pull-requests": CREATIVE_TIM_REVIEW,

@@ -252,6 +252,16 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
     "An explicit request from your human partner in this session overrides this.")
 })
 
+test("a Creative Tim or Impeccable load gets the foundation note only when main turns Creative Tim on", async (t) => {
+  const creative = (enabled) => JSON.stringify({ version: 1, features: [{ creative_tim_ui: { enabled } }] })
+  const on = await fixture(t, { settings: creative(true) })
+  for (const id of ["creative-tim-ui", "impeccable"]) {
+    assert.match(await on.skill(id), /^menu\n\nvibe-workflow: This project uses Creative Tim as its UI foundation\./)
+  }
+  const off = await fixture(t, { settings: creative(false) })
+  for (const id of ["creative-tim-ui", "impeccable"]) assert.equal(await off.skill(id), "menu")
+})
+
 test("a worktree-skill load gets the declared worktree preference only when the git workflow is on", async (t) => {
   const load = async (hooks, status = "completed") => {
     const event = { tool: "skill", status, sessionID: "ses_1", input: { id: "superpowers:using-git-worktrees" },
