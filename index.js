@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url"
 import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { registerAdvice } from "./src/advice.js"
+import { defaultCheckout } from "./src/pr-advice.js"
+import { createPrimaryCheckoutNote, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
@@ -665,6 +667,14 @@ export default {
       },
     }))
     const gitWorkflow = createProjectSettings(directory, "git_workflow", { atProject: true })
+    // The session's own folder and parent, read the way session titles read them.
+    const editNote = createPrimaryCheckoutNote({ settings: () => gitWorkflow.inspect(), checkout: defaultCheckout,
+      session: async (sessionID) => {
+        const info = await ctx.session.get({ sessionID })
+        const directory = info?.location?.directory
+        return typeof directory === "string"
+          ? { directory, parentID: typeof info.parentID === "string" ? info.parentID : null } : null
+      } })
     const sessionTitles = createProjectSettings(directory, "session_titles")
     // Onboarding saves at this checkout's root, seeded from main's file; the read instances above stay as they are.
     const saving = (feature) => createProjectSettings(directory, feature, { worktree: true })
@@ -763,6 +773,13 @@ export default {
     }
     // Fail-silent: an event the host garbles costs this step its notes, never the step.
     await ctx.session.hook("context", async (event) => {
+      // First, so the slower router read below cannot delay it. Every request rebuilds the note, even on failure.
+      try {
+        if (!closed) {
+          const note = await editNote.note(event?.sessionID)
+          if (!closed) noteEditTools(event?.tools, note)
+        }
+      } catch {}
       try {
         if (!closed && event?.tools?.skill?.input?.properties?.id) {
           const enabled = await creativeTimOn()

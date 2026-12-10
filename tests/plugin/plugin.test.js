@@ -230,7 +230,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -2942,4 +2942,66 @@ test("a google-ai-plan 200 clears an active pause through the worker, and an unp
     assert.ok(await until(async () => (await readFile(join(f.root, "clear.log"), "utf8").catch(() => "")).length > 0))
     assert.deepEqual(Object.keys(JSON.parse(await readFile(join(f.root, "clear.log"), "utf8"))).sort(), ["event_id", "observed_at_ms"])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+// A primary checkout with an `app/` subfolder and a linked worktree, the git workflow saved in the primary checkout,
+// and the plugin loaded there. `run` sends one context event for a session in `directory`.
+async function editNoteFixture(t, { enabled = true } = {}) {
+  const { primaryCheckoutNote } = await import("../../src/primary-checkout-note.js")
+  const root = await realpath(await mkdtemp(join(tmpdir(), "edit-note-")))
+  t.after(() => rm(root, { recursive: true }))
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" })
+  git("init", "-q")
+  git("commit", "--allow-empty", "-qm", "fixture")
+  const linked = join(root, "linked")
+  git("worktree", "add", "-q", "--detach", linked)
+  await mkdir(join(root, "app"))
+  await mkdir(join(root, ".vibe-workflow"))
+  await writeFile(join(root, ".vibe-workflow", "settings.json"),
+    JSON.stringify({ version: 1, features: [{ git_workflow: { enabled } }] }))
+  const h = host(root, { state_dir: join(root, "state") })
+  let record = null
+  h.ctx.session.get = async () => { if (record instanceof Error) throw record; return record }
+  const cleanup = await (await load()).setup(h.ctx)
+  t.after(() => cleanup?.())
+  const tools = { edit: { description: "Edit." }, write: { description: "Write." }, patch: { description: "Patch." } }
+  const run = async (directory, { parentID, event } = {}) => {
+    record = directory instanceof Error ? directory : { location: { directory }, ...(parentID && { parentID }) }
+    await h.hooks.get("context")(event ?? { sessionID: "ses_1", system: [], tools })
+    return Object.fromEntries(Object.entries(tools).map(([name, entry]) => [name, entry.description]))
+  }
+  return { root, linked, run, note: primaryCheckoutNote, setRecord: (value) => { record = value } }
+}
+const editBare = { edit: "Edit.", write: "Write.", patch: "Patch." }
+const editNoted = (text) => ({ edit: `Edit.\n\n${text}`, write: `Write.\n\n${text}`, patch: `Patch.\n\n${text}` })
+
+test("edit tools carry the primary checkout note in the primary checkout", async (t) => {
+  const f = await editNoteFixture(t)
+  assert.deepEqual(await f.run(f.root), editNoted(f.note(f.root)))
+  assert.deepEqual(await f.run(f.root), editNoted(f.note(f.root)))
+})
+
+test("a subfolder gets the note and a subagent gets its variant", async (t) => {
+  const f = await editNoteFixture(t)
+  assert.deepEqual(await f.run(join(f.root, "app")), editNoted(f.note(f.root)))
+  assert.deepEqual(await f.run(f.root, { parentID: "ses_parent" }), editNoted(f.note(f.root, { subagent: true })))
+})
+
+test("moving to a worktree removes the note", async (t) => {
+  const f = await editNoteFixture(t)
+  await f.run(f.root)
+  assert.deepEqual(await f.run(f.linked), editBare)
+})
+
+test("no note when the workflow is off", async (t) => {
+  const f = await editNoteFixture(t, { enabled: false })
+  assert.deepEqual(await f.run(f.root), editBare)
+})
+
+test("odd context events do not throw", async (t) => {
+  const f = await editNoteFixture(t)
+  await assert.doesNotReject(f.run(f.root, { event: {} }))
+  await assert.doesNotReject(f.run(f.root, { event: { sessionID: "ses_1" } }))
+  await assert.doesNotReject(f.run(new Error("gone")))
 })
