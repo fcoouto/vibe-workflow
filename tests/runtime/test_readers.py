@@ -107,6 +107,12 @@ class ReaderTest(unittest.TestCase):
         self.council = importlib.import_module("runtime.council")
         self.go = importlib.import_module("runtime.opencode_go")
 
+    def freeze(self):
+        """Pin the wall clock to this test's `self.now` until the test ends, so no second boundary can flip a result."""
+        patch = mock.patch("time.time", return_value=self.now)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def write(self, data):
         self.fixture.write_text(json.dumps(dict(data, trace=str(self.trace))))
 
@@ -222,6 +228,7 @@ class ReaderTest(unittest.TestCase):
         self.assertIsNone(self.openc.quota_problem(self.settings, self.route, now))
 
     def test_google_account_proves_oauth_sub_and_keeps_generation_across_token_refresh(self):
+        self.freeze()
         self.assertEqual(self.opencode(family="google")["state"], "stored")
         now = int(time.time())
         fact = self.openc.billing_fact(self.settings, self.google_route, now)
@@ -241,6 +248,7 @@ class ReaderTest(unittest.TestCase):
         self.assertNotEqual(rotated["generation"], first["generation"])
 
     def test_google_refuses_unproved_or_ambiguous_credentials_and_clears_continuity(self):
+        self.freeze()
         self.assertEqual(self.opencode(family="google")["state"], "stored")
         original = self.openc._account(self.settings, "google", int(time.time()))["generation"]
         second = dict(self.google(), id="invented-second")
@@ -265,7 +273,19 @@ class ReaderTest(unittest.TestCase):
                          "stored")
         self.assertNotEqual(self.openc._account(self.settings, "google", int(time.time()))["generation"], original)
 
+    def test_distinct_subjects_that_differ_only_in_whitespace_never_share_continuity(self):
+        self.freeze()
+        self.assertEqual(self.opencode(family="google")["state"], "stored")
+        first = self.openc._account(self.settings, "google", self.now)
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[self.google(sub=" sub-1 ")])["state"],
+                         "stored")
+        padded = self.openc._account(self.settings, "google", self.now)
+        self.assertNotEqual((padded["key"], padded["generation"]), (first["key"], first["generation"]))
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[self.google(sub="   ")])["families"],
+                         {"google": "opencode_google_unsupported"})
+
     def test_google_quota_gate_and_retry_at(self):
+        self.freeze()
         google_limit = importlib.import_module("runtime.google_limit")
         self.assertEqual(self.opencode(family="google")["state"], "stored")
         now = int(time.time())

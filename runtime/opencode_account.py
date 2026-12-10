@@ -269,14 +269,14 @@ def _native(native):
 
 
 def _google(rows):
-    """The `google-ai-plan` OAuth connection's stripped, printable, non-blank `sub` with its row id; never a token."""
+    """The `google-ai-plan` OAuth `sub` as sent (only the blank check strips it) with its row id; never a token."""
     row = _selected(rows, 'google-ai-plan')
     value = row['value'] if row else {}
     metadata = value.get('metadata') if value.get('type') == 'oauth' and value.get('methodID') == 'google' else None
     sub = metadata.get('sub') if type(metadata) is dict else None
     if not routing._text(sub) or not sub.strip():
         raise ReadError('opencode_google_unsupported')
-    return _digest('google', sub.strip(), row['id'])
+    return _digest('google', sub, row['id'])
 
 
 def _chatgpt(rows):

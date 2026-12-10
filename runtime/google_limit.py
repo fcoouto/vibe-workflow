@@ -104,9 +104,10 @@ def status(state_dir, now, *, binding):
     return 'quota', value['until'] - now
 
 
-def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_after_seconds=None):
+def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_after_seconds=None, verify=None):
     """Publish a quota or ineligible failure and return the stored state. `now=None` reads the clock under the lock.
-    A stale or duplicate mark for the same binding leaves the store unchanged and returns it."""
+    A stale or duplicate mark for the same binding leaves the store unchanged and returns it. `verify()`, when given,
+    runs under the lock just before a write; False writes nothing and returns None."""
     if kind not in KINDS:
         raise ValueError('google_kind_invalid')
     event_id, binding = _event(event_id), _binding(binding)
@@ -123,13 +124,15 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
                 return old
             if _active(old, current) and old['kind'] == kind and old['until'] > value['until']:
                 value = dict(old, observed_at_ms=observed_at_ms, event_id=event_id)  # keep the longer deadline
+        if verify is not None and not verify():
+            return None
         storage._write(path, value)
     return value
 
 
-def clear(state_dir, now, *, observed_at_ms, event_id, binding):
+def clear(state_dir, now, *, observed_at_ms, event_id, binding, verify=None):
     """Clear this binding's active pause after a newer live success. `now=None` reads the clock under the lock.
-    Return the tombstone, or None if nothing changed."""
+    Return the tombstone, or None if nothing changed or `verify()` (run under the lock before the write) refuses."""
     event_id, binding = _event(event_id), _binding(binding)
     with _guarded(state_dir, now) as (path, current):
         observed_at_ms = _observed(observed_at_ms, current if now is None else now)
@@ -138,6 +141,8 @@ def clear(state_dir, now, *, observed_at_ms, event_id, binding):
                 or event_id == old['event_id']:
             return None
         value = dict(version=1, cleared=True, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
+        if verify is not None and not verify():
+            return None
         storage._write(path, value)
     return value
 
@@ -152,15 +157,26 @@ def _account_record(settings_path, now, command, environ):
     return account
 
 
+def _still_proved(settings_path, binding):
+    """Whether the proved `google-ai-plan` account is still `binding`. Called under the pause lock, just before a
+    write, so a rotation that happened while this writer waited for the lock stops the write."""
+    from runtime import opencode_account
+    found = opencode_account._account(settings_path, 'google', int(time.time()))
+    return found is not None and (found['key'], found['generation']) == binding
+
+
 def record_for_account(settings_path, *, kind, observed_at_ms, event_id, retry_after_seconds=None, command=None,
                        environ=None):
-    """`record` bound to the proved account. `skipped` when none is proved or a newer clear tombstone won."""
+    """`record` bound to the proved account. `skipped` when none is proved, when the proof rotated before the write,
+    or when a newer clear tombstone won."""
     account = _account_record(settings_path, int(time.time()), command, environ)
     if account is None:
         return dict(state='skipped')
+    binding = (account['key'], account['generation'])
     saved = record(Path(settings_path).parent, None, kind=kind, observed_at_ms=observed_at_ms, event_id=event_id,
-                   binding=(account['key'], account['generation']), retry_after_seconds=retry_after_seconds)
-    if saved['cleared'] is True:
+                   binding=binding, retry_after_seconds=retry_after_seconds,
+                   verify=lambda: _still_proved(settings_path, binding))
+    if saved is None or saved['cleared'] is True:
         return dict(state='skipped')
     return dict(state='marked', kind=saved['kind'], until=saved['until'], source=saved['source'])
 
@@ -173,6 +189,7 @@ def clear_for_account(settings_path, *, observed_at_ms, event_id, command=None, 
     account = _account_record(settings_path, now, command, environ)
     if account is None:
         return dict(state='skipped')
-    tombstone = clear(state_dir, None, observed_at_ms=observed_at_ms, event_id=event_id,
-                      binding=(account['key'], account['generation']))
+    binding = (account['key'], account['generation'])
+    tombstone = clear(state_dir, None, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding,
+                      verify=lambda: _still_proved(settings_path, binding))
     return dict(state='cleared' if tombstone is not None else 'skipped')

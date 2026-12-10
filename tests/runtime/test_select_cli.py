@@ -205,6 +205,11 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertFalse(self.entered.exists())
 
 
+# Clock-independent instants: a payload is valid or future by these constants alone, whatever the test's delay.
+PAST_MS = 1_700_000_000_000  # 2023-11-14: always in the past
+FUTURE_MS = 4_102_444_800_000  # 2100-01-01: cannot become valid, even if a suspended test resumes much later
+
+
 class GoogleLimitCliTest(unittest.TestCase):
     """The private `--google-limit` and `--google-limit-clear` modes: strict JSON in, one fixed state out."""
     SENTINEL = "SENTINEL-ECHO-7f3a"
@@ -218,19 +223,18 @@ class GoogleLimitCliTest(unittest.TestCase):
         tools = self.root / "bin"  # no `opencode` here: no account can be proved, so no account read is possible
         tools.mkdir()
         self.env = dict(PATH=str(tools), HOME=str(self.root))
-        self.now_ms = time.time_ns() // 1_000_000
 
     def run_cli(self, raw, *flags):
         return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.state), *flags],
                               input=raw, capture_output=True, timeout=60, cwd=self.root, env=self.env)
 
     def mark(self, **changes):
-        request = dict(observed_at_ms=self.now_ms - 1000, event_id="a" * 32, kind="quota", retry_after_seconds=600)
+        request = dict(observed_at_ms=PAST_MS, event_id="a" * 32, kind="quota", retry_after_seconds=600)
         request.update(changes)
         return json.dumps(request).encode()
 
     def clear(self, **changes):
-        request = dict(observed_at_ms=self.now_ms - 1000, event_id="a" * 32)
+        request = dict(observed_at_ms=PAST_MS, event_id="a" * 32)
         request.update(changes)
         return json.dumps(request).encode()
 
@@ -238,16 +242,16 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(self.mark(), "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.mark(retry_after_seconds=None), "--google-limit").stdout,
                          b'{"state":"skipped"}\n')
-        ineligible = self.mark(kind="ineligible", observed_at_ms=self.now_ms)
+        ineligible = self.mark(kind="ineligible", observed_at_ms=PAST_MS)
         self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
         self.assertFalse((self.state / "google-limit.json").exists())
 
     def test_malformed_mark_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),
-               self.mark(kind=None), self.mark(observed_at_ms=self.now_ms + 60_000), self.mark(observed_at_ms=0),
+               self.mark(kind=None), self.mark(observed_at_ms=FUTURE_MS), self.mark(observed_at_ms=0),
                self.mark(observed_at_ms=True), self.mark(observed_at_ms=1.5e12),
-               self.mark(observed_at_ms=str(self.now_ms)), self.mark(event_id="E" * 32),
+               self.mark(observed_at_ms=str(PAST_MS)), self.mark(event_id="E" * 32),
                self.mark(event_id=self.SENTINEL), self.mark(retry_after_seconds=600.0),
                self.mark(retry_after_seconds=-1), self.mark(retry_after_seconds=True),
                self.mark(retry_after_seconds=31 * 86400 + 1000), self.mark(retry_after_seconds="600"),
@@ -260,7 +264,7 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertFalse((self.state / "google-limit.json").exists())
 
     def test_malformed_clear_payloads_fail_without_echoing_input(self):
-        bad = [b"", b"not json", b"[]", self.clear(kind="quota"), self.clear(observed_at_ms=self.now_ms + 60_000),
+        bad = [b"", b"not json", b"[]", self.clear(kind="quota"), self.clear(observed_at_ms=FUTURE_MS),
                self.clear(observed_at_ms=-5), self.clear(event_id=self.SENTINEL), self.clear(event_id=None),
                b"x" * 65537]
         for raw in bad:

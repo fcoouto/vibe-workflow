@@ -3,8 +3,10 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -32,6 +34,11 @@ class GoogleLimitTest(unittest.TestCase):
             time=lambda: self.wall['now'], monotonic=lambda: self.mono['now']))
         patch.start()
         self.addCleanup(patch.stop)
+        # The account reader shares the same frozen wall clock, so its freshness rule is exact in these tests.
+        reader = mock.patch.object(opencode_account, 'time', SimpleNamespace(
+            time=lambda: self.wall['now'], monotonic=time.monotonic, sleep=time.sleep))
+        reader.start()
+        self.addCleanup(reader.stop)
 
     def store(self):
         """A fresh private state directory."""
@@ -404,19 +411,97 @@ class GoogleLimitTest(unittest.TestCase):
                              {'state': 'skipped'})
         refresh.assert_not_called()
 
+    def sign_in(self, sub):
+        """`(command, environ)` for a synthetic `opencode` reader that answers one `google-ai-plan` OAuth credential
+        with this `sub`. The reader is a real child process, and the account store is never mocked."""
+        fixture = self.root / 'credential.json'
+        credential = dict(id='invented-google', integrationID='google-ai-plan', active=True,
+                          value=dict(type='oauth', methodID='google', access='ACCESS-SENTINEL',
+                                     refresh='REFRESH-SENTINEL', metadata=dict(sub=sub)))
+        fixture.write_text(json.dumps(dict(mode='opencode', trace=str(self.root / 'trace.jsonl'),
+                                           answers={'/api/credential': dict(data=[credential])})))
+        command = [sys.executable, str(Path(__file__).with_name('native_reader.py')), str(fixture)]
+        return command, dict(PATH='/usr/bin:/bin', HOME=str(self.root))
+
+    def credential_reads(self):
+        return (self.root / 'trace.jsonl').read_text().count('/api/credential')
+
+    def seed_pause(self, settings, sub):
+        """A `sub` account proved 1000 s before NOW (stale by NOW), with a 14-day pause recorded against it."""
+        command, environ = self.sign_in(sub)
+        self.wall['now'] = NOW - 1000
+        self.assertEqual(opencode_account.refresh(settings, families=('google',), command=command,
+                                                  environ=environ)['state'], 'stored')
+        account = opencode_account._account(settings, 'google', NOW - 1000)
+        self.assertEqual(google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1000) * 1000,
+                                                         event_id=event(1), retry_after_seconds=14 * DAY,
+                                                         command=command, environ=environ)['state'], 'marked')
+        self.wall['now'] = NOW
+        self.assertIsNone(opencode_account._account(settings, 'google', NOW))  # the proof is stale now
+        return (account['key'], account['generation']), command, environ
+
     def test_clear_for_account_refreshes_stale_account_to_clear_multiday_pause(self):
         state = self.store()
         settings = state / 'router.json'
-        self.mark(state, NOW - 100, retry=14 * DAY)
-        account = dict(key=BINDING[0], generation=BINDING[1], observed_at=NOW)
-        with mock.patch.object(opencode_account, '_account', side_effect=[None, account]), \
-                mock.patch.object(opencode_account, 'refresh', return_value=dict(state='stored')) as refresh:
-            answer = google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2))
-        self.assertEqual(answer, {'state': 'cleared'})
-        refresh.assert_called_once()
-        self.assertEqual(refresh.call_args.kwargs['families'], ('google',))
+        binding, command, environ = self.seed_pause(settings, 'sub-1')
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2),
+                                                        command=command, environ=environ), {'state': 'cleared'})
+        self.assertEqual(self.credential_reads(), 2)  # the seeding read, then one stale-account refresh
+        self.assertEqual(self.stored(state)['binding'], list(binding))  # continuity kept: the same generation
         self.assertIs(self.stored(state)['cleared'], True)
         self.assertEqual(self.status(state, NOW), (None, None))
+
+    def test_clear_for_account_does_not_clear_once_the_refreshed_account_rotated(self):
+        state = self.store()
+        settings = state / 'router.json'
+        binding, _command, _environ = self.seed_pause(settings, 'sub-1')
+        command, environ = self.sign_in('sub-2')
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2),
+                                                        command=command, environ=environ), {'state': 'skipped'})
+        self.assertEqual(self.stored(state)['binding'], list(binding))
+        self.assertIs(self.stored(state)['cleared'], False)
+
+    def test_delayed_writer_for_a_rotated_account_cannot_replace_the_current_pause(self):
+        """Two accounts, one pause file: the delayed writer resolved account A before it waited for the lock, and
+        account B rotated in and recorded its own pause while it waited. A's write must not replace B's pause."""
+        account = dict(binding=BINDING)
+
+        def proved(settings_path, family, now):
+            return dict(key=account['binding'][0], generation=account['binding'][1], observed_at=now)
+
+        with mock.patch.object(opencode_account, '_account', side_effect=proved):
+            state = self.store()
+            settings = state / 'router.json'
+            pause_b = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW - 1,
+                           until=NOW - 1 + DAY, observed_at_ms=(NOW - 1) * 1000, event_id=event(7),
+                           binding=list(OTHER))
+
+            def rotate(path):
+                storage._write(path, pause_b)
+                account['binding'] = OTHER
+
+            result = self.race(state, delayed=lambda: google_limit.record_for_account(
+                settings, kind='quota', observed_at_ms=NOW * 1000, event_id=event(5), retry_after_seconds=DAY),
+                holder_writes=rotate)
+            self.assertEqual(result, {'state': 'skipped'})
+            self.assertEqual(self.stored(state), pause_b)
+
+    def test_delayed_clear_for_a_rotated_account_cannot_clear_the_current_pause(self):
+        account = dict(binding=BINDING)
+
+        def proved(settings_path, family, now):
+            return dict(key=account['binding'][0], generation=account['binding'][1], observed_at=now)
+
+        with mock.patch.object(opencode_account, '_account', side_effect=proved):
+            state = self.store()
+            settings = state / 'router.json'
+            self.mark(state, NOW - 100, retry=DAY, binding=BINDING)
+            before = self.stored(state)
+            result = self.race(state, delayed=lambda: google_limit.clear_for_account(
+                settings, observed_at_ms=NOW * 1000, event_id=event(4)),
+                holder_writes=lambda path: account.update(binding=OTHER))
+            self.assertEqual(result, {'state': 'skipped'})
+            self.assertEqual(self.stored(state), before)
 
     def test_symlinked_store_fails_closed_and_refuses_writes(self):
         state, other = self.store(), self.store()
