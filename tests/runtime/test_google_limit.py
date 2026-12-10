@@ -177,6 +177,33 @@ class GoogleLimitTest(unittest.TestCase):
         self.mark(state, NOW)
         self.assertEqual(self.status(state, NOW), ('quota', 3600))
 
+    def future_watermarks(self):
+        """An active record and a tombstone whose `observed_at_ms` lies one second past `now`."""
+        pause = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW, until=NOW + DAY,
+                     observed_at_ms=(NOW + 1) * 1000, event_id=event(7), binding=list(BINDING))
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 1) * 1000, event_id=event(7),
+                         binding=list(BINDING))
+        return pause, tombstone
+
+    def test_future_watermarked_active_record_cannot_suppress_mark_or_clear(self):
+        state = self.store()
+        self.write_raw(state, self.future_watermarks()[0])
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        self.mark(state, NOW, number=3)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
+    def test_future_watermarked_tombstone_cannot_suppress_mark_or_clear(self):
+        state = self.store()
+        self.write_raw(state, self.future_watermarks()[1])
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.mark(state, NOW, number=3)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
     def test_symlinked_store_fails_closed_and_refuses_writes(self):
         state, other = self.store(), self.store()
         self.mark(other, NOW, retry=DAY)

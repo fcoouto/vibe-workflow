@@ -32,15 +32,17 @@ def _event(event_id):
     return event_id
 
 
-def _stored(value):
-    """The record only when it has exactly the fields that `record` or `clear` write, else None."""
+def _stored(value, now):
+    """The record only when it has exactly the fields that `record` or `clear` write, and no watermark from the future,
+    else None. A future watermark would otherwise suppress every legitimate later `record` or `clear`."""
     if type(value) is not dict or type(value.get('version')) is not int or value['version'] != 1:
         return None
     if type(value.get('binding')) is not list or len(value['binding']) != 2 \
             or not all(continuity._hex(part) for part in value['binding']):
         return None
     observed = value.get('observed_at_ms')
-    if type(observed) is not int or observed <= 0 or not continuity._hex(value.get('event_id')):
+    if type(observed) is not int or observed <= 0 or observed // 1000 > now \
+            or not continuity._hex(value.get('event_id')):
         return None
     if set(value) == CLEARED_FIELDS and value.get('cleared') is True:
         return value
@@ -48,7 +50,8 @@ def _stored(value):
             or (value.get('kind'), value.get('source')) not in PAIRS:
         return None
     marked, until = value.get('marked_at'), value.get('until')
-    if type(marked) is not int or type(until) is not int:
+    # `marked_at` is the observed second of the pause's first mark, or an earlier one kept by a longer deadline.
+    if type(marked) is not int or type(until) is not int or marked > observed // 1000:
         return None
     span = until - marked
     if value['source'] == 'google' and not MIN_RESET <= span <= MAX_PAUSE \
@@ -57,10 +60,10 @@ def _stored(value):
     return value
 
 
-def _read(state_dir, *, strict=False):
+def _read(state_dir, now, *, strict=False):
     """The valid stored record, or None. Only `strict` callers see an unsafe store as an error."""
     try:
-        return _stored(storage._read(state_dir / FILE))
+        return _stored(storage._read(state_dir / FILE), now)
     except storage.StorageError as error:
         if strict and str(error) == 'observation_store_unsafe':
             raise
@@ -75,12 +78,12 @@ def _active(value, now):
 
 def active_pause(state_dir, now):
     """Whether any unexpired pause is stored, whatever its binding. A local read only."""
-    return _active(_read(state_dir), now)
+    return _active(_read(state_dir, now), now)
 
 
 def status(state_dir, now, *, binding):
     """`('quota', seconds_left)` or `('ineligible', None)` for this binding's active pause, else `(None, None)`."""
-    value = _read(state_dir)
+    value = _read(state_dir, now)
     if binding is None or not _active(value, now) or type(binding) not in (tuple, list) \
             or value['binding'] != list(binding):
         return None, None
@@ -101,7 +104,7 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
     value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
                  observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
     with storage._locked(state_dir / FILE, lock=LOCK) as path:
-        old = _read(state_dir, strict=True)
+        old = _read(state_dir, now, strict=True)
         if old is not None and old['binding'] == binding:
             if observed_at_ms <= old['observed_at_ms'] or event_id == old['event_id']:
                 return old
@@ -115,7 +118,7 @@ def clear(state_dir, now, *, observed_at_ms, event_id, binding):
     """Clear this binding's active pause after a newer live success. Return the tombstone, or None if nothing changed."""
     observed_at_ms, event_id, binding = _observed(observed_at_ms, now), _event(event_id), _binding(binding)
     with storage._locked(state_dir / FILE, lock=LOCK) as path:
-        old = _read(state_dir, strict=True)
+        old = _read(state_dir, now, strict=True)
         if not _active(old, now) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
                 or event_id == old['event_id']:
             return None
