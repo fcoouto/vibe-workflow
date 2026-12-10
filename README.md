@@ -205,8 +205,9 @@ Practices for substantive React and Next.js changes. Ask in plain language;
 no slash commands needed.
 
 Opt into [Creative Tim UI](https://skills.sh/creativetimofficial/ui/creative-tim-ui)
-during onboarding to require its patterns for the project's UI work. The default
-is **Leave it out**.
+during onboarding to build the project's UI on its design guidelines: spacing,
+type sizes, component structure and motion. Your theme and tokens stay yours.
+The default is **Leave it out**.
 
 Optional project skills stay out of version control. Agents set up missing
 copies in the current checkout from their official sources.
