@@ -207,10 +207,20 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertFalse(self.entered.exists())
 
 
-# Subprocess payloads use PAST_MS, a lower bound only: the real clock has been past 2023 since then, so it is always
-# accepted. Nothing here depends on the real clock being before any upper bound. Future-timestamp rejection is tested
-# in-process under a frozen clock (`GoogleLimitValidationTest`), never through a subprocess.
-PAST_MS = 1_700_000_000_000  # 2023-11-14
+# The validation clock for every Google case, in-process and in subprocess alike. The subprocess reads it through
+# FROZEN_HARNESS, which patches `time` before running the script, so the host clock never decides a result.
+FROZEN_NS = 1_800_000_000_123_456_789
+FROZEN_MS = FROZEN_NS // 1_000_000  # 1_800_000_000_123
+FUTURE_MS = 4_102_444_800_000  # 2100-01-01: never valid under the frozen clock
+FROZEN_HARNESS = """
+import runpy, sys, time
+frozen_ns = int(sys.argv[1])
+time.time_ns = lambda: frozen_ns
+time.time = lambda: frozen_ns / 1e9
+script = sys.argv[2]
+sys.argv = [script, *sys.argv[3:]]
+runpy.run_path(script, run_name="__main__")
+"""
 
 
 class GoogleLimitCliTest(unittest.TestCase):
@@ -228,16 +238,17 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.env = dict(PATH=str(tools), HOME=str(self.root))
 
     def run_cli(self, raw, *flags):
-        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.state), *flags],
+        return subprocess.run([sys.executable, "-B", "-c", FROZEN_HARNESS, str(FROZEN_NS), str(SCRIPT),
+                               "--state-dir", str(self.state), *flags],
                               input=raw, capture_output=True, timeout=60, cwd=self.root, env=self.env)
 
     def mark(self, **changes):
-        request = dict(observed_at_ms=PAST_MS, event_id="a" * 32, kind="quota", retry_after_seconds=600)
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, kind="quota", retry_after_seconds=600)
         request.update(changes)
         return json.dumps(request).encode()
 
     def clear(self, **changes):
-        request = dict(observed_at_ms=PAST_MS, event_id="a" * 32)
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32)
         request.update(changes)
         return json.dumps(request).encode()
 
@@ -245,7 +256,7 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(self.mark(), "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.mark(retry_after_seconds=None), "--google-limit").stdout,
                          b'{"state":"skipped"}\n')
-        ineligible = self.mark(kind="ineligible", observed_at_ms=PAST_MS)
+        ineligible = self.mark(kind="ineligible", observed_at_ms=FROZEN_MS)
         self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
         self.assertFalse((self.state / "google-limit.json").exists())
@@ -254,7 +265,8 @@ class GoogleLimitCliTest(unittest.TestCase):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),
                self.mark(kind=None), self.mark(observed_at_ms=0),
                self.mark(observed_at_ms=True), self.mark(observed_at_ms=1.5e12),
-               self.mark(observed_at_ms=str(PAST_MS)), self.mark(event_id="E" * 32),
+               self.mark(observed_at_ms=str(FROZEN_MS)), self.mark(event_id="E" * 32),
+               self.mark(observed_at_ms=FROZEN_MS + 1), self.mark(observed_at_ms=FUTURE_MS),
                self.mark(event_id=self.SENTINEL), self.mark(retry_after_seconds=600.0),
                self.mark(retry_after_seconds=-1), self.mark(retry_after_seconds=True),
                self.mark(retry_after_seconds=31 * 86400 + 1000), self.mark(retry_after_seconds="600"),
@@ -269,6 +281,7 @@ class GoogleLimitCliTest(unittest.TestCase):
     def test_malformed_clear_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", self.clear(kind="quota"),
                self.clear(observed_at_ms=-5), self.clear(event_id=self.SENTINEL), self.clear(event_id=None),
+               self.clear(observed_at_ms=FROZEN_MS + 1), self.clear(observed_at_ms=FUTURE_MS),
                b"x" * 65537]
         for raw in bad:
             with self.subTest(raw=raw[:40]):
@@ -293,9 +306,6 @@ def load_select():
 
 
 select_mod = load_select()
-FROZEN_NS = 1_800_000_000_123_456_789  # the validation clock for every in-process case below
-FROZEN_MS = FROZEN_NS // 1_000_000  # 1_800_000_000_123
-FUTURE_MS = 4_102_444_800_000  # 2100-01-01: never valid under the frozen clock
 
 
 class GoogleLimitValidationTest(unittest.TestCase):
