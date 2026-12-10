@@ -2,6 +2,7 @@
 for Google's reset countdown (or one hour) until a live HTTP 200 clears it. A pause binds to one account, never
 shortens a still-valid pause of the same kind, and a cleared tombstone blocks older stale marks."""
 from contextlib import contextmanager
+from pathlib import Path
 import time
 
 from runtime import continuity, routing, storage
@@ -139,3 +140,39 @@ def clear(state_dir, now, *, observed_at_ms, event_id, binding):
         value = dict(version=1, cleared=True, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
         storage._write(path, value)
     return value
+
+
+def _account_record(settings_path, now, command, environ):
+    """The proved `google-ai-plan` account, after at most one bounded credential read when none is proved."""
+    from runtime import opencode_account
+    account = opencode_account._account(settings_path, 'google', now)
+    if account is None:
+        opencode_account.refresh(settings_path, families=('google',), command=command, environ=environ)
+        account = opencode_account._account(settings_path, 'google', int(time.time()))
+    return account
+
+
+def record_for_account(settings_path, *, kind, observed_at_ms, event_id, retry_after_seconds=None, command=None,
+                       environ=None):
+    """`record` bound to the proved account. `skipped` when none is proved or a newer clear tombstone won."""
+    account = _account_record(settings_path, int(time.time()), command, environ)
+    if account is None:
+        return dict(state='skipped')
+    saved = record(Path(settings_path).parent, None, kind=kind, observed_at_ms=observed_at_ms, event_id=event_id,
+                   binding=(account['key'], account['generation']), retry_after_seconds=retry_after_seconds)
+    if saved['cleared'] is True:
+        return dict(state='skipped')
+    return dict(state='marked', kind=saved['kind'], until=saved['until'], source=saved['source'])
+
+
+def clear_for_account(settings_path, *, observed_at_ms, event_id, command=None, environ=None):
+    """`clear` bound to the proved account. Without an active pause nothing is read, so no account read is spent."""
+    state_dir, now = Path(settings_path).parent, int(time.time())
+    if not active_pause(state_dir, now):
+        return dict(state='skipped')
+    account = _account_record(settings_path, now, command, environ)
+    if account is None:
+        return dict(state='skipped')
+    tombstone = clear(state_dir, None, observed_at_ms=observed_at_ms, event_id=event_id,
+                      binding=(account['key'], account['generation']))
+    return dict(state='cleared' if tombstone is not None else 'skipped')

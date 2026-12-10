@@ -1766,5 +1766,66 @@ class UsageRefreshTest(unittest.TestCase):
         self.assertEqual(source.due_reads, [])
 
 
+class GoogleAiPlanTest(unittest.TestCase):
+    """`google-ai-plan` routes: OpenRouter's `google` creator, cross-lab review, pause fallback, feedback, and no
+    pay-per-use `google` provider."""
+    GOOGLE_PATH = "opencode-google-subscription"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.source = Facts()
+
+    def request(self, models, reviewing=None, risk="reversible"):
+        request = dict(v=2, work_kind="review", task=dict(files="1-2", spec="exact", risk=risk), models=models)
+        if reviewing is not None:
+            request["reviewing"] = reviewing
+        return request
+
+    def run_select(self, request, raw=BODY3):
+        return select(request, state_dir=self.root, source=self.source, fetch=Fetch(raw), now=NOW)
+
+    def test_google_plan_route_scores_under_the_google_creator(self):
+        result = self.run_select(self.request([model("google-ai-plan", "gemini-4-neon")]))
+        self.assertEqual((result["state"], result["route"]["provider"], result["route"]["model"]),
+                         ("selected", "google-ai-plan", "gemini-4-neon"))
+        self.assertEqual(result["route"]["catalog_id"]["creator"], "google")
+
+    def test_cross_lab_review_names_the_google_plan_route_as_independent(self):
+        raw = body(("anthropic/claude-opus-5-5", 50, 0.1, 0.5, 67), ("google/gemini-4-neon", 60, 1, 5, 67), *REVIEW_TOP)
+        models = [model("claude-agent", "claude-opus-5-5"), model("google-ai-plan", "gemini-4-neon")]
+        result = self.run_select(self.request(models, reviewing="claude-agent/claude-opus-5-5", risk="critical"), raw)
+        self.assertEqual((result["state"], result["route"]["provider"], result["reviewer_independent"]),
+                         ("selected", "google-ai-plan", True))
+
+    def test_paused_google_plan_route_is_excluded_and_selection_falls_back(self):
+        raw = body(("google/gemini-4-neon", 30, 4, 20, 80), ("anthropic/claude-opus-5-5", 10, 5, 25, 67), *REVIEW_TOP)
+        models = [model("google-ai-plan", "gemini-4-neon"), model("claude-agent", "claude-opus-5-5")]
+        self.assertEqual(self.run_select(self.request(models), raw)["route"]["provider"], "google-ai-plan")
+        self.source.exhausted = {self.GOOGLE_PATH}
+        self.source.quota_retry_at = lambda route, now: now + 600
+        result = self.run_select(self.request(models), raw)
+        self.assertEqual((result["state"], result["route"]["provider"]), ("selected", "claude-agent"))
+        self.assertIn(dict(route=self.GOOGLE_PATH + ":gemini-4-neon", reason="quota_exhausted"), result["excluded"])
+        self.assertEqual(result["quota_retry_at"], NOW + 600)
+
+    def test_pay_per_use_google_provider_is_never_routed(self):
+        self.assertEqual(routing_paths.routes([model("google", "gemini-4-neon")]), [])
+        result = self.run_select(self.request([model("google", "gemini-4-neon")]))
+        self.assertNotEqual(result["state"], "selected")
+        self.assertNotIn(self.GOOGLE_PATH, json.dumps(result))
+
+    def test_feedback_credits_a_google_plan_pick_rated_by_another_lab_and_refuses_self_rating(self):
+        picked = self.run_select(self.request([model("google-ai-plan", "gemini-4-neon")]))
+        card = dict(v=1, rated=picked["route"]["catalog_id"], work_kind="review", size_group=picked["size_group"],
+                    rating=3, session="%032x" % 1, rater_entry=None,
+                    rater_model=dict(provider="claude-agent", id="claude-opus-5-5"))
+        self.assertEqual(selector.feedback_submit(card, state_dir=self.root, now=NOW), dict(state="recorded"))
+        self_rated = dict(card, session="%032x" % 2, rater_model=dict(provider="google-ai-plan", id="gemini-4-neon"))
+        self.assertEqual(selector.feedback_submit(self_rated, state_dir=self.root, now=NOW),
+                         dict(state="refused", reason="self_rating"))
+
+
 if __name__ == "__main__":
     unittest.main()

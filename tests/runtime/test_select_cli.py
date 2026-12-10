@@ -205,5 +205,77 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertFalse(self.entered.exists())
 
 
+class GoogleLimitCliTest(unittest.TestCase):
+    """The private `--google-limit` and `--google-limit-clear` modes: strict JSON in, one fixed state out."""
+    SENTINEL = "SENTINEL-ECHO-7f3a"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.state = self.root / "state"
+        self.state.mkdir(mode=0o700)
+        tools = self.root / "bin"  # no `opencode` here: no account can be proved, so no account read is possible
+        tools.mkdir()
+        self.env = dict(PATH=str(tools), HOME=str(self.root))
+        self.now_ms = time.time_ns() // 1_000_000
+
+    def run_cli(self, raw, *flags):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.state), *flags],
+                              input=raw, capture_output=True, timeout=60, cwd=self.root, env=self.env)
+
+    def mark(self, **changes):
+        request = dict(observed_at_ms=self.now_ms - 1000, event_id="a" * 32, kind="quota", retry_after_seconds=600)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def clear(self, **changes):
+        request = dict(observed_at_ms=self.now_ms - 1000, event_id="a" * 32)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def test_valid_payloads_answer_once_and_keep_no_state_without_an_account(self):
+        self.assertEqual(self.run_cli(self.mark(), "--google-limit").stdout, b'{"state":"skipped"}\n')
+        self.assertEqual(self.run_cli(self.mark(retry_after_seconds=None), "--google-limit").stdout,
+                         b'{"state":"skipped"}\n')
+        ineligible = self.mark(kind="ineligible", observed_at_ms=self.now_ms)
+        self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
+        self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+    def test_malformed_mark_payloads_fail_without_echoing_input(self):
+        bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),
+               self.mark(kind=None), self.mark(observed_at_ms=self.now_ms + 60_000), self.mark(observed_at_ms=0),
+               self.mark(observed_at_ms=True), self.mark(observed_at_ms=1.5e12),
+               self.mark(observed_at_ms=str(self.now_ms)), self.mark(event_id="E" * 32),
+               self.mark(event_id=self.SENTINEL), self.mark(retry_after_seconds=600.0),
+               self.mark(retry_after_seconds=-1), self.mark(retry_after_seconds=True),
+               self.mark(retry_after_seconds=31 * 86400 + 1000), self.mark(retry_after_seconds="600"),
+               b"x" * 65537, self.mark(kind=self.SENTINEL)]
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                done = self.run_cli(raw, "--google-limit")
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+                self.assertNotIn(self.SENTINEL.encode(), done.stdout + done.stderr)
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+    def test_malformed_clear_payloads_fail_without_echoing_input(self):
+        bad = [b"", b"not json", b"[]", self.clear(kind="quota"), self.clear(observed_at_ms=self.now_ms + 60_000),
+               self.clear(observed_at_ms=-5), self.clear(event_id=self.SENTINEL), self.clear(event_id=None),
+               b"x" * 65537]
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                done = self.run_cli(raw, "--google-limit-clear")
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+                self.assertNotIn(self.SENTINEL.encode(), done.stdout + done.stderr)
+
+    def test_google_modes_refuse_to_combine_with_the_usage_worker(self):
+        for flags in (["--usage-refresh", "--google-limit"], ["--usage-refresh", "--google-limit-clear"]):
+            with self.subTest(flags=flags):
+                done = self.run_cli(self.mark() if "--google-limit" in flags else self.clear(), *flags)
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

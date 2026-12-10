@@ -111,6 +111,17 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual(answer["seats"][0]["status"], "billing_unverified")
         self.assertNotIn("quota_retry_at", answer)
 
+    def test_named_google_plan_seat_reports_ok_quota_with_retry_and_billing_unverified(self):
+        self.assertEqual(self.roster([model("google-ai-plan", "gemini-4-neon")])["seats"][0]["status"], "ok")
+        facts = Facts()
+        facts.exhausted = {"opencode-google-subscription"}
+        facts.quota_retry_at = lambda route, now: now + 600
+        answer = self.roster([model("google-ai-plan", "gemini-4-neon")], facts)
+        self.assertEqual(answer["seats"][0]["status"], "quota_exhausted")
+        self.assertEqual(answer["quota_retry_at"], NOW + 600)
+        answer = self.roster([model("google-ai-plan", "gemini-4-neon")], Facts(billing=False))
+        self.assertEqual(answer["seats"][0]["status"], "billing_unverified")
+
     def test_order_and_duplicates(self):
         facts = Facts()
         answer = self.roster([model("openai", "x"), model("claude-agent", "opus"), model("openai", "x")], facts)
@@ -167,6 +178,18 @@ class PickTest(unittest.TestCase):
         self.assertNotIn("refresh", answer)
         for key in ("admission", "reservation", "spend_permit"):
             self.assertIs(answer[key], False)
+
+    def test_google_plan_is_the_third_lab_in_an_automatic_pick(self):
+        self.fetch = sel.Fetch(sel.body(("anthropic/claude-opus-5-5", 10, 5, 25, 80),
+                                        ("openai/gpt-6-2-sol", 40, 3, 15, 78), ("google/gemini-4-neon", 30, 4, 20, 70)))
+        self.models = [sel.model("claude-agent", "claude-opus-5-5"), sel.model("openai", "gpt-6-2-sol"),
+                       sel.model("google-ai-plan", "gemini-4-neon")]
+        self.warm()
+        answer = self.pick(count=3)
+        self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
+        self.assertEqual([(s["provider"], s["id"], s["creator"]) for s in answer["seats"]],
+                         [("claude-agent", "claude-opus-5-5", "anthropic"), ("openai", "gpt-6-2-sol", "openai"),
+                          ("google-ai-plan", "gemini-4-neon", "google")])
 
     def test_fewer_seats(self):
         self.warm()

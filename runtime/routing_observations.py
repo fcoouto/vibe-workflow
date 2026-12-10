@@ -80,7 +80,7 @@ class LocalSource:
 
     def quota_retry_at(self, route, now):
         from runtime import opencode_account
-        if opencode_account.family(route) not in ('claude', 'go'):
+        if opencode_account.family(route) not in ('claude', 'go', 'google'):
             return None
         fact = subscription_billing.fact(self, route, now)
         if subscription_billing.marker(fact, route, now) is None:

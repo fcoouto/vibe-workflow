@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from runtime import google_limit, storage
+from runtime import google_limit, opencode_account, storage
 
 NOW = 1_800_000_000
 DAY = 86400
@@ -363,6 +363,60 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertEqual(result, dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
                                       binding=list(BINDING)))
         self.assertEqual(self.status(state, NOW + 2), (None, None))
+
+    def test_record_for_account_refreshes_when_account_absent_and_skips_when_unproved(self):
+        state = self.store()
+        settings = state / 'router.json'
+        with mock.patch.object(opencode_account, 'refresh', return_value=dict(state='failed')) as refresh:
+            answer = google_limit.record_for_account(settings, kind='quota', observed_at_ms=NOW * 1000,
+                                                     event_id=event(1), retry_after_seconds=DAY)
+        self.assertEqual(answer, {'state': 'skipped'})
+        refresh.assert_called_once()
+        self.assertEqual(refresh.call_args.kwargs['families'], ('google',))
+        self.assertFalse((state / google_limit.FILE).exists())
+
+    def test_record_for_account_marks_the_proved_binding_or_skips_a_newer_tombstone(self):
+        state = self.store()
+        settings = state / 'router.json'
+        account = dict(key=BINDING[0], generation=BINDING[1], observed_at=NOW)
+        with mock.patch.object(opencode_account, '_account', return_value=account) as found, \
+                mock.patch.object(opencode_account, 'refresh') as refresh:
+            answer = google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1) * 1000,
+                                                     event_id=event(1), retry_after_seconds=DAY)
+            self.assertEqual(answer, {'state': 'marked', 'kind': 'quota', 'until': NOW - 1 + DAY, 'source': 'google'})
+            self.assertEqual(self.stored(state)['binding'], list(BINDING))
+            self.assertIs(self.clear(state, NOW, number=2)['cleared'], True)
+            lagging = google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1) * 1000,
+                                                      event_id=event(3), retry_after_seconds=DAY)
+        self.assertEqual(lagging, {'state': 'skipped'})
+        refresh.assert_not_called()
+        self.assertEqual(found.call_args.args[1:], ('google', NOW))
+
+    def test_clear_for_account_skips_without_refresh_when_unpaused(self):
+        state = self.store()
+        settings = state / 'router.json'
+        with mock.patch.object(opencode_account, 'refresh') as refresh:
+            self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2)),
+                             {'state': 'skipped'})
+            self.mark(state, NOW - 100, retry=DAY)
+            self.clear(state, NOW, number=3)
+            self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(4)),
+                             {'state': 'skipped'})
+        refresh.assert_not_called()
+
+    def test_clear_for_account_refreshes_stale_account_to_clear_multiday_pause(self):
+        state = self.store()
+        settings = state / 'router.json'
+        self.mark(state, NOW - 100, retry=14 * DAY)
+        account = dict(key=BINDING[0], generation=BINDING[1], observed_at=NOW)
+        with mock.patch.object(opencode_account, '_account', side_effect=[None, account]), \
+                mock.patch.object(opencode_account, 'refresh', return_value=dict(state='stored')) as refresh:
+            answer = google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2))
+        self.assertEqual(answer, {'state': 'cleared'})
+        refresh.assert_called_once()
+        self.assertEqual(refresh.call_args.kwargs['families'], ('google',))
+        self.assertIs(self.stored(state)['cleared'], True)
+        self.assertEqual(self.status(state, NOW), (None, None))
 
     def test_symlinked_store_fails_closed_and_refuses_writes(self):
         state, other = self.store(), self.store()

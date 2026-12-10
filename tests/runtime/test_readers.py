@@ -101,6 +101,8 @@ class ReaderTest(unittest.TestCase):
                           pool="claude-subscription", account="claude-plan")
         self.go_route = dict(self.route, route="opencode-go-subscription:first", provider="opencode-go",
                              pool="opencode-go-subscription", account="opencode-go-workspace")
+        self.google_route = dict(self.route, route="opencode-google-subscription:first", provider="google-ai-plan",
+                                 model="gemini-4-neon", pool="google-ai-subscription", account="google-ai-plan")
         self.observations = importlib.import_module("runtime.routing_observations")
         self.council = importlib.import_module("runtime.council")
         self.go = importlib.import_module("runtime.opencode_go")
@@ -111,11 +113,25 @@ class ReaderTest(unittest.TestCase):
     def refresh(self, **kwargs):
         return self.native.refresh(self.settings, command=self.command, environ=self.environ, **kwargs)
 
+    def google(self, *, sub="sub-1", integration="google-ai-plan", active=True, **value):
+        """One `google-ai-plan` credential row; `value` replaces fields of its value, and `sub=None` drops the sub."""
+        metadata = dict(email="u@example.invalid", dpopKey=dict(k="secret"))
+        if sub is not None:
+            metadata["sub"] = sub
+        fields = dict(type="oauth", methodID="google", access="ACCESS-SENTINEL", refresh="REFRESH-SENTINEL",
+                      metadata=metadata)
+        fields.update(value)
+        return dict(id="invented-google", integrationID=integration, active=active, value=fields)
+
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
                  base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
-                 catalog_fault=None, timeout=None):
+                 catalog_fault=None, timeout=None, credentials=None):
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
+        if family == "google":
+            rows = [self.google()]
+        if credentials is not None:
+            rows = credentials
         if family == "go":
             rows = [dict(id="invented-key", integrationID="opencode-go", active=True,
                          value=dict(type="key", key=key)),
@@ -204,6 +220,79 @@ class ReaderTest(unittest.TestCase):
         self.native._save(self.settings, identity=dict(key=changed["key"], generation=changed["generation"]),
                           account=changed)
         self.assertIsNone(self.openc.quota_problem(self.settings, self.route, now))
+
+    def test_google_account_proves_oauth_sub_and_keeps_generation_across_token_refresh(self):
+        self.assertEqual(self.opencode(family="google")["state"], "stored")
+        now = int(time.time())
+        fact = self.openc.billing_fact(self.settings, self.google_route, now)
+        self.assertIsNotNone(fact)
+        self.assertEqual(fact["paid_crossover"], "unknown")
+        stored = (self.settings.parent / self.openc.STORE_FILE).read_text()
+        for raw in ("ACCESS-SENTINEL", "REFRESH-SENTINEL", "u@example.invalid", "dpopKey", "sub-1", "secret"):
+            self.assertNotIn(raw, stored)
+        first = self.openc._account(self.settings, "google", now)
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[
+            self.google(access="ROTATED-ACCESS", refresh="ROTATED-REFRESH")])["state"], "stored")
+        again = self.openc._account(self.settings, "google", int(time.time()))
+        self.assertEqual((again["key"], again["generation"]), (first["key"], first["generation"]))
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[self.google(sub="sub-2")])["state"],
+                         "stored")
+        rotated = self.openc._account(self.settings, "google", int(time.time()))
+        self.assertNotEqual(rotated["generation"], first["generation"])
+
+    def test_google_refuses_unproved_or_ambiguous_credentials_and_clears_continuity(self):
+        self.assertEqual(self.opencode(family="google")["state"], "stored")
+        original = self.openc._account(self.settings, "google", int(time.time()))["generation"]
+        second = dict(self.google(), id="invented-second")
+        api_key = dict(id="invented-api", integrationID="google", active=True,
+                       value=dict(type="key", key="API-SENTINEL"))
+        refused = {
+            "blank sub": [self.google(sub="   ")],
+            "missing sub": [self.google(sub=None)],
+            "wrong type": [self.google(type="api")],
+            "wrong method": [self.google(methodID="api-key")],
+            "non-object metadata": [self.google(metadata=None)],
+            "inactive": [self.google(active=False)],
+            "duplicate active": [self.google(), second],
+            "pay-per-use key only": [api_key],
+        }
+        for name, rows in refused.items():
+            with self.subTest(name=name):
+                result = self.opencode(family="google", force=True, credentials=rows)
+                self.assertEqual(result["families"], {"google": "opencode_google_unsupported"})
+                self.assertIsNone(self.openc._account(self.settings, "google", int(time.time())))
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[self.google(), api_key])["state"],
+                         "stored")
+        self.assertNotEqual(self.openc._account(self.settings, "google", int(time.time()))["generation"], original)
+
+    def test_google_quota_gate_and_retry_at(self):
+        google_limit = importlib.import_module("runtime.google_limit")
+        self.assertEqual(self.opencode(family="google")["state"], "stored")
+        now = int(time.time())
+        account = self.openc._account(self.settings, "google", now)
+        binding = (account["key"], account["generation"])
+        producer = self.openc._producer("google", account)
+        source = self.observations.LocalSource(self.settings)
+        route = self.google_route
+        google_limit.record(self.settings.parent, now, kind="quota", observed_at_ms=now * 1000, event_id="1" * 32,
+                            binding=binding, retry_after_seconds=600)
+        self.assertEqual(self.openc._quota_gate(self.settings, route, now, producer), ("quota_exhausted", 600))
+        self.assertEqual(source.quota_retry_at(route, now), now + 600)
+        marker = importlib.import_module("runtime.subscription_billing").marker(
+            self.openc.billing_fact(self.settings, route, now), route, now)
+        self.assertEqual(source.ranking_meters(dict(route, account_marker=marker), now), {})
+        self.assertIsNone(source.quota_recheck_key(route))
+        google_limit.record(self.settings.parent, now + 1, kind="ineligible", observed_at_ms=(now + 1) * 1000,
+                            event_id="2" * 32, binding=binding)
+        self.assertEqual(self.openc._quota_gate(self.settings, route, now + 1, producer),
+                         ("billing_unverified", None))
+        self.assertIsNone(source.quota_retry_at(route, now + 1))
+        self.assertEqual(self.opencode(family="google", force=True, credentials=[self.google(sub="sub-2")])["state"],
+                         "stored")
+        self.assertEqual(self.openc._quota_gate(self.settings, route, now + 1, producer),
+                         ("billing_unverified", None))
+        self.assertEqual(self.openc._quota_gate(Path(self.tmp.name) / "empty" / "router.json", route, now, producer),
+                         ("billing_unverified", None))
 
     def weekly_only(self, percent=100):
         """Claude Code 2.1.323 shape: no five-hour meter, a confirmed unscoped weekly limit reset in 600 s."""
