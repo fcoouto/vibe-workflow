@@ -37,18 +37,10 @@ def _event(event_id):
 
 @contextmanager
 def _guarded(state_dir, now):
-    """The store lock, and the instant to judge stored watermarks against. An explicit `now` moves forward by however
-    many wall-clock seconds (or at least monotonic seconds) the lock wait took, so a writer that waited for a newer
-    writer never judges that writer's watermark as future. `now=None` reads the wall clock under the lock."""
-    entered = time.monotonic()
-    before = int(time.time())
+    """Lock the store and use a fresh wall clock to judge stored watermarks."""
     with storage._locked(state_dir / FILE, lock=LOCK) as path:
-        after = int(time.time())
-        if now is None:
-            yield path, after
-        else:
-            waited = max(0, after - before, int(time.monotonic() - entered))
-            yield path, now + waited
+        wall_now = int(time.time())
+        yield path, wall_now if now is None else max(now, wall_now)
 
 
 def _stored(value, now):
@@ -120,7 +112,7 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
     reset = kind == 'quota' and routing._amount(retry_after_seconds) and MIN_RESET <= retry_after_seconds <= MAX_PAUSE
     duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK, 'fallback')
     with _guarded(state_dir, now) as (path, current):
-        observed_at_ms = _observed(observed_at_ms, current)
+        observed_at_ms = _observed(observed_at_ms, current if now is None else now)
         marked = observed_at_ms // 1000
         value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
                      observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
@@ -139,7 +131,7 @@ def clear(state_dir, now, *, observed_at_ms, event_id, binding):
     Return the tombstone, or None if nothing changed."""
     event_id, binding = _event(event_id), _binding(binding)
     with _guarded(state_dir, now) as (path, current):
-        observed_at_ms = _observed(observed_at_ms, current)
+        observed_at_ms = _observed(observed_at_ms, current if now is None else now)
         old = _read(state_dir, current, strict=True)
         if not _active(old, current) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
                 or event_id == old['event_id']:
