@@ -1,4 +1,5 @@
 """The select CLI keeps a pick alive when its answer is large: UTF-8 output, then a truncated unmatched list."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "select.py"
 LIMIT = 65536
@@ -203,6 +205,161 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.env["VCW_TEST_HOME"] = str(self.root)
         self.assertEqual(self.run_cli(b"{}"), b'{"state":"failed"}\n')
         self.assertFalse(self.entered.exists())
+
+
+# The validation clock for every Google case, in-process and in subprocess alike. The subprocess reads it through
+# FROZEN_HARNESS, which patches `time` before running the script, so the host clock never decides a result.
+FROZEN_NS = 1_800_000_000_123_456_789
+FROZEN_MS = FROZEN_NS // 1_000_000  # 1_800_000_000_123
+FUTURE_MS = 4_102_444_800_000  # 2100-01-01: never valid under the frozen clock
+FROZEN_HARNESS = """
+import runpy, sys, time
+frozen_ns = int(sys.argv[1])
+time.time_ns = lambda: frozen_ns
+time.time = lambda: frozen_ns / 1e9
+script = sys.argv[2]
+sys.argv = [script, *sys.argv[3:]]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+class GoogleLimitCliTest(unittest.TestCase):
+    """The private `--google-limit` and `--google-limit-clear` modes: strict JSON in, one fixed state out."""
+    SENTINEL = "SENTINEL-ECHO-7f3a"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.state = self.root / "state"
+        self.state.mkdir(mode=0o700)
+        tools = self.root / "bin"  # no `opencode` here: no account can be proved, so no account read is possible
+        tools.mkdir()
+        self.env = dict(PATH=str(tools), HOME=str(self.root))
+
+    def run_cli(self, raw, *flags):
+        return subprocess.run([sys.executable, "-B", "-c", FROZEN_HARNESS, str(FROZEN_NS), str(SCRIPT),
+                               "--state-dir", str(self.state), *flags],
+                              input=raw, capture_output=True, timeout=60, cwd=self.root, env=self.env)
+
+    def mark(self, **changes):
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, kind="quota", retry_after_seconds=600)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def clear(self, **changes):
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def test_valid_payloads_answer_once_and_keep_no_state_without_an_account(self):
+        self.assertEqual(self.run_cli(self.mark(), "--google-limit").stdout, b'{"state":"skipped"}\n')
+        self.assertEqual(self.run_cli(self.mark(retry_after_seconds=None), "--google-limit").stdout,
+                         b'{"state":"skipped"}\n')
+        ineligible = self.mark(kind="ineligible", observed_at_ms=FROZEN_MS)
+        self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
+        self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+    def test_malformed_mark_payloads_fail_without_echoing_input(self):
+        bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),
+               self.mark(kind=None), self.mark(observed_at_ms=0),
+               self.mark(observed_at_ms=True), self.mark(observed_at_ms=1.5e12),
+               self.mark(observed_at_ms=str(FROZEN_MS)), self.mark(event_id="E" * 32),
+               self.mark(observed_at_ms=FROZEN_MS + 1), self.mark(observed_at_ms=FUTURE_MS),
+               self.mark(event_id=self.SENTINEL), self.mark(retry_after_seconds=600.0),
+               self.mark(retry_after_seconds=-1), self.mark(retry_after_seconds=True),
+               self.mark(retry_after_seconds=31 * 86400 + 1000), self.mark(retry_after_seconds="600"),
+               b"x" * 65537, self.mark(kind=self.SENTINEL)]
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                done = self.run_cli(raw, "--google-limit")
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+                self.assertNotIn(self.SENTINEL.encode(), done.stdout + done.stderr)
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+    def test_malformed_clear_payloads_fail_without_echoing_input(self):
+        bad = [b"", b"not json", b"[]", self.clear(kind="quota"),
+               self.clear(observed_at_ms=-5), self.clear(event_id=self.SENTINEL), self.clear(event_id=None),
+               self.clear(observed_at_ms=FROZEN_MS + 1), self.clear(observed_at_ms=FUTURE_MS),
+               b"x" * 65537]
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                done = self.run_cli(raw, "--google-limit-clear")
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+                self.assertNotIn(self.SENTINEL.encode(), done.stdout + done.stderr)
+
+    def test_google_modes_refuse_to_combine_with_the_usage_worker(self):
+        for flags in (["--usage-refresh", "--google-limit"], ["--usage-refresh", "--google-limit-clear"]):
+            with self.subTest(flags=flags):
+                done = self.run_cli(b"{}", *flags)  # valid worker input: only the combination can fail it
+                self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
+        self.assertFalse((self.state / "google-limit.json").exists())
+
+
+def load_select():
+    """`scripts/select.py` as a module, so its validation runs in-process where its clock can be frozen."""
+    spec = importlib.util.spec_from_file_location("select_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+select_mod = load_select()
+
+
+class GoogleLimitValidationTest(unittest.TestCase):
+    """The `observed_at_ms` boundary, in-process under a frozen `time_ns`: no result depends on the real clock."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name).resolve()
+        clock = mock.patch.object(select_mod.time, "time_ns", return_value=FROZEN_NS)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def payload(self, **changes):
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, kind="quota", retry_after_seconds=600)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def clear_payload(self, **changes):
+        request = dict(observed_at_ms=FROZEN_MS, event_id="a" * 32)
+        request.update(changes)
+        return json.dumps(request).encode()
+
+    def test_mark_accepts_the_frozen_instant_and_rejects_one_millisecond_later(self):
+        stub = dict(state="marked", kind="quota", until=1, source="google")
+        with mock.patch.object(select_mod.google_limit, "record_for_account", return_value=stub) as record:
+            self.assertEqual(select_mod.google_limit_mark(self.state, self.payload()), stub)
+            record.assert_called_once_with(self.state / "router.json", kind="quota", observed_at_ms=FROZEN_MS,
+                                           event_id="a" * 32, retry_after_seconds=600)
+            record.reset_mock()
+            with self.assertRaises(ValueError):
+                select_mod.google_limit_mark(self.state, self.payload(observed_at_ms=FROZEN_MS + 1))
+            record.assert_not_called()
+
+    def test_clear_accepts_the_frozen_instant_and_rejects_one_millisecond_later(self):
+        with mock.patch.object(select_mod.google_limit, "clear_for_account",
+                               return_value=dict(state="cleared")) as clear:
+            self.assertEqual(select_mod.google_limit_clear(self.state, self.clear_payload()), dict(state="cleared"))
+            clear.assert_called_once_with(self.state / "router.json", observed_at_ms=FROZEN_MS, event_id="a" * 32)
+            clear.reset_mock()
+            with self.assertRaises(ValueError):
+                select_mod.google_limit_clear(self.state, self.clear_payload(observed_at_ms=FROZEN_MS + 1))
+            clear.assert_not_called()
+
+    def test_the_boundary_moves_with_the_clock_and_far_future_is_never_valid(self):
+        with mock.patch.object(select_mod.time, "time_ns", return_value=FROZEN_NS - 1_000_000):
+            with self.assertRaises(ValueError):  # one millisecond earlier, the same instant is now the future
+                select_mod.google_limit_mark(self.state, self.payload())
+            with self.assertRaises(ValueError):
+                select_mod.google_limit_clear(self.state, self.clear_payload())
+        with mock.patch.object(select_mod.google_limit, "record_for_account", return_value=dict(state="skipped")):
+            with self.assertRaises(ValueError):
+                select_mod.google_limit_mark(self.state, self.payload(observed_at_ms=FUTURE_MS))
+        with self.assertRaises(ValueError):
+            select_mod.google_limit_clear(self.state, self.clear_payload(observed_at_ms=FUTURE_MS))
 
 
 if __name__ == "__main__":

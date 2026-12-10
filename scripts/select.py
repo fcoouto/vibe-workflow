@@ -14,7 +14,7 @@ import time
 if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname(os.path.realpath(__file__)):
     del sys.path[0]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import continuity, council, opencode_account
+from runtime import continuity, council, google_limit, opencode_account
 from runtime.selector import check_setup, feedback_submit, refresh, result, select
 
 MAX_BYTES = 65536
@@ -83,9 +83,43 @@ def chatgpt_limit(state_dir, raw):
     return dict(state="marked", until=record["until"], source=record["source"])
 
 
+def google_request(state_dir, raw, required, optional=()):
+    """One strict JSON object: exactly the `required` keys plus any `optional` ones, a positive `observed_at_ms` no
+    later than now, and a lowercase hex `event_id`. Any other shape raises, so the caller echoes nothing."""
+    if len(raw) > MAX_BYTES or not state_dir.is_absolute():
+        raise ValueError()
+    request = json.loads(raw)
+    if type(request) is not dict or not set(required) <= set(request) <= set(required) | set(optional):
+        raise ValueError()
+    observed = request["observed_at_ms"]
+    if type(observed) is not int or not 0 < observed <= time.time_ns() // 1_000_000 \
+            or not continuity._hex(request["event_id"]):
+        raise ValueError()
+    return request
+
+
+def google_limit_mark(state_dir, raw):
+    """The Google pause mark: `{observed_at_ms, event_id, kind[, retry_after_seconds]}` in, one fixed state out."""
+    request = google_request(state_dir, raw, ("observed_at_ms", "event_id", "kind"), ("retry_after_seconds",))
+    retry = request.get("retry_after_seconds")
+    if request["kind"] not in google_limit.KINDS \
+            or retry is not None and (type(retry) is not int or not 0 <= retry <= google_limit.MAX_PAUSE):
+        raise ValueError()
+    return google_limit.record_for_account(state_dir / "router.json", kind=request["kind"],
+                                           observed_at_ms=request["observed_at_ms"], event_id=request["event_id"],
+                                           retry_after_seconds=retry)
+
+
+def google_limit_clear(state_dir, raw):
+    """The Google clear: `{observed_at_ms, event_id}` in, one fixed state out."""
+    request = google_request(state_dir, raw, ("observed_at_ms", "event_id"))
+    return google_limit.clear_for_account(state_dir / "router.json", observed_at_ms=request["observed_at_ms"],
+                                          event_id=request["event_id"])
+
+
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
-               "council_pick", "feedback")
+               "council_pick", "feedback", "google_limit", "google_limit_clear")
 
 
 def usage_refresh(args, raw):
@@ -108,6 +142,8 @@ def main():
     parser.add_argument("--council-pick", action="store_true")
     parser.add_argument("--feedback", action="store_true")
     parser.add_argument("--usage-refresh", action="store_true")
+    parser.add_argument("--google-limit", action="store_true")
+    parser.add_argument("--google-limit-clear", action="store_true")
     args = parser.parse_args()
     # The worker refuses every other mode itself, with its fixed state; all other calls keep the usage error.
     if args.allow_fetch and not args.check_setup and not args.usage_refresh:
@@ -121,6 +157,10 @@ def main():
             answer = chatgpt_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.claude_limit:
             answer = claude_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
+        elif args.google_limit:
+            answer = google_limit_mark(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
+        elif args.google_limit_clear:
+            answer = google_limit_clear(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.check_setup:
             answer = check_setup(state_dir=Path(args.state_dir), allow_fetch=args.allow_fetch)
         else:
@@ -134,7 +174,8 @@ def main():
         encoded = encode(answer)
     except (Exception, KeyboardInterrupt):
         answer = dict(state="failed") if args.usage_refresh or args.chatgpt_limit or args.claude_limit \
-            or args.council_roster or args.council_pick or args.feedback else \
+            or args.google_limit or args.google_limit_clear or args.council_roster or args.council_pick \
+            or args.feedback else \
             dict(state="setup_needed", reason="selector_unavailable") if args.check_setup \
             else result("blocked", "selector_unavailable")
         encoded = (json.dumps(answer, separators=(",", ":")) + "\n").encode()

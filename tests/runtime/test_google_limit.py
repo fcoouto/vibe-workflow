@@ -1,0 +1,545 @@
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from runtime import google_limit, opencode_account, storage
+
+NOW = 1_800_000_000
+DAY = 86400
+BINDING = ('a' * 32, 'b' * 32)
+OTHER = ('c' * 32, 'd' * 32)
+
+
+def event(number):
+    return '%032x' % number
+
+
+class GoogleLimitTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name).resolve()
+        # A frozen wall and monotonic clock. Only `race` moves them, so explicit-`now` tests never see a second boundary.
+        self.wall, self.mono = {'now': NOW}, {'now': 0.0}
+        patch = mock.patch.object(google_limit, 'time', SimpleNamespace(
+            time=lambda: self.wall['now'], monotonic=lambda: self.mono['now']))
+        patch.start()
+        self.addCleanup(patch.stop)
+        # The account reader shares the same frozen wall clock, so its freshness rule is exact in these tests.
+        reader = mock.patch.object(opencode_account, 'time', SimpleNamespace(
+            time=lambda: self.wall['now'], monotonic=time.monotonic, sleep=time.sleep))
+        reader.start()
+        self.addCleanup(reader.stop)
+
+    def store(self):
+        """A fresh private state directory."""
+        return Path(tempfile.mkdtemp(dir=self.root))
+
+    def mark(self, state, now, *, kind='quota', number=1, observed=None, retry=None, binding=BINDING):
+        return google_limit.record(state, now, kind=kind, observed_at_ms=now * 1000 if observed is None else observed,
+                                   event_id=event(number), binding=binding, retry_after_seconds=retry)
+
+    def clear(self, state, now, *, number=2, observed=None, binding=BINDING):
+        return google_limit.clear(state, now, observed_at_ms=now * 1000 if observed is None else observed,
+                                  event_id=event(number), binding=binding)
+
+    def status(self, state, now, binding=BINDING):
+        return google_limit.status(state, now, binding=binding)
+
+    def stored(self, state):
+        return json.loads((state / google_limit.FILE).read_text())
+
+    def write_raw(self, state, value):
+        path = state / google_limit.FILE
+        path.write_text(value if type(value) is str else json.dumps(value))
+        path.chmod(0o600)
+
+    def race(self, state, *, delayed, holder_writes, wall_after=NOW, mono_after=0.0):
+        """Start the delayed writer while the holder owns the lock, then publish state and advance the clocks."""
+        waiting, outcome = threading.Event(), {}
+        locked = storage._locked
+
+        @contextmanager
+        def signaled_lock(*args, **kwargs):
+            waiting.set()
+            with locked(*args, **kwargs) as path:
+                yield path
+
+        def run():
+            try:
+                outcome['value'] = delayed()
+            except Exception as error:  # surfaced below, in the test thread
+                outcome['error'] = error
+
+        with locked(state / google_limit.FILE, lock=google_limit.LOCK) as path:
+            with mock.patch.object(storage, '_locked', signaled_lock):
+                worker = threading.Thread(target=run)
+                worker.start()
+                self.assertTrue(waiting.wait(5))
+                holder_writes(path)
+                self.wall['now'], self.mono['now'] = wall_after, mono_after
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        if 'error' in outcome:
+            raise outcome['error']
+        return outcome['value']
+
+    def test_record_honors_google_reset_countdown_up_to_31_days(self):
+        state = self.store()
+        record = self.mark(state, NOW, retry=25 * DAY)
+        self.assertEqual(record['source'], 'google')
+        self.assertEqual(self.status(state, NOW), ('quota', 25 * DAY))
+        self.assertEqual(stat.S_IMODE((state / google_limit.FILE).stat().st_mode), 0o600)
+
+    def test_record_accepts_reset_bounds_inclusively(self):
+        for retry in (google_limit.MIN_RESET, google_limit.MAX_PAUSE):
+            with self.subTest(retry=retry):
+                state = self.store()
+                self.assertEqual(self.mark(state, NOW, retry=retry)['source'], 'google')
+                self.assertEqual(self.status(state, NOW), ('quota', retry))
+
+    def test_record_falls_back_to_one_hour_when_retry_absent_or_out_of_range(self):
+        for retry in (None, 0, 299, google_limit.MAX_PAUSE + 1, float(DAY)):
+            with self.subTest(retry=retry):
+                state = self.store()
+                record = self.mark(state, NOW, retry=retry)
+                self.assertEqual(record['source'], 'fallback')
+                self.assertEqual(record['until'], record['marked_at'] + 3600)
+                self.assertEqual(self.status(state, NOW), ('quota', 3600))
+
+    def test_record_never_shortens_active_same_kind_pause(self):
+        state = self.store()
+        long = self.mark(state, NOW, retry=14 * DAY)
+        later = self.mark(state, NOW + 60, number=3, observed=(NOW + 60) * 1000)
+        self.assertEqual(later['until'], long['until'])
+        self.assertEqual(later['source'], 'google')
+        self.assertEqual(later['observed_at_ms'], (NOW + 60) * 1000)
+        self.assertEqual(self.status(state, NOW + 60), ('quota', long['until'] - NOW - 60))
+
+    def test_record_ineligible_uses_one_hour_fallback_and_reports_ineligible_status(self):
+        state = self.store()
+        record = self.mark(state, NOW, kind='ineligible', retry=DAY)
+        self.assertEqual(record['until'], NOW + 3600)
+        self.assertEqual(record['source'], 'fallback')
+        self.assertEqual(self.status(state, NOW), ('ineligible', None))
+
+    def test_newer_kind_replaces_active_pause(self):
+        state = self.store()
+        self.mark(state, NOW, retry=14 * DAY)
+        ineligible = self.mark(state, NOW + 60, kind='ineligible', number=3, observed=(NOW + 60) * 1000)
+        self.assertEqual(ineligible['until'], NOW + 60 + 3600)
+        self.assertEqual(self.status(state, NOW + 60), ('ineligible', None))
+        quota = self.mark(state, NOW + 120, number=4, observed=(NOW + 120) * 1000, retry=5 * DAY)
+        self.assertEqual(quota['until'], NOW + 120 + 5 * DAY)
+        self.assertEqual(self.status(state, NOW + 120), ('quota', 5 * DAY))
+
+    def test_binding_isolation_ignores_other_accounts_and_overwrites_on_new_binding(self):
+        state = self.store()
+        self.mark(state, NOW)
+        self.assertEqual(self.status(state, NOW, binding=OTHER), (None, None))
+        self.assertEqual(self.status(state, NOW, binding=None), (None, None))
+        self.mark(state, NOW + 1, number=3, binding=OTHER)
+        self.assertEqual(self.stored(state)['binding'], list(OTHER))
+        self.assertEqual(self.status(state, NOW + 1, binding=BINDING), (None, None))
+        self.assertEqual(self.status(state, NOW + 1, binding=OTHER), ('quota', 3600))
+
+    def test_clear_writes_tombstone_and_blocks_older_stale_mark(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        tombstone = self.clear(state, NOW + 5)
+        self.assertIs(tombstone['cleared'], True)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 5), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW + 5), False)
+        lagging = self.mark(state, NOW + 5, number=3, observed=(NOW + 2) * 1000, retry=DAY)
+        self.assertIs(lagging['cleared'], True)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 5), (None, None))
+        self.mark(state, NOW + 10, number=4, retry=DAY)
+        self.assertEqual(self.status(state, NOW + 10), ('quota', DAY))
+
+    def test_clear_ignores_stale_wrong_binding_or_already_expired(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        before = (state / google_limit.FILE).read_bytes()
+        self.assertIsNone(self.clear(state, NOW + 1, observed=NOW * 1000))
+        self.assertIsNone(self.clear(state, NOW + 1, number=1))
+        self.assertIsNone(self.clear(state, NOW + 1, binding=OTHER))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertEqual(self.status(state, NOW + 1), ('quota', DAY - 1))
+        self.assertIsNone(self.clear(state, NOW + DAY))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertIsNone(self.clear(self.store(), NOW))
+
+    def test_record_and_clear_reject_future_observed_at_ms(self):
+        state = self.store()
+        with self.assertRaises(ValueError):
+            self.mark(state, NOW, observed=(NOW + 1) * 1000)
+        with self.assertRaises(ValueError):
+            self.clear(state, NOW, observed=(NOW + 1) * 1000)
+        self.assertFalse((state / google_limit.FILE).exists())
+        self.mark(state, NOW)
+        self.assertIsNotNone(self.clear(state, NOW + 1))
+
+    def test_explicit_now_rejects_future_observation_when_clock_ticks(self):
+        for operation in ('record', 'clear'):
+            with self.subTest(operation=operation):
+                state = self.store()
+                self.mark(state, NOW)
+                before = self.stored(state)
+                clock = mock.Mock(side_effect=[NOW, NOW + 1])
+                with mock.patch.object(google_limit, 'time', SimpleNamespace(time=clock, monotonic=lambda: 0.0)):
+                    with self.assertRaises(ValueError):
+                        if operation == 'record':
+                            self.mark(state, NOW, number=3, observed=(NOW + 1) * 1000)
+                        else:
+                            self.clear(state, NOW, observed=(NOW + 1) * 1000)
+                self.assertEqual(self.stored(state), before)
+
+    def test_pre_call_delay_preserves_newer_tombstone(self):
+        state = self.store()
+        self.mark(state, NOW - 1)
+        self.wall['now'] = NOW + 1
+        tombstone = self.clear(state, NOW + 1)
+        self.assertEqual(self.mark(state, NOW, number=3), tombstone)
+        self.assertEqual(self.stored(state), tombstone)
+
+    def test_explicit_now_rejects_future_observation_after_lock_wait(self):
+        for operation in ('record', 'clear'):
+            with self.subTest(operation=operation):
+                state = self.store()
+                before = self.mark(state, NOW)
+                def delayed():
+                    if operation == 'record':
+                        return self.mark(state, NOW, number=3, observed=(NOW + 1) * 1000)
+                    return self.clear(state, NOW, observed=(NOW + 1) * 1000)
+                with self.assertRaises(ValueError):
+                    self.race(state, delayed=delayed, holder_writes=lambda path: None, wall_after=NOW + 1)
+                self.assertEqual(self.stored(state), before)
+                self.wall['now'] = NOW
+
+    def test_record_ignores_stale_and_duplicate_marks(self):
+        state = self.store()
+        first = self.mark(state, NOW, retry=DAY)
+        self.assertEqual(self.mark(state, NOW + 1, number=1, retry=7 * DAY), first)
+        self.assertEqual(self.mark(state, NOW + 1, number=5, observed=(NOW - 1) * 1000, retry=7 * DAY), first)
+        self.assertEqual(self.stored(state), first)
+
+    def test_record_rejects_invalid_inputs(self):
+        state = self.store()
+        valid = dict(kind='quota', observed_at_ms=NOW * 1000, event_id=event(1), binding=BINDING)
+        for name, value in (('kind', 'burst'), ('observed_at_ms', 0), ('observed_at_ms', True),
+                            ('event_id', 'E' * 32), ('binding', ('A' * 32, 'b' * 32)), ('binding', ('a' * 32,))):
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ValueError):
+                    google_limit.record(state, NOW, **{**valid, name: value})
+
+    def test_malformed_store_fails_closed_and_is_replaced_by_record(self):
+        valid = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW, until=NOW + DAY,
+                     observed_at_ms=NOW * 1000, event_id=event(1), binding=list(BINDING))
+        cases = ('{not json', dict(valid, version=2), dict(valid, version=True), dict(valid, cleared='no'),
+                 dict(valid, kind='burst'), dict(valid, kind='ineligible'), dict(valid, until=NOW + 10),
+                 dict(valid, binding=['A' * 32, 'b' * 32]), dict(valid, extra=1), dict(valid, marked_at=NOW + 1),
+                 {key: value for key, value in valid.items() if key != 'until'}, [valid])
+        for value in cases:
+            with self.subTest(value=value):
+                state = self.store()
+                self.write_raw(state, value)
+                self.assertEqual(self.status(state, NOW), (None, None))
+                self.assertIs(google_limit.active_pause(state, NOW), False)
+        state = self.store()
+        self.write_raw(state, '{not json')
+        self.mark(state, NOW)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+
+    def future_watermarks(self):
+        """An active record and a tombstone whose `observed_at_ms` lies one second past `now`."""
+        pause = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW, until=NOW + DAY,
+                     observed_at_ms=(NOW + 1) * 1000, event_id=event(7), binding=list(BINDING))
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 1) * 1000, event_id=event(7),
+                         binding=list(BINDING))
+        return pause, tombstone
+
+    def test_future_watermarked_active_record_cannot_suppress_mark_or_clear(self):
+        state = self.store()
+        self.write_raw(state, self.future_watermarks()[0])
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        self.mark(state, NOW, number=3)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
+    def test_future_watermarked_tombstone_cannot_suppress_mark_or_clear(self):
+        state = self.store()
+        self.write_raw(state, self.future_watermarks()[1])
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.mark(state, NOW, number=3)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
+    def test_delayed_record_with_explicit_now_cannot_overwrite_newer_tombstone(self):
+        state = self.store()
+        self.mark(state, NOW - 10, retry=DAY)
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 1) * 1000, event_id=event(2),
+                         binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, tombstone),
+            wall_after=NOW + 1)
+        self.assertEqual(result, tombstone)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
+    def test_delayed_clear_with_explicit_now_sees_newer_pause_after_lock_wait(self):
+        state = self.store()
+        newer = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW - 1, until=NOW - 1 + DAY,
+                     observed_at_ms=(NOW - 1) * 1000, event_id=event(3), binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.clear(state, NOW, observed_at_ms=NOW * 1000, event_id=event(4),
+                                               binding=BINDING),
+            holder_writes=lambda path: storage._write(path, newer),
+            wall_after=NOW + 2)
+        self.assertEqual(result, dict(version=1, cleared=True, observed_at_ms=NOW * 1000, event_id=event(4),
+                                      binding=list(BINDING)))
+        self.assertEqual(self.status(state, NOW + 2), (None, None))
+
+    def test_far_future_tombstone_is_rejected_after_lock_wait(self):
+        state = self.store()
+        far = dict(version=1, cleared=True, observed_at_ms=(NOW + 100) * 1000, event_id=event(2), binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, far),
+            wall_after=NOW + 1)
+        self.assertEqual(result['event_id'], event(5))
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+
+    def test_monotonic_advance_does_not_make_future_tombstone_valid(self):
+        state = self.store()
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(2),
+                         binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, tombstone),
+            wall_after=NOW, mono_after=2.0)
+        self.assertEqual(result['event_id'], event(5))
+        self.assertEqual(self.stored(state), result)
+
+    def test_delayed_record_reads_fresh_clock_and_cannot_overwrite_newer_tombstone(self):
+        state = self.store()
+        self.mark(state, NOW - 10, retry=DAY)
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 1) * 1000, event_id=event(2),
+                         binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, None, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, tombstone),
+            wall_after=NOW + 1)
+        self.assertEqual(result, tombstone)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
+
+    def test_delayed_clear_reads_fresh_clock_under_the_lock(self):
+        state = self.store()
+        newer = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW + 1, until=NOW + 1 + DAY,
+                     observed_at_ms=(NOW + 1) * 1000, event_id=event(3), binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.clear(state, None, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
+                                               binding=BINDING),
+            holder_writes=lambda path: storage._write(path, newer),
+            wall_after=NOW + 2)
+        self.assertEqual(result, dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
+                                      binding=list(BINDING)))
+        self.assertEqual(self.status(state, NOW + 2), (None, None))
+
+    def test_record_for_account_refreshes_when_account_absent_and_skips_when_unproved(self):
+        state = self.store()
+        settings = state / 'router.json'
+        with mock.patch.object(opencode_account, 'refresh', return_value=dict(state='failed')) as refresh:
+            answer = google_limit.record_for_account(settings, kind='quota', observed_at_ms=NOW * 1000,
+                                                     event_id=event(1), retry_after_seconds=DAY)
+        self.assertEqual(answer, {'state': 'skipped'})
+        refresh.assert_called_once()
+        self.assertEqual(refresh.call_args.kwargs['families'], ('google',))
+        self.assertFalse((state / google_limit.FILE).exists())
+
+    def test_record_for_account_marks_the_proved_binding_or_skips_a_newer_tombstone(self):
+        state = self.store()
+        settings = state / 'router.json'
+        account = dict(key=BINDING[0], generation=BINDING[1], observed_at=NOW)
+        with mock.patch.object(opencode_account, '_account', return_value=account) as found, \
+                mock.patch.object(opencode_account, 'refresh') as refresh:
+            answer = google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1) * 1000,
+                                                     event_id=event(1), retry_after_seconds=DAY)
+            self.assertEqual(answer, {'state': 'marked', 'kind': 'quota', 'until': NOW - 1 + DAY, 'source': 'google'})
+            self.assertEqual(self.stored(state)['binding'], list(BINDING))
+            self.assertIs(self.clear(state, NOW, number=2)['cleared'], True)
+            lagging = google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1) * 1000,
+                                                      event_id=event(3), retry_after_seconds=DAY)
+        self.assertEqual(lagging, {'state': 'skipped'})
+        refresh.assert_not_called()
+        self.assertEqual(found.call_args.args[1:], ('google', NOW))
+
+    def test_clear_for_account_skips_without_refresh_when_unpaused(self):
+        state = self.store()
+        settings = state / 'router.json'
+        with mock.patch.object(opencode_account, 'refresh') as refresh:
+            self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2)),
+                             {'state': 'skipped'})
+            self.mark(state, NOW - 100, retry=DAY)
+            self.clear(state, NOW, number=3)
+            self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(4)),
+                             {'state': 'skipped'})
+        refresh.assert_not_called()
+
+    def sign_in(self, sub):
+        """`(command, environ)` for a synthetic `opencode` reader that answers one `google-ai-plan` OAuth credential
+        with this `sub`. The reader is a real child process, and the account store is never mocked."""
+        fixture = self.root / 'credential.json'
+        credential = dict(id='invented-google', integrationID='google-ai-plan', active=True,
+                          value=dict(type='oauth', methodID='google', access='ACCESS-SENTINEL',
+                                     refresh='REFRESH-SENTINEL', metadata=dict(sub=sub)))
+        fixture.write_text(json.dumps(dict(mode='opencode', trace=str(self.root / 'trace.jsonl'),
+                                           answers={'/api/credential': dict(data=[credential])})))
+        command = [sys.executable, str(Path(__file__).with_name('native_reader.py')), str(fixture)]
+        return command, dict(PATH='/usr/bin:/bin', HOME=str(self.root))
+
+    def credential_reads(self):
+        return (self.root / 'trace.jsonl').read_text().count('/api/credential')
+
+    def seed_pause(self, settings, sub):
+        """A `sub` account proved 1000 s before NOW (stale by NOW), with a 14-day pause recorded against it."""
+        command, environ = self.sign_in(sub)
+        self.wall['now'] = NOW - 1000
+        self.assertEqual(opencode_account.refresh(settings, families=('google',), command=command,
+                                                  environ=environ)['state'], 'stored')
+        account = opencode_account._account(settings, 'google', NOW - 1000)
+        self.assertEqual(google_limit.record_for_account(settings, kind='quota', observed_at_ms=(NOW - 1000) * 1000,
+                                                         event_id=event(1), retry_after_seconds=14 * DAY,
+                                                         command=command, environ=environ)['state'], 'marked')
+        self.wall['now'] = NOW
+        self.assertIsNone(opencode_account._account(settings, 'google', NOW))  # the proof is stale now
+        return (account['key'], account['generation']), command, environ
+
+    def test_clear_for_account_refreshes_stale_account_to_clear_multiday_pause(self):
+        state = self.store()
+        settings = state / 'router.json'
+        binding, command, environ = self.seed_pause(settings, 'sub-1')
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2),
+                                                        command=command, environ=environ), {'state': 'cleared'})
+        self.assertEqual(self.credential_reads(), 2)  # the seeding read, then one stale-account refresh
+        self.assertEqual(self.stored(state)['binding'], list(binding))  # continuity kept: the same generation
+        self.assertIs(self.stored(state)['cleared'], True)
+        self.assertEqual(self.status(state, NOW), (None, None))
+
+    def test_clear_for_account_tombstones_the_pause_orphaned_by_an_account_switch(self):
+        state = self.store()
+        settings = state / 'router.json'
+        binding, _command, _environ = self.seed_pause(settings, 'sub-1')
+        command, environ = self.sign_in('sub-2')
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(2),
+                                                        command=command, environ=environ), {'state': 'cleared'})
+        current = opencode_account._account(settings, 'google', NOW)
+        self.assertNotEqual((current['key'], current['generation']), binding)
+        self.assertEqual(self.stored(state), dict(version=1, cleared=True, observed_at_ms=NOW * 1000,
+                                                  event_id=event(2),
+                                                  binding=[current['key'], current['generation']]))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        reads = self.credential_reads()
+        self.assertEqual(google_limit.clear_for_account(settings, observed_at_ms=NOW * 1000, event_id=event(3),
+                                                        command=command, environ=environ), {'state': 'skipped'})
+        self.assertEqual(self.credential_reads(), reads)
+
+    def test_stale_binding_replacement_needs_a_passing_proof_and_a_new_event(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        before = self.stored(state)
+
+        def attempt(number=2, verify=None):
+            return google_limit.clear(state, NOW + 1, observed_at_ms=NOW * 1000, event_id=event(number),
+                                      binding=OTHER, verify=verify, replace_stale_binding=True)
+
+        self.assertIsNone(attempt())
+        self.assertIsNone(attempt(verify=lambda: False))
+        self.assertIsNone(attempt(number=1, verify=lambda: True))
+        self.assertEqual(self.stored(state), before)
+        # The orphaned account never returns, so its watermark does not order the current account's success.
+        self.assertEqual(attempt(verify=lambda: True)['binding'], list(OTHER))
+        self.assertIs(google_limit.active_pause(state, NOW + 1), False)
+
+    def test_delayed_writer_for_a_rotated_account_cannot_replace_the_current_pause(self):
+        """Two accounts, one pause file: the delayed writer resolved account A before it waited for the lock, and
+        account B rotated in and recorded its own pause while it waited. A's write must not replace B's pause."""
+        account = dict(binding=BINDING)
+
+        def proved(settings_path, family, now):
+            return dict(key=account['binding'][0], generation=account['binding'][1], observed_at=now)
+
+        with mock.patch.object(opencode_account, '_account', side_effect=proved):
+            state = self.store()
+            settings = state / 'router.json'
+            pause_b = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW - 1,
+                           until=NOW - 1 + DAY, observed_at_ms=(NOW - 1) * 1000, event_id=event(7),
+                           binding=list(OTHER))
+
+            def rotate(path):
+                storage._write(path, pause_b)
+                account['binding'] = OTHER
+
+            result = self.race(state, delayed=lambda: google_limit.record_for_account(
+                settings, kind='quota', observed_at_ms=NOW * 1000, event_id=event(5), retry_after_seconds=DAY),
+                holder_writes=rotate)
+            self.assertEqual(result, {'state': 'skipped'})
+            self.assertEqual(self.stored(state), pause_b)
+
+    def test_delayed_clear_for_a_rotated_account_cannot_clear_the_current_pause(self):
+        account = dict(binding=BINDING)
+
+        def proved(settings_path, family, now):
+            return dict(key=account['binding'][0], generation=account['binding'][1], observed_at=now)
+
+        with mock.patch.object(opencode_account, '_account', side_effect=proved):
+            state = self.store()
+            settings = state / 'router.json'
+            self.mark(state, NOW - 100, retry=DAY, binding=BINDING)
+            before = self.stored(state)
+            result = self.race(state, delayed=lambda: google_limit.clear_for_account(
+                settings, observed_at_ms=NOW * 1000, event_id=event(4)),
+                holder_writes=lambda path: account.update(binding=OTHER))
+            self.assertEqual(result, {'state': 'skipped'})
+            self.assertEqual(self.stored(state), before)
+
+    def test_symlinked_store_fails_closed_and_refuses_writes(self):
+        state, other = self.store(), self.store()
+        self.mark(other, NOW, retry=DAY)
+        os.symlink(other / google_limit.FILE, state / google_limit.FILE)
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        with self.assertRaises(storage.StorageError):
+            self.mark(state, NOW + 1, number=3)
+        with self.assertRaises(storage.StorageError):
+            self.clear(state, NOW + 1)
+        self.assertEqual(self.status(other, NOW), ('quota', DAY))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -79,22 +79,40 @@ INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of t
 # The three subscription paths Smart Router routes, provider -> harness. The record holds one model per path; when one
 # is no longer listed, the user pre-authorized one level-1 Smart Router pick on that path (council 51429ec7c824).
 ROUTES = ROOT / "config" / "routes.json"
-# Exactly the paths the user authorized; a new or re-billed route in routes.json does not extend the authorization.
+# Exactly the paths the user authorized. Other included-subscription routes in routes.json are accepted but never
+# probed, so a new route does not extend the authorization.
 AUTHORIZED = ("claude-agent", "openai", "opencode-go")
 
 
+def _refuse(problem):
+    return ValueError(f"config/routes.json must list each path once, billed as included_subscription, and include the "
+                      f"authorized paths {list(AUTHORIZED)} ({problem}); changing the authorized paths needs the user's "
+                      "approval")
+
+
 def authorized_paths(config):
-    """provider -> harness for the authorized subscription paths; anything else in the config refuses the check."""
+    """provider -> harness for the authorized subscription paths; any malformed or unauthorized rule refuses the check."""
     rules = config.get("paths") if isinstance(config, dict) else None
-    paths = {rule.get("provider"): rule.get("harness") for rule in rules or [] if isinstance(rule, dict)}
-    if set(paths) != set(AUTHORIZED) or len(paths) != len(rules or []) or any(
-            rule.get("billing_class") != "included_subscription" for rule in rules or []):
-        raise ValueError(f"config/routes.json must hold exactly the authorized subscription paths {list(AUTHORIZED)}, "
-                         "each billed as included_subscription; changing them needs the user's approval")
-    return paths
+    if not isinstance(rules, list):
+        raise _refuse("paths is not a list")
+    paths = {}
+    for rule in rules:
+        provider = rule.get("provider") if isinstance(rule, dict) else None
+        harness = rule.get("harness") if isinstance(rule, dict) else None
+        if not (isinstance(provider, str) and provider and isinstance(harness, str) and harness):
+            raise _refuse("every rule needs a provider and a harness")
+        if rule.get("billing_class") != "included_subscription":
+            raise _refuse(f"{provider} is not billed as included_subscription")
+        if provider in paths:
+            raise _refuse(f"{provider} is listed twice")
+        paths[provider] = harness
+    missing = [provider for provider in AUTHORIZED if provider not in paths]
+    if missing:
+        raise _refuse(f"missing {missing}")
+    return {provider: paths[provider] for provider in AUTHORIZED}
 
 
-PATHS = {rule["provider"]: rule["harness"] for rule in json.loads(ROUTES.read_text())["paths"]}
+PATHS = authorized_paths(json.loads(ROUTES.read_text()))
 LEVEL_ONE = {"v": 2, "work_kind": "testing", "task": {"files": "1-2", "spec": "exact", "risk": "reversible"}}
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "vibe-workflow" / "smart-router"
 INJECTION_SETTINGS = {"version": 1, "features": [{"smart_router": {"enabled": True}},

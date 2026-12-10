@@ -118,7 +118,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         files = {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()}
         expected = {"index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-titles.js", "src/council.js",
-                    "src/claude-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+                    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
                     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -141,7 +141,7 @@ class PackageTest(unittest.TestCase):
             "__init__", "routing", "routing_paths", "routing_observations",
             "subscription_billing", "selector", "storage", "processes", "continuity",
             "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "opencode_go",
-            "scores", "codex_reset", "chatgpt_limit", "council", "feedback", "usage_balance", "private_folder"]}
+            "scores", "codex_reset", "chatgpt_limit", "google_limit", "council", "feedback", "usage_balance", "private_folder"]}
         self.assertEqual(files, expected)
         self.assertEqual(json.loads((output / "package.json").read_text())["name"], "@fcoouto/vibe-workflow")
         self.assertEqual((output / "assets/logo.png").read_bytes(), (ROOT / "assets/logo.png").read_bytes())

@@ -437,7 +437,56 @@ class PathTest(unittest.TestCase):
         billing = {"paths": [{"provider": "claude-agent", "harness": "h", "billing_class": "metered"}]}
         with self.assertRaisesRegex(ValueError, "authorized"):
             live_check.authorized_paths(billing)
+        self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
         self.assertEqual(self.calls, [])
+
+    def test_extra_included_subscription_route_is_accepted_but_not_run_by_injection(self):
+        config = json.loads(live_check.ROUTES.read_text())
+        self.assertIn("google-ai-plan", {rule["provider"] for rule in config["paths"]})
+        self.assertEqual(set(live_check.authorized_paths(config)), set(live_check.AUTHORIZED))
+        self.assertEqual(set(live_check.PATHS), set(live_check.AUTHORIZED))
+        bad = {"paths": [*config["paths"], {"provider": "paid", "harness": "h", "billing_class": "metered"}]}
+        with self.assertRaisesRegex(ValueError, "authorized"):
+            live_check.authorized_paths(bad)
+        dup = {"paths": [*config["paths"], config["paths"][0]]}
+        with self.assertRaisesRegex(ValueError, "authorized"):
+            live_check.authorized_paths(dup)
+
+    def test_each_malformed_route_config_refuses_for_its_own_reason(self):
+        # Every case keeps all three authorized routes, so only the one named defect can make the check refuse.
+        good = json.loads(live_check.ROUTES.read_text())["paths"]
+        extra = {"path": "x", "provider": "google-ai-plan", "harness": "h", "billing_class": "included_subscription"}
+
+        def with_extra(**changes):
+            return {"paths": [*good, {**extra, **changes}]}
+        without_billing = {key: value for key, value in extra.items() if key != "billing_class"}
+        cases = {
+            "paths is not a list": ({"paths": {"provider": "claude-agent"}}, "paths is not a list"),
+            "config is not a dict": ([], "paths is not a list"),
+            "config has no paths": ({"version": 2}, "paths is not a list"),
+            "rule is not a dict": ({"paths": [*good, "junk"]}, "every rule needs a provider and a harness"),
+            "rule is null": ({"paths": [*good, None]}, "every rule needs a provider and a harness"),
+            "provider is empty": (with_extra(provider=""), "every rule needs a provider and a harness"),
+            "provider is not a string": (with_extra(provider=5), "every rule needs a provider and a harness"),
+            "provider is missing": ({"paths": [*good, {"harness": "h", "billing_class": "included_subscription"}]},
+                                    "every rule needs a provider and a harness"),
+            "harness is empty": (with_extra(harness=""), "every rule needs a provider and a harness"),
+            "harness is not a string": (with_extra(harness=5), "every rule needs a provider and a harness"),
+            "harness is null": (with_extra(harness=None), "every rule needs a provider and a harness"),
+            "billing class is missing": ({"paths": [*good, without_billing]},
+                                         "google-ai-plan is not billed as included_subscription"),
+            "extra route is metered": (with_extra(billing_class="metered"),
+                                       "google-ai-plan is not billed as included_subscription"),
+            "authorized route is re-billed": ({"paths": [{**good[0], "billing_class": "metered"}, *good[1:]]},
+                                              "claude-agent is not billed as included_subscription"),
+            "authorized route is listed twice": ({"paths": [*good, good[0]]}, "claude-agent is listed twice"),
+            "authorized route is missing": ({"paths": good[1:]}, "missing ['claude-agent']"),
+        }
+        for label, (candidate, reason) in cases.items():
+            with self.subTest(label), self.assertRaises(ValueError) as caught:
+                live_check.authorized_paths(candidate)
+            self.assertIn("authorized", str(caught.exception))
+            self.assertIn(f"({reason})", str(caught.exception))
 
     def test_a_listed_but_ineligible_recorded_model_stops_without_a_pick(self):
         raw = [{"providerID": "claude-agent", "id": "haiku", "enabled": True},

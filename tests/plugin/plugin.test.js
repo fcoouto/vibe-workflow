@@ -26,8 +26,11 @@ async function load() {
 
 function host(directory, options = {}, models, extra = {}) {
   const tools = new Map([["subagent", Object.freeze({ native: true })]])
+  // Every registration per hook name, in order: `hooks.get` runs all of a name's callbacks, `hookOptionsList` lists their scopes.
+  const registered = new Map()
   const hooks = new Map()
   const hookOptions = new Map()
+  const hookOptionsList = (name) => (registered.get(name) ?? []).map((entry) => entry.options)
   // `extra.tool` adds ctx.tool members (such as hook) beside transform; the rest spreads as before.
   const { tool: toolMembers = {}, ...rest } = extra
   const ctx = {
@@ -36,12 +39,17 @@ function host(directory, options = {}, models, extra = {}) {
       add: (tool) => tools.set(tool.name, tool),
     }), ...toolMembers },
     skill: { transform: async (callback) => callback({ add: () => {} }) },
-    session: { hook: async (name, callback, opts) => { hooks.set(name, callback); hookOptions.set(name, opts) },
-      get: async () => undefined },
+    session: { hook: async (name, callback, opts) => {
+      const entries = registered.get(name) ?? []
+      entries.push({ callback, options: opts })
+      registered.set(name, entries)
+      hooks.set(name, async (...args) => Promise.all(entries.map((entry) => entry.callback(...args))))
+      hookOptions.set(name, opts)
+    }, get: async () => undefined },
     ...(models && { model: { list: typeof models === "function" ? models : async () => models } }),
     ...rest,
   }
-  return { ctx, tools, hooks, hookOptions }
+  return { ctx, tools, hooks, hookOptions, hookOptionsList }
 }
 
 async function preference(root, enabled) {
@@ -63,7 +71,7 @@ test("registers onboarding and keeps the native tool and existing context untouc
     "vibe_workflow_onboard", "vibe_council_roster"])
   assert.equal(h.tools.get("subagent"), original)
   assert.deepEqual([...h.hooks.keys()], ["context", "http.response"])
-  assert.deepEqual(h.hookOptions.get("http.response"), { providerID: "openai" })
+  assert.deepEqual(h.hookOptionsList("http.response"), [{ providerID: "openai" }, { providerID: "google-ai-plan" }])
   const system = [{ type: "text", text: "Other plugin instructions" }]
   const permissions = Object.freeze({ edit: "ask" })
   const event = { system, tools: h.tools, permissions, options: {} }
@@ -216,7 +224,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -2853,4 +2861,79 @@ test("a pick reloaded from storage is never a dispatch candidate while its repea
     assert.deepEqual(await pending, { state: "failed" })
     assert.equal(await reminderOf(r, "ses_parent"), r.base)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+// A selector for the Google plan: the mark sleeps past the hook's inline budget, so only a settle can see it recorded.
+const googleSelect = `import json, sys, time
+from pathlib import Path
+if "--google-limit-clear" in sys.argv:
+    Path("clear.log").write_text(sys.stdin.read())
+    print('{"state":"cleared"}')
+elif "--google-limit" in sys.argv:
+    entry = json.loads(sys.stdin.read())
+    time.sleep(2.2)
+    Path("mark.log").write_text(json.dumps(entry))
+    print('{"state":"marked"}')
+elif "--council-roster" in sys.argv:
+    sys.stdin.read()
+    Path("select.log").write_text("mark" if Path("mark.log").exists() else "none")
+    print(json.dumps(dict(state="checked", seats=[dict(provider="openai", id="gpt-x", status="ok", paid_overflow="blocked")],
+        admission=False, reservation=False, spend_permit=False)))
+else:
+    sys.stdin.read()
+    Path("select.log").write_text("mark" if Path("mark.log").exists() else "none")
+    print(Path("answer.json").read_text())
+`
+const googleLimited = () => new Response(JSON.stringify({ error: { message:
+  "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 2h 30m." } }), { status: 402 })
+
+test("only google-ai-plan models reach the selector, never pay-per-use google models", async () => {
+  const f = await fixture(selected, listed(info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan" }),
+    info({ id: "gemini-api", modelID: "gemini-api", providerID: "google" })))
+  try {
+    await writeFile(join(f.root, "answer.json"), answerWith({}))
+    await f.execute()
+    const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
+    assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"]])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a google-ai-plan 402 records a pause that the next pick waits for", async () => {
+  const f = await fixture(googleSelect)
+  try {
+    await writeFile(join(f.root, "answer.json"), answerWith({}))
+    await f.h.hooks.get("http.response")({ providerID: "google-ai-plan", response: googleLimited() })
+    await f.execute()
+    assert.equal(await readFile(join(f.root, "select.log"), "utf8"), "mark")
+    const mark = JSON.parse(await readFile(join(f.root, "mark.log"), "utf8"))
+    assert.deepEqual([mark.kind, mark.retry_after_seconds], ["quota", 9000])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a council roster waits for a google-ai-plan pause recorded just before it", async () => {
+  const f = await fixture(googleSelect)
+  try {
+    await f.h.hooks.get("http.response")({ providerID: "google-ai-plan", response: googleLimited() })
+    await roster(f)
+    assert.equal(await readFile(join(f.root, "select.log"), "utf8"), "mark")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a google-ai-plan 200 clears an active pause through the worker, and an unpaused 200 spawns nothing", async () => {
+  const f = await fixture(googleSelect)
+  try {
+    const hook = f.h.hooks.get("http.response")
+    const recovered = () => ({ providerID: "google-ai-plan", response: new Response("{}", { status: 200 }) })
+    await hook(recovered())
+    await pause(100)
+    assert.equal(await count(join(f.root, "clear.log")), 0)
+    await mkdir(join(f.root, "state"), { recursive: true })
+    const seconds = Math.floor(Date.now() / 1000)
+    await writeFile(join(f.root, "state", "google-limit.json"), JSON.stringify({ version: 1, cleared: false, kind: "quota",
+      source: "google", marked_at: seconds - 60, until: seconds + 3600, observed_at_ms: Date.now() - 60000,
+      event_id: "a".repeat(32), binding: ["b".repeat(32), "c".repeat(32)] }))
+    await hook(recovered())
+    assert.ok(await until(async () => (await readFile(join(f.root, "clear.log"), "utf8").catch(() => "")).length > 0))
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(join(f.root, "clear.log"), "utf8"))).sort(), ["event_id", "observed_at_ms"])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

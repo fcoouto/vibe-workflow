@@ -1,4 +1,4 @@
-"""OpenCode selected-account identity for the three OpenCode subscription paths (Claude, ChatGPT, Go).
+"""OpenCode selected-account identity for the four OpenCode subscription paths (Claude, ChatGPT, Go, Google).
 
 LocalSource selects it by exact path only. One bounded `opencode api --standalone GET /api/credential` reads the
 selected connections. Go also reads `GET /api/provider` on a private server after its catalog is ready.
@@ -42,11 +42,12 @@ import time
 from urllib.parse import urlencode
 
 from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, processes as lifecycle, routing, \
-    routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance
+    routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance, google_limit
 
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
-             go='opencode-go-subscription')
-POOLS = dict(claude='claude-subscription', chatgpt='chatgpt-subscription', go='opencode-go-subscription')
+             go='opencode-go-subscription', google='opencode-google-subscription')
+POOLS = dict(claude='claude-subscription', chatgpt='chatgpt-subscription', go='opencode-go-subscription',
+             google='google-ai-subscription')
 FAMILIES = tuple(PATHS)
 STORE_FILE = 'opencode-account.json'
 LOCK = 'opencode-account'
@@ -67,7 +68,7 @@ ENV_ALLOWLIST = ('PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 
 LAUNCH_FLAGS = dict(OPENCODE_DISABLE_AUTOUPDATE='1', OPENCODE_DISABLE_MODELS_FETCH='1',
                     OPENCODE_DISABLE_PROJECT_CONFIG='1')
 REFUSED = ('opencode_claude_unsupported', 'opencode_chatgpt_unsupported', 'opencode_go_unsupported',
-           'opencode_go_workspace_mismatch')  # an observed refusal or change: continuity ends
+           'opencode_go_workspace_mismatch', 'opencode_google_unsupported')  # refusal or change: continuity ends
 REASONS = ('reader_busy', 'opencode_unavailable', 'opencode_exited', 'opencode_timeout', 'opencode_output_invalid',
            'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_go_provider_unlisted', *REFUSED,
            'observation_store_unsafe', 'observation_store_invalid')
@@ -265,6 +266,17 @@ def _claude(rows, native):
 
 def _native(native):
     return _digest('claude-native', native['key'], native['generation'])
+
+
+def _google(rows):
+    """The `google-ai-plan` OAuth `sub` as sent (only the blank check strips it) with its row id; never a token."""
+    row = _selected(rows, 'google-ai-plan')
+    value = row['value'] if row else {}
+    metadata = value.get('metadata') if value.get('type') == 'oauth' and value.get('methodID') == 'google' else None
+    sub = metadata.get('sub') if type(metadata) is dict else None
+    if not routing._text(sub) or not sub.strip():
+        raise ReadError('opencode_google_unsupported')
+    return _digest('google', sub, row['id'])
 
 
 def _chatgpt(rows):
@@ -705,7 +717,7 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, c
 
 
 def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):
-    """Refuse confirmed exhaustion until reset. A Go or Claude billing producer must still be current; ChatGPT
+    """Refuse confirmed exhaustion until reset. A Go, Claude or Google billing producer must still be current; ChatGPT
     retains its separate limit mark."""
     name = family(route)
     if name in ('claude', 'go'):
@@ -728,6 +740,18 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, ea
         if not bound and producer is not None:
             return BILLING_UNVERIFIED, None  # the native login changed after the fact's read: its proof is lost
         return (EXHAUSTED, left) if left is not None else (None, None)
+    if name == 'google':
+        if route.get('pool') != POOLS[name]:
+            return None, None
+        found = _account(settings_path, name, now)
+        if producer is not None and (found is None or _producer(name, found) != producer):
+            return BILLING_UNVERIFIED, None
+        if settings_path is None:
+            return None, None
+        kind, left = google_limit.status(Path(settings_path).parent, now,
+                                         binding=(found['key'], found['generation']) if found else None)
+        return (EXHAUSTED, left) if kind == 'quota' else (BILLING_UNVERIFIED, None) if kind == 'ineligible' \
+            else (None, None)
     if name == 'chatgpt':
         found = _account(settings_path, name, now)
         if producer is not None and (found is None or _producer(name, found) != producer):
@@ -834,6 +858,8 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
         return key, dict(native=native)
     if name == 'chatgpt':
         return _chatgpt(rows), {}
+    if name == 'google':
+        return _google(rows), {}
     found = _console(rows)
     observed.append(_go_key(found))
     supported = _go(found, _api(command, PROVIDER, environ, deadline))

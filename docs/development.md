@@ -33,15 +33,16 @@ the subagent tool's `model` and the skill tool's `id` parameter descriptions, on
 `opencode run --standalone` with a private, empty config directory (so an installed copy of the
 plugin cannot load) and `PWD` set to the clone (OpenCode takes its directory from `PWD`, not the
 process's working directory), with every `OPENCODE*` variable removed (they can point at another
-config or the caller's session). The record holds exactly one model per subscription path in
-`config/routes.json` (`claude-agent`, `openai`, `opencode-go`); a record with another provider, a missing
+config or the caller's session). The record holds exactly one model per authorized path (`AUTHORIZED` in `scripts/live_check.py`:
+`claude-agent`, `openai`, `opencode-go`); a record with another provider, a missing
 path or two models on one path is refused before any prompt. Before running, the check starts a private
 loopback server, waits for all three subscription catalogs, then reads `/api/model` on that same server
 (no model call). Closing the stdio lease stops only that server. A recorded model that is
 still listed is used as is; one still listed but filtered out (disabled, deprecated, no tool use) stops
 the check without a pick. An unreadable or empty list stops it as `models_unavailable`. The check
-refuses to run unless `config/routes.json` holds exactly the three authorized paths, each billed as
-`included_subscription`, so a new route never extends the authorization. One that is gone is replaced
+refuses to run unless `config/routes.json` lists each path once, every rule is billed as
+`included_subscription`, and all three `AUTHORIZED` paths are present. Other routes in that file (such as
+`google-ai-plan`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
 by one level-1 Smart Router pick on its path, reported with its paid-overflow status
 (the pick sees only that plan's models; scores and account facts come from the user's state folder); a pick that fails, lands on
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
@@ -777,6 +778,60 @@ the user's own logins and `claude-agent/sonnet` as the coordinator.
 - A state folder created with mode 0755 makes storage refuse it: every route is
   `billing_unverified` and the pick answers `no_eligible_route`. The first run of
   this check hit that through its own setup.
+
+## Google AI Ultra plan: what is known
+
+The design is `docs/superpowers/specs/2026-12-10-google-ai-plan-support-design.md`. Its
+evidence and gap sections are the source; this section records what was seen and what
+was only tested synthetically.
+
+**Read from OpenCode 2.5.1's code (not observed live):**
+
+- OpenCode 2.5.1's `opencode.provider.google-ai-plan` HTTP responses are rewritten as follows:
+  a one-minute burst `429` is retried by OpenCode; the monthly allowance exhaustion arrives
+  rewritten as `402`; an ineligible account is a separate refusal. The compiled binary is the
+  only source; no live `402` or ineligible response was seen.
+
+**Observed live on 10 December 2026** (OpenCode 2.5.1 desktop service, `opencode` 2.3.2 CLI on
+`PATH`, `agy usage --json`, OpenRouter cache):
+
+- The `google-ai-plan` credential in `/api/credential` is an `oauth` row with
+  `integrationID` `google-ai-plan`, a `google` method and `metadata.sub`. Both the 2.3.2
+  and the 2.5.1 CLI read it; the account proof needs only that endpoint, not `/api/provider`.
+- OpenCode 2.5.1 lists five active tool-capable models under `google-ai-plan`, with
+  `cost: []` and a 1,048,576-token context. Four of them score under creator `google` in
+  the OpenRouter cache. Observed model IDs: `gemini-4-neon`, `gemini-4-hydrogen`,
+  `gemini-4-carbon`, `gemini-3.5-flash-lite` and `gemini-flash-lite-latest`. The routing
+  rules do not name them.
+- `agy usage --json` printed Antigravity's 5-hour and weekly buckets.
+- This machine has 2.3.2 on `PATH`, and 2.3.2 does not register these models under
+  `--standalone`.
+
+**From Google's pilot documentation (not observed):** `google-ai-plan` draws from one monthly
+account-wide allowance, with no effect on Antigravity. So `agy` is not read for
+`google-ai-plan`: reading it would produce false blocks and false clearances.
+
+**What Smart Router does (verified by synthetic tests only):**
+
+- Pauses `google-ai-plan` on a monthly `402` and on a raw monthly/daily `429`, honouring
+  Google's reset countdown. A missing countdown, or one under 5 minutes or over 31 days, uses
+  the one-hour fallback.
+- Never pauses on a one-minute burst `429`, or on a zero-quota or unsupported-feature `429`.
+- Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
+- Clears an active pause early on any live HTTP `200` from `google-ai-plan`, including a
+  pause left by a previously connected Google account.
+- Selection, feedback, council three-lab seat picks and cross-lab review with `google` as the
+  third lab. Fake transports, stub processes and isolated homes only.
+
+**Not verified:**
+
+- Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
+  `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
+- `scripts/live_check.py` `AUTHORIZED` stays on the three CLI-2.3.2 paths, so `google-ai-plan`
+  is never probed. Live `--injection` on it waits until `opencode` 2.5.1 or later is on `PATH`
+  and the user authorizes it.
+- Google's own usage meter (it is "coming soon") is unobserved.
+- Other OpenCode versions.
 
 ## Claude subscription limits: what is known
 
