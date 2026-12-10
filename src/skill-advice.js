@@ -166,8 +166,9 @@ const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creative Tim a
   "its DESIGN.md and tokens set colors, fonts and themes, and its named rules (such as \"The ... Rule.\") and approved exceptions win; " +
   "Creative Tim's own brand, such as its orange accent, never applies. Structure comes from Creative Tim: spacing scale, type sizes, " +
   "radius scale, component anatomy, density, states and motion; plain recorded structural values in DESIGN.md or the code describe " +
-  "the current state and yield to it. For exact anatomy, states and motion, read shadcn source as a spec with " +
-  "`npx shadcn view @shadcn/<item>` or `npx shadcn docs <item>`, or its .md docs page; never run shadcn init or add for Creative Tim, " +
+  "the current state and yield to it. For exact anatomy, states and motion, read shadcn as a spec: its docs page " +
+  "ui.shadcn.com/docs/components/<base>/<item>.md first; `npx shadcn view @shadcn/<item>` and `npx shadcn docs <item>` " +
+  "download and run the latest shadcn package, so use them only where running npm packages is allowed. Never run shadcn init or add for Creative Tim, " +
   "configure a registry, call Creative Tim's registry or handle an API key. Compose Creative Tim blocks from those parts, map its " +
   "semantic roles (primary, muted, border, destructive) onto the project's tokens, and write the result in the project's own stack. " +
   "When the work settles a lasting structural token, record it in DESIGN.md through Impeccable's flow, asking first, without naming Creative Tim."

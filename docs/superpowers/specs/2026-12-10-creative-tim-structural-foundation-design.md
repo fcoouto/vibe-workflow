@@ -53,8 +53,9 @@ components or block lists, so nothing goes stale and nothing needs upkeep.
    - The `creative-tim-ui` skill, installed in the checkout by onboarding as today:
      philosophy, scales and patterns.
    - shadcn source and docs as a read-only spec for anatomy, states and motion:
-     `npx shadcn view @shadcn/<item>` or `npx shadcn docs <item>`, or the `.md` docs
-     page without Node. Agents never run `shadcn init` or `shadcn add` for Creative
+     the `.md` docs page first; `npx shadcn view @shadcn/<item>` or
+     `npx shadcn docs <item>` only where running npm packages is allowed, since
+     they download and run the latest shadcn package. Agents never run `shadcn init` or `shadcn add` for Creative
      Tim, never configure a registry, never call Creative Tim's registry and never
      handle an API key.
    - Creative Tim's blocks and extra components (chip, rating, stepper, timeline and

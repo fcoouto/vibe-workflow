@@ -140,10 +140,10 @@ test("Creative Tim opt-in sets the structural foundation and its readiness revie
     assert.match(note, /^vibe-workflow: /)
     assert.match(note, /Identity comes from the project.*DESIGN\.md.*named rules/s)
     assert.match(note, /Structure comes from Creative Tim.*spacing.*motion/s)
-    assert.match(note, /npx shadcn view @shadcn\/<item>.*npx shadcn docs <item>/s)
-    assert.match(note, /never run shadcn init or add.*registry.*API key/s)
+    assert.match(note, /ui\.shadcn\.com\/docs\/components\/<base>\/<item>\.md first/)
+    assert.match(note, /npx shadcn view @shadcn\/<item>.*npx shadcn docs <item>.*download and run the latest shadcn package.*only where running npm packages is allowed/s)
+    assert.match(note, /Never run shadcn init or add.*registry.*API key/s)
     assert.match(note, /orange accent, never applies/)
-    assert.match(note, /or its \.md docs page/)
     assert.match(note, /Compose Creative Tim blocks from those parts, map its semantic roles/)
     assert.match(note, /record it in DESIGN\.md through Impeccable's flow, asking first, without naming Creative Tim\.$/)
   }

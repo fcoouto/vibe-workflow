@@ -1032,8 +1032,10 @@ parameter's context note, and post-load notes for `creative-tim-ui`, `impeccable
 brainstorming, planning, subagent-driven development and the readiness reviews.
 The project's `DESIGN.md`, tokens and named rules lead identity; Creative Tim leads
 structure (spacing, type sizes, radius, anatomy, density, motion). Agents read
-shadcn source as a spec with `npx shadcn view @shadcn/<item>` or
-`npx shadcn docs <item>`, and write the result in the project's own stack. They
+shadcn as a spec, from its `.md` docs page first. `npx shadcn view` and
+`npx shadcn docs` download and run the latest, unpinned shadcn package, so the
+note allows them only where running npm packages is allowed. Agents write the
+result in the project's own stack. They
 install nothing, configure no registry, never call Creative Tim's registry and
 never handle a key: on 2026-12-10 Creative Tim's site and registry answered every
 command-line client, and OpenCode's in-app browser, with a Cloudflare challenge
