@@ -1,4 +1,4 @@
-# Primary checkout reminder
+# Primary checkout note on the first edit
 
 ## Intent
 
@@ -9,91 +9,100 @@ work in a worktree". Today the agent hears it only at three moments: when
 
 On 2026-12-10 a `same-voice` session started in the primary checkout with a bug
 report, loaded only `systematic-debugging`, and edited ten files on `main`. None of
-the three moments happened, so no reminder reached it. The reminder must be in place
-before the first edit, whatever path the session takes.
+the three moments happened, so no reminder reached it. Its first change was an `edit`
+call; a note there would have stopped the other edits.
+
+Some work in the primary checkout is legitimate: the user asking for it, the
+fast-forward after an agent merge, worktree cleanup, and reports and archives written
+by the plugin's scripts. The reminder must not fight those, and must not nag.
 
 ## Goals
 
-- While a session's directory is inside a project's primary checkout and that
-  project's git workflow is on, every agent-loop model request carries one standing
-  `vibe-workflow:` line in its system instructions.
-- The line disappears once the session moves to a worktree, or when the setting is
-  off, skipped, not onboarded or invalid.
+- The first completed file edit a session makes inside a project's primary checkout,
+  with that project's git workflow on, gets one `vibe-workflow:` note appended to its
+  tool result.
+- That session gets no second note from this trigger.
 
 ## Non-goals
 
-- No blocking and no permission prompt (the `evaluate` hook was offered and declined).
+- No blocking and no permission prompt.
+- No standing system-prompt line (considered first, then replaced: it needed wording
+  exceptions for the plugin's own primary-checkout steps and repeats every request).
 - No `AGENTS.md` writes, no new setting or onboarding question, no upstream change.
-- No change to the existing skill-load and shell-command notes.
+- File writes made through the shell (`cat >>`, `sed -i`, scripts) are not detected.
+- No change to `scripts/live_check.py`: its shell probe already proves the
+  `execute.after` path this note uses.
 
 ## Anti-goals
 
-- A line in sessions that are already in a worktree, or in projects without the git
-  workflow on.
-- A failing or slow settings or Git read that delays or breaks the model request.
+- A note on read-only work, on the plugin's own shell-run primary-checkout steps, or
+  in a worktree.
+- More than one note per session from this trigger, apart from a plugin restart.
+- A slow or failing read that breaks or noticeably delays the tool result.
 
 ## Approaches
 
-1. **Standing line in the `context` hook (chosen).** The hook already exists
-   (`index.js`). It is in place before the first edit, survives compaction, clears
-   itself after the session moves, and needs no stored state. It costs one sentence
-   per request, only in primary-checkout sessions.
-2. Permission `evaluate` hook asking before edits in the primary checkout. Real
-   backstop, but shell writes bypass it and it changes the plugin's advisory stance.
-   Declined by the user.
-3. `session.instructions.entry`: fits, but the API is experimental and needs put and
-   remove lifecycle code.
-4. Note on the session's first user message: lost at compaction, fires in read-only
-   sessions too.
-5. `AGENTS.md` line written during onboarding: touches user files; rejected on
-   2026-11-20 and again now.
-
-This reverses the 2026-11-20 worktree-consent spec's non-goal "No standing
-system-prompt line": that spec covered only sessions that load `using-git-worktrees`,
-and the cost is now limited to primary-checkout sessions.
+1. **Note on the first file edit, once per session (chosen by the user).** Reuses the
+   existing `execute.after` hook and `appendNote`. Legitimate primary-checkout steps
+   run through the shell or the worktree tool, so they never trigger it; an explicit
+   user request is honored by the note's override sentence without repeated nagging.
+   Costs nothing until an edit happens. Fires one edit late, so the note says how to
+   recover.
+2. Standing line in the `context` hook. Arrives before the first edit, but repeats on
+   every request and needed exceptions for cleanup, fast-forward and scripts.
+   Replaced.
+3. Permission `evaluate` hook asking before edits. Declined: changes the advisory
+   stance, and shell writes bypass it.
+4. `session.instructions.entry`, a first-message note, or an `AGENTS.md` line:
+   experimental API, lost at compaction, or touches user files.
 
 ## Behavior
 
-- Trigger: the existing `context` hook (agent loop, including tool continuations).
-  Compaction, title and generate requests get nothing.
+- Trigger: `execute.after` with `status === "completed"` and tool `edit`, `write` or
+  `patch`. Failed calls changed nothing and get no note.
+- Edited paths: `input.path` for `edit` and `write`; for `patch`, every
+  `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` path in
+  `input.patchText`. Relative paths resolve against the session's directory (the
+  plugin location when the session cannot be read).
 - Condition, all of:
-  - the session's own directory (from the session, not the plugin location) resolves
-    to a Git checkout whose top folder is the project's primary checkout, not a
-    linked worktree; a subfolder of the primary checkout counts;
-  - the project's `git_workflow` state is `on`.
-- The line, exactly, with `<path>` the primary checkout's absolute path:
+  - the session has not had this note yet;
+  - the project's `git_workflow` state is `on`;
+  - at least one edited path lies in a checkout whose top folder is the project's
+    primary checkout (for a new or deleted file, its nearest existing parent folder
+    decides). A linked worktree, another repository or a path outside Git does not
+    count.
+- The note, exactly, with `<path>` the primary checkout's absolute path:
 
-  > vibe-workflow: this session is in the primary checkout (`<path>`). Your human
+  > vibe-workflow: you just changed a file in the primary checkout (`<path>`). Your human
   > partner's declared preference, set during onboarding: do task work in a worktree,
-  > never in the primary checkout. Before you create, edit or delete any file, create
-  > a worktree and move this session into it, without asking for consent. Reading
-  > files and answering questions here is fine. If the primary checkout already has
-  > changes you did not make, tell your human partner and change nothing. An explicit
+  > never in the primary checkout. Create a worktree, move this session into it, redo
+  > this change there, and undo only your own edit here. Never discard changes you did
+  > not make; if the checkout had other changes, tell your human partner. An explicit
   > request from your human partner in this session overrides this.
 
-- Pushed at most once per request: if the host hands back a system list that already
-  holds the line, it is not added again.
-- Fail-silent: any error or timeout gives no line; the hook never throws and never
-  delays the request beyond a short bound.
-- Child sessions in the primary checkout get the line too.
+- Once per session: the session is remembered only when the note is actually
+  appended. Memory is in-process and bounded, so a plugin restart may warn once more.
+  Subagent sessions are separate sessions and get their own single note.
+- Fail-silent: any error or a read slower than a short deadline gives no note, and
+  the session stays un-warned so a later edit can still get it. The hook never throws.
 
 ## Constraints
 
 - Advisory only; never blocks.
-- Smallest change: reuse the existing `context` hook, the git-workflow settings read
-  and the existing checkout helper.
+- Smallest change: reuse `registerAdvice`'s `execute.after` hook, `appendNote`, the
+  git-workflow settings read and `defaultCheckout`.
 - Skill files never mention superpowers.
 - The injected notes change, so `scripts/live_check.py --injection` runs as
   `AGENTS.md` requires.
 
 ## Left to the builder
 
-- Where the condition and line live (a small `src/` module or an existing one).
-- Caching of the session directory and checkout facts, as long as the line clears
-  within one request after a session move or a settings change.
-- Test fixtures; `docs/development.md` and `PRODUCT.md` wording.
+- The module's name and shape under `src/`, the deadline value, cache bounds and test
+  fixtures; `docs/development.md` and `PRODUCT.md` wording.
 
 ## Unverified until checked live
 
-- That the session's directory read returns the new directory right after a move.
-- That an agent receiving the line creates a worktree before its first edit.
+- That an agent receiving the note moves to a worktree and carries its change over.
+- The exact tool names and input fields on every OpenCode V2 client; `edit`/`write`
+  with `path` and `patch` with `patchText` are taken from this machine's session
+  records.
