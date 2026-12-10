@@ -14,7 +14,8 @@ from runtime import routing, storage
 URL = 'https://openrouter.ai/api/v1/models'
 HOST = 'openrouter.ai'
 ATTRIBUTION = 'Scores: Artificial Analysis via OpenRouter'
-CREATOR = {'opencode-claude-subscription': 'anthropic', 'opencode-chatgpt-subscription': 'openai'}
+CREATOR = {'opencode-claude-subscription': 'anthropic', 'opencode-chatgpt-subscription': 'openai',
+           'opencode-google-subscription': 'google'}
 MAX_MODELS = 5000
 CACHE = 'openrouter-models.json'
 GAP = 900

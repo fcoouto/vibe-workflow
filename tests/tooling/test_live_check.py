@@ -437,7 +437,20 @@ class PathTest(unittest.TestCase):
         billing = {"paths": [{"provider": "claude-agent", "harness": "h", "billing_class": "metered"}]}
         with self.assertRaisesRegex(ValueError, "authorized"):
             live_check.authorized_paths(billing)
+        self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
         self.assertEqual(self.calls, [])
+
+    def test_extra_included_subscription_route_is_accepted_but_not_run_by_injection(self):
+        config = json.loads(live_check.ROUTES.read_text())
+        self.assertIn("google-ai-plan", {rule["provider"] for rule in config["paths"]})
+        self.assertEqual(set(live_check.authorized_paths(config)), set(live_check.AUTHORIZED))
+        self.assertEqual(set(live_check.PATHS), set(live_check.AUTHORIZED))
+        bad = {"paths": [*config["paths"], {"provider": "paid", "harness": "h", "billing_class": "metered"}]}
+        with self.assertRaisesRegex(ValueError, "authorized"):
+            live_check.authorized_paths(bad)
+        dup = {"paths": [*config["paths"], config["paths"][0]]}
+        with self.assertRaisesRegex(ValueError, "authorized"):
+            live_check.authorized_paths(dup)
 
     def test_a_listed_but_ineligible_recorded_model_stops_without_a_pick(self):
         raw = [{"providerID": "claude-agent", "id": "haiku", "enabled": True},

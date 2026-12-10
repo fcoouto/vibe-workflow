@@ -193,6 +193,12 @@ class ScoresTest(unittest.TestCase):
             cache['models']['lab-a/small']['creator'] = creator
             self.assertIsNone(scores.lookup(cache, 'small', None), creator)
 
+    def test_google_ai_plan_route_scores_under_the_google_creator(self):
+        self.assertEqual(scores.CREATOR['opencode-google-subscription'], 'google')
+        cache = parse(model('google/gemini-4-neon', 55, created=9))
+        found = scores.lookup(cache, 'gemini-4-neon', scores.CREATOR['opencode-google-subscription'])
+        self.assertEqual((found['creator'], found['score_source']), ('google', 'openrouter'))
+
 
 def scores_price(inp, out):
     return (3 * inp + out) / 4
