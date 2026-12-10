@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { artifact, branchOf, commonDir, declaredPaths, defaultRun, readFacts } from "../../src/session-facts.js"
+import { artifact, branchOf, commonDir, declaredPaths, defaultRun, readFacts, worktreesOf } from "../../src/session-facts.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" })
 const tmp = (t) => {
@@ -199,6 +199,16 @@ test("commonDir is equal for a checkout and its linked worktree and null on fail
   assert.ok(shared && shared.endsWith(".git"))
   assert.equal(await commonDir({ top }), shared)
   assert.equal(await commonDir({ top: join(root, "missing") }), null)
+})
+
+test("worktreesOf lists every checkout with its branch, including odd paths, and null on failure", async (t) => {
+  const { top, main, root } = setup(t)
+  const odd = join(root, "odd name\nline")
+  git(main, "worktree", "add", "-q", "-b", "feat/odd", odd)
+  const listed = await worktreesOf({ top })
+  assert.deepEqual(listed.map(({ path, branch }) => [realpathSync(path), branch]).sort(),
+    [[realpathSync(main), null], [realpathSync(top), null], [realpathSync(odd), "feat/odd"]].sort())
+  assert.equal(await worktreesOf({ top: join(root, "missing") }), null)
 })
 
 test("artifact finds the docs folder last when the checkout path contains one", () => {

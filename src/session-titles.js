@@ -307,8 +307,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const adopt = found.kind === "plan" && held && held.top !== top && !held.plan && found.slug === held.slug &&
       await sameRepository(held.top, top)
     // The same spec path in another checkout of the repository (a task that followed its files) is the same document.
-    const sameDoc = found.kind === "spec" && held?.spec && held.spec !== file && held.top !== top &&
-      relative(held.top, held.spec) === relative(top, file) && await sameRepository(held.top, top)
+    // The held spec's own checkout is used, not the task's: a half-copied task keeps its spec in the old checkout.
+    const specTop = held?.spec ? artifact(held.spec)?.top : null
+    const sameDoc = found.kind === "spec" && specTop && held.spec !== file && specTop !== top &&
+      relative(specTop, held.spec) === relative(top, file) && await sameRepository(specTop, top)
     if (!current(sessionID, admitted)) return
     let entry = sessions.get(sessionID), early = false
     if (!held || (found.kind === "spec" && held.spec !== file && !sameDoc)) {
@@ -412,9 +414,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const entry = sessions.get(sessionID), task = entry?.task
     if (!current(sessionID, admitted) || !task || entry.silenced) return
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
-    let branch = await branchOf({ top: task.top, run })
-    if (!branch && !task.remembered && await follow(task, null, live)) branch = await branchOf({ top: task.top, run })
-    if (!branch || task.remembered === branch || !live()) return
+    let branch = await branchOf({ top: task.top, run }), moved = false
+    if (!branch && !task.remembered && (moved = await follow(task, null, live))) branch = await branchOf({ top: task.top, run })
+    if (!branch || task.remembered === branch || !live()) {
+      if (moved && live()) await save(sessionID, entry, admitted)
+      return
+    }
     task.remembered = branch
     await save(sessionID, entry, admitted)
   }
@@ -440,12 +445,21 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }
     if (own !== main || !files.length || !candidates.length) return false
     const onMain = new Map()
-    for (const [, path] of files) onMain.set(path, await git(task.top, "rev-parse", "--verify", "-q", `${main}:${path}`))
+    // Exit 1 is "no such path on the default branch"; any other failure adopts nothing.
+    for (const [, path] of files) {
+      const blob = await run("git", ["rev-parse", "--verify", "-q", `${main}:${path}`], { cwd: task.top, timeout: 2000 })
+        .then((out) => out.trim(), (error) => error?.code === 1 ? null : undefined)
+      if (blob === undefined) return false
+      onMain.set(path, blob)
+    }
     let found = null
     for (const top of candidates) {
       const owned = []
       for (const [file, path] of files) {
-        if (!await stat(join(top, path)).then((info) => info.isFile(), () => false)) continue
+        const held = await stat(join(top, path)).then((info) => info.isFile(),
+          (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR" ? false : undefined)
+        if (held === undefined) return false
+        if (!held) continue
         const blob = onMain.get(path)
         if (blob) {
           const hash = await git(top, "hash-object", "--", path)
