@@ -98,6 +98,7 @@
     "runtime/scores.py",
     "runtime/codex_reset.py",
     "runtime/chatgpt_limit.py",
+    "runtime/google_limit.py",
     "runtime/council.py",
     "runtime/feedback.py",
     "runtime/usage_balance.py",

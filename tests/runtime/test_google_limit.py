@@ -1,0 +1,194 @@
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+
+from runtime import google_limit, storage
+
+NOW = 1_800_000_000
+DAY = 86400
+BINDING = ('a' * 32, 'b' * 32)
+OTHER = ('c' * 32, 'd' * 32)
+
+
+def event(number):
+    return '%032x' % number
+
+
+class GoogleLimitTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name).resolve()
+
+    def store(self):
+        """A fresh private state directory."""
+        return Path(tempfile.mkdtemp(dir=self.root))
+
+    def mark(self, state, now, *, kind='quota', number=1, observed=None, retry=None, binding=BINDING):
+        return google_limit.record(state, now, kind=kind, observed_at_ms=now * 1000 if observed is None else observed,
+                                   event_id=event(number), binding=binding, retry_after_seconds=retry)
+
+    def clear(self, state, now, *, number=2, observed=None, binding=BINDING):
+        return google_limit.clear(state, now, observed_at_ms=now * 1000 if observed is None else observed,
+                                  event_id=event(number), binding=binding)
+
+    def status(self, state, now, binding=BINDING):
+        return google_limit.status(state, now, binding=binding)
+
+    def stored(self, state):
+        return json.loads((state / google_limit.FILE).read_text())
+
+    def write_raw(self, state, value):
+        path = state / google_limit.FILE
+        path.write_text(value if type(value) is str else json.dumps(value))
+        path.chmod(0o600)
+
+    def test_record_honors_google_reset_countdown_up_to_31_days(self):
+        state = self.store()
+        record = self.mark(state, NOW, retry=25 * DAY)
+        self.assertEqual(record['source'], 'google')
+        self.assertEqual(self.status(state, NOW), ('quota', 25 * DAY))
+        self.assertEqual(stat.S_IMODE((state / google_limit.FILE).stat().st_mode), 0o600)
+
+    def test_record_accepts_reset_bounds_inclusively(self):
+        for retry in (google_limit.MIN_RESET, google_limit.MAX_PAUSE):
+            with self.subTest(retry=retry):
+                state = self.store()
+                self.assertEqual(self.mark(state, NOW, retry=retry)['source'], 'google')
+                self.assertEqual(self.status(state, NOW), ('quota', retry))
+
+    def test_record_falls_back_to_one_hour_when_retry_absent_or_out_of_range(self):
+        for retry in (None, 0, 299, google_limit.MAX_PAUSE + 1, float(DAY)):
+            with self.subTest(retry=retry):
+                state = self.store()
+                record = self.mark(state, NOW, retry=retry)
+                self.assertEqual(record['source'], 'fallback')
+                self.assertEqual(record['until'], record['marked_at'] + 3600)
+                self.assertEqual(self.status(state, NOW), ('quota', 3600))
+
+    def test_record_never_shortens_active_same_kind_pause(self):
+        state = self.store()
+        long = self.mark(state, NOW, retry=14 * DAY)
+        later = self.mark(state, NOW + 60, number=3, observed=(NOW + 60) * 1000)
+        self.assertEqual(later['until'], long['until'])
+        self.assertEqual(later['source'], 'google')
+        self.assertEqual(later['observed_at_ms'], (NOW + 60) * 1000)
+        self.assertEqual(self.status(state, NOW + 60), ('quota', long['until'] - NOW - 60))
+
+    def test_record_ineligible_uses_one_hour_fallback_and_reports_ineligible_status(self):
+        state = self.store()
+        record = self.mark(state, NOW, kind='ineligible', retry=DAY)
+        self.assertEqual(record['until'], NOW + 3600)
+        self.assertEqual(record['source'], 'fallback')
+        self.assertEqual(self.status(state, NOW), ('ineligible', None))
+
+    def test_newer_kind_replaces_active_pause(self):
+        state = self.store()
+        self.mark(state, NOW, retry=14 * DAY)
+        ineligible = self.mark(state, NOW + 60, kind='ineligible', number=3, observed=(NOW + 60) * 1000)
+        self.assertEqual(ineligible['until'], NOW + 60 + 3600)
+        self.assertEqual(self.status(state, NOW + 60), ('ineligible', None))
+        quota = self.mark(state, NOW + 120, number=4, observed=(NOW + 120) * 1000, retry=5 * DAY)
+        self.assertEqual(quota['until'], NOW + 120 + 5 * DAY)
+        self.assertEqual(self.status(state, NOW + 120), ('quota', 5 * DAY))
+
+    def test_binding_isolation_ignores_other_accounts_and_overwrites_on_new_binding(self):
+        state = self.store()
+        self.mark(state, NOW)
+        self.assertEqual(self.status(state, NOW, binding=OTHER), (None, None))
+        self.assertEqual(self.status(state, NOW, binding=None), (None, None))
+        self.mark(state, NOW + 1, number=3, binding=OTHER)
+        self.assertEqual(self.stored(state)['binding'], list(OTHER))
+        self.assertEqual(self.status(state, NOW + 1, binding=BINDING), (None, None))
+        self.assertEqual(self.status(state, NOW + 1, binding=OTHER), ('quota', 3600))
+
+    def test_clear_writes_tombstone_and_blocks_older_stale_mark(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        tombstone = self.clear(state, NOW + 5)
+        self.assertIs(tombstone['cleared'], True)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 5), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW + 5), False)
+        lagging = self.mark(state, NOW + 5, number=3, observed=(NOW + 2) * 1000, retry=DAY)
+        self.assertIs(lagging['cleared'], True)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 5), (None, None))
+        self.mark(state, NOW + 10, number=4, retry=DAY)
+        self.assertEqual(self.status(state, NOW + 10), ('quota', DAY))
+
+    def test_clear_ignores_stale_wrong_binding_or_already_expired(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        before = (state / google_limit.FILE).read_bytes()
+        self.assertIsNone(self.clear(state, NOW + 1, observed=NOW * 1000))
+        self.assertIsNone(self.clear(state, NOW + 1, number=1))
+        self.assertIsNone(self.clear(state, NOW + 1, binding=OTHER))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertEqual(self.status(state, NOW + 1), ('quota', DAY - 1))
+        self.assertIsNone(self.clear(state, NOW + DAY))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertIsNone(self.clear(self.store(), NOW))
+
+    def test_record_and_clear_reject_future_observed_at_ms(self):
+        state = self.store()
+        with self.assertRaises(ValueError):
+            self.mark(state, NOW, observed=(NOW + 1) * 1000)
+        with self.assertRaises(ValueError):
+            self.clear(state, NOW, observed=(NOW + 1) * 1000)
+        self.assertFalse((state / google_limit.FILE).exists())
+        self.mark(state, NOW)
+        self.assertIsNotNone(self.clear(state, NOW + 1))
+
+    def test_record_ignores_stale_and_duplicate_marks(self):
+        state = self.store()
+        first = self.mark(state, NOW, retry=DAY)
+        self.assertEqual(self.mark(state, NOW + 1, number=1, retry=7 * DAY), first)
+        self.assertEqual(self.mark(state, NOW + 1, number=5, observed=(NOW - 1) * 1000, retry=7 * DAY), first)
+        self.assertEqual(self.stored(state), first)
+
+    def test_record_rejects_invalid_inputs(self):
+        state = self.store()
+        valid = dict(kind='quota', observed_at_ms=NOW * 1000, event_id=event(1), binding=BINDING)
+        for name, value in (('kind', 'burst'), ('observed_at_ms', 0), ('observed_at_ms', True),
+                            ('event_id', 'E' * 32), ('binding', ('A' * 32, 'b' * 32)), ('binding', ('a' * 32,))):
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ValueError):
+                    google_limit.record(state, NOW, **{**valid, name: value})
+
+    def test_malformed_store_fails_closed_and_is_replaced_by_record(self):
+        valid = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW, until=NOW + DAY,
+                     observed_at_ms=NOW * 1000, event_id=event(1), binding=list(BINDING))
+        cases = ('{not json', dict(valid, version=2), dict(valid, version=True), dict(valid, cleared='no'),
+                 dict(valid, kind='burst'), dict(valid, kind='ineligible'), dict(valid, until=NOW + 10),
+                 dict(valid, binding=['A' * 32, 'b' * 32]), dict(valid, extra=1), dict(valid, marked_at=NOW + 1),
+                 {key: value for key, value in valid.items() if key != 'until'}, [valid])
+        for value in cases:
+            with self.subTest(value=value):
+                state = self.store()
+                self.write_raw(state, value)
+                self.assertEqual(self.status(state, NOW), (None, None))
+                self.assertIs(google_limit.active_pause(state, NOW), False)
+        state = self.store()
+        self.write_raw(state, '{not json')
+        self.mark(state, NOW)
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+
+    def test_symlinked_store_fails_closed_and_refuses_writes(self):
+        state, other = self.store(), self.store()
+        self.mark(other, NOW, retry=DAY)
+        os.symlink(other / google_limit.FILE, state / google_limit.FILE)
+        self.assertEqual(self.status(state, NOW), (None, None))
+        self.assertIs(google_limit.active_pause(state, NOW), False)
+        with self.assertRaises(storage.StorageError):
+            self.mark(state, NOW + 1, number=3)
+        with self.assertRaises(storage.StorageError):
+            self.clear(state, NOW + 1)
+        self.assertEqual(self.status(other, NOW), ('quota', DAY))
+
+
+if __name__ == '__main__':
+    unittest.main()

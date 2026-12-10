@@ -1,0 +1,124 @@
+"""The Google AI plan pause: OpenCode reported a quota or ineligible-account failure, so `google-ai-plan` routes wait
+for Google's reset countdown (or one hour) until a live HTTP 200 clears it. A pause binds to one account, never
+shortens a still-valid pause of the same kind, and a cleared tombstone blocks older stale marks."""
+from runtime import continuity, routing, storage
+
+FILE = 'google-limit.json'
+LOCK = '.google-limit.lock'
+MIN_RESET = 300  # matches OpenCode's threshold separating burst retries from monthly or daily pauses
+FALLBACK = 3600  # Google omitted a usable countdown, or the account is ineligible
+MAX_PAUSE = 31 * 86400 + storage.CLOCK_MARGIN
+KINDS = ('quota', 'ineligible')
+PAUSE_FIELDS = {'version', 'cleared', 'kind', 'source', 'marked_at', 'until', 'observed_at_ms', 'event_id', 'binding'}
+CLEARED_FIELDS = {'version', 'cleared', 'observed_at_ms', 'event_id', 'binding'}
+PAIRS = (('quota', 'google'), ('quota', 'fallback'), ('ineligible', 'fallback'))
+
+
+def _binding(value):
+    if type(value) not in (tuple, list) or len(value) != 2 or not all(continuity._hex(part) for part in value):
+        raise ValueError('google_binding_invalid')
+    return list(value)
+
+
+def _observed(observed_at_ms, now):
+    if type(observed_at_ms) is not int or observed_at_ms <= 0 or observed_at_ms // 1000 > now:
+        raise ValueError('google_observed_invalid')
+    return observed_at_ms
+
+
+def _event(event_id):
+    if not continuity._hex(event_id):
+        raise ValueError('google_event_invalid')
+    return event_id
+
+
+def _stored(value):
+    """The record only when it has exactly the fields that `record` or `clear` write, else None."""
+    if type(value) is not dict or type(value.get('version')) is not int or value['version'] != 1:
+        return None
+    if type(value.get('binding')) is not list or len(value['binding']) != 2 \
+            or not all(continuity._hex(part) for part in value['binding']):
+        return None
+    observed = value.get('observed_at_ms')
+    if type(observed) is not int or observed <= 0 or not continuity._hex(value.get('event_id')):
+        return None
+    if set(value) == CLEARED_FIELDS and value.get('cleared') is True:
+        return value
+    if set(value) != PAUSE_FIELDS or value.get('cleared') is not False \
+            or (value.get('kind'), value.get('source')) not in PAIRS:
+        return None
+    marked, until = value.get('marked_at'), value.get('until')
+    if type(marked) is not int or type(until) is not int:
+        return None
+    span = until - marked
+    if value['source'] == 'google' and not MIN_RESET <= span <= MAX_PAUSE \
+            or value['source'] == 'fallback' and span != FALLBACK:
+        return None
+    return value
+
+
+def _read(state_dir, *, strict=False):
+    """The valid stored record, or None. Only `strict` callers see an unsafe store as an error."""
+    try:
+        return _stored(storage._read(state_dir / FILE))
+    except storage.StorageError as error:
+        if strict and str(error) == 'observation_store_unsafe':
+            raise
+        return None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _active(value, now):
+    return value is not None and value.get('cleared') is False and value['marked_at'] <= now < value['until']
+
+
+def active_pause(state_dir, now):
+    """Whether any unexpired pause is stored, whatever its binding. A local read only."""
+    return _active(_read(state_dir), now)
+
+
+def status(state_dir, now, *, binding):
+    """`('quota', seconds_left)` or `('ineligible', None)` for this binding's active pause, else `(None, None)`."""
+    value = _read(state_dir)
+    if binding is None or not _active(value, now) or type(binding) not in (tuple, list) \
+            or value['binding'] != list(binding):
+        return None, None
+    if value['kind'] == 'ineligible':
+        return 'ineligible', None
+    return 'quota', value['until'] - now
+
+
+def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_after_seconds=None):
+    """Publish a quota or ineligible failure and return the stored state. A stale or duplicate mark for the same
+    binding leaves the store unchanged and returns it."""
+    if kind not in KINDS:
+        raise ValueError('google_kind_invalid')
+    observed_at_ms, event_id, binding = _observed(observed_at_ms, now), _event(event_id), _binding(binding)
+    reset = kind == 'quota' and routing._amount(retry_after_seconds) and MIN_RESET <= retry_after_seconds <= MAX_PAUSE
+    duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK, 'fallback')
+    marked = observed_at_ms // 1000
+    value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
+                 observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
+    with storage._locked(state_dir / FILE, lock=LOCK) as path:
+        old = _read(state_dir, strict=True)
+        if old is not None and old['binding'] == binding:
+            if observed_at_ms <= old['observed_at_ms'] or event_id == old['event_id']:
+                return old
+            if _active(old, now) and old['kind'] == kind and old['until'] > value['until']:
+                value = dict(old, observed_at_ms=observed_at_ms, event_id=event_id)  # keep the longer deadline
+        storage._write(path, value)
+    return value
+
+
+def clear(state_dir, now, *, observed_at_ms, event_id, binding):
+    """Clear this binding's active pause after a newer live success. Return the tombstone, or None if nothing changed."""
+    observed_at_ms, event_id, binding = _observed(observed_at_ms, now), _event(event_id), _binding(binding)
+    with storage._locked(state_dir / FILE, lock=LOCK) as path:
+        old = _read(state_dir, strict=True)
+        if not _active(old, now) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
+                or event_id == old['event_id']:
+            return None
+        value = dict(version=1, cleared=True, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
+        storage._write(path, value)
+    return value
