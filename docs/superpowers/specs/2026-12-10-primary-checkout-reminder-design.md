@@ -1,4 +1,4 @@
-# Primary checkout note on the first edit
+# Primary checkout note on the edit tools
 
 ## Intent
 
@@ -9,100 +9,120 @@ work in a worktree". Today the agent hears it only at three moments: when
 
 On 2026-12-10 a `same-voice` session started in the primary checkout with a bug
 report, loaded only `systematic-debugging`, and edited ten files on `main`. None of
-the three moments happened, so no reminder reached it. Its first change was an `edit`
-call; a note there would have stopped the other edits.
+the three moments happened, so no reminder reached it.
 
-Some work in the primary checkout is legitimate: the user asking for it, the
-fast-forward after an agent merge, worktree cleanup, and reports and archives written
-by the plugin's scripts. The reminder must not fight those, and must not nag.
+The reminder must reach the agent before its first edit, and must not fight
+legitimate primary-checkout work: the user asking for it, the fast-forward after an
+agent merge, worktree cleanup, and reports and archives written by the plugin's
+scripts.
 
 ## Goals
 
-- The first completed file edit a session makes inside a project's primary checkout,
-  with that project's git workflow on, gets one `vibe-workflow:` note appended to its
-  tool result.
-- That session gets no second note from this trigger.
+- While a session's directory is inside a project's primary checkout and that
+  project's git workflow is on, the `edit`, `write` and `patch` tool descriptions
+  sent with each agent-loop request carry one `vibe-workflow:` note.
+- The note is gone from the next request once the session moves to a worktree, or
+  when the setting is off, skipped, not onboarded or invalid.
+- Subagent sessions get a variant that tells them to report to their parent instead
+  of creating worktrees.
+- `scripts/live_check.py --injection` proves the note reaches the model.
 
 ## Non-goals
 
 - No blocking and no permission prompt.
-- No standing system-prompt line (considered first, then replaced: it needed wording
-  exceptions for the plugin's own primary-checkout steps and repeats every request).
-- No `AGENTS.md` writes, no new setting or onboarding question, no upstream change.
-- File writes made through the shell (`cat >>`, `sed -i`, scripts) are not detected.
-- No change to `scripts/live_check.py`: its shell probe already proves the
-  `execute.after` path this note uses.
+- No note on shell, read or any other tool: the plugin's own primary-checkout steps
+  run through the shell or the worktree tool, so they never see it.
+- No detection of file writes made through the shell; this is a reminder, not a
+  guard.
+- No new setting or onboarding question. A separate opt-out from the worktree rule
+  (keeping pull request guidance) is a possible follow-up, not part of this change.
+- No `AGENTS.md` writes, no upstream change.
 
 ## Anti-goals
 
-- A note on read-only work, on the plugin's own shell-run primary-checkout steps, or
-  in a worktree.
-- More than one note per session from this trigger, apart from a plugin restart.
-- A slow or failing read that breaks or noticeably delays the tool result.
+- The note in sessions already in a worktree, or in projects without the git
+  workflow on.
+- A note that tells the agent to undo or discard anything.
+- A failing or slow read that breaks or noticeably delays the model request.
+- A stale note left on a tool description after the condition stops holding.
 
 ## Approaches
 
-1. **Note on the first file edit, once per session (chosen by the user).** Reuses the
-   existing `execute.after` hook and `appendNote`. Legitimate primary-checkout steps
-   run through the shell or the worktree tool, so they never trigger it; an explicit
-   user request is honored by the note's override sentence without repeated nagging.
-   Costs nothing until an edit happens. Fires one edit late, so the note says how to
-   recover.
-2. Standing line in the `context` hook. Arrives before the first edit, but repeats on
-   every request and needed exceptions for cleanup, fast-forward and scripts.
-   Replaced.
-3. Permission `evaluate` hook asking before edits. Declined: changes the advisory
-   stance, and shell writes bypass it.
-4. `session.instructions.entry`, a first-message note, or an `AGENTS.md` line:
-   experimental API, lost at compaction, or touches user files.
+1. **Note on the edit tools' descriptions, before the edit (chosen).** The `context`
+   hook already rewrites tool descriptions per request (`noteModel`,
+   `noteFrontendSkills`). The agent reads the note exactly when it is about to edit,
+   nothing has changed yet, and no exception wording is needed for shell-run steps.
+   Stateless: no per-session memory, so plugin copies per folder and restarts do not
+   matter. Cost: one note per request while the session sits in the primary checkout.
+2. Note appended to the first edit's result, once per session. Chosen first, then
+   dropped after an independent review (2026-12-10) found: the file has already
+   changed, and a `write` overwrite or `patch` delete cannot be undone by an edit;
+   "undo your own edit" invites `git checkout --` over the user's own changes; the
+   per-folder plugin copies each keep their own memory, so the instructed undo in
+   the primary checkout would re-trigger the note from the worktree's copy; several
+   edits in one turn all land before the note; subagents fan out into separate
+   worktrees.
+3. A standing system-prompt line. Reaches the agent first, but needs exception
+   wording for cleanup, fast-forward and scripts, because it applies to every
+   action.
+4. Permission `evaluate` hook asking before edits: changes the advisory stance,
+   declined. `session.instructions.entry`, a first-message note, or an `AGENTS.md`
+   line: experimental API, lost at compaction, or touches user files.
 
 ## Behavior
 
-- Trigger: `execute.after` with `status === "completed"` and tool `edit`, `write` or
-  `patch`. Failed calls changed nothing and get no note.
-- Edited paths: `input.path` for `edit` and `write`; for `patch`, every
-  `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` path in
-  `input.patchText`. Relative paths resolve against the session's directory (the
-  plugin location when the session cannot be read).
-- Condition, all of:
-  - the session has not had this note yet;
-  - the project's `git_workflow` state is `on`;
-  - at least one edited path lies in a checkout whose top folder is the project's
-    primary checkout (for a new or deleted file, its nearest existing parent folder
-    decides). A linked worktree, another repository or a path outside Git does not
-    count.
-- The note, exactly, with `<path>` the primary checkout's absolute path:
+- Trigger: the existing `context` hook, agent loop only. Compaction, title and
+  generate requests are untouched.
+- Tools: the entries `edit`, `write` and `patch` in `event.tools`, when present with a
+  string (or missing) `description`. Others are left alone.
+- Condition, in this order, stopping at the first that fails:
+  1. the project's `git_workflow` state is `on`, with a `project` path;
+  2. the session's directory (from the session record) resolves to a checkout whose
+     top folder is that `project` path; a subfolder counts; a linked worktree,
+     another repository or a path outside Git does not.
+- Note for a top-level session, exactly, with `<path>` the primary checkout's
+  absolute path:
 
-  > vibe-workflow: you just changed a file in the primary checkout (`<path>`). Your human
+  > vibe-workflow: this session is in the primary checkout (`<path>`). Your human
   > partner's declared preference, set during onboarding: do task work in a worktree,
-  > never in the primary checkout. Create a worktree, move this session into it, redo
-  > this change there, and undo only your own edit here. Never discard changes you did
-  > not make; if the checkout had other changes, tell your human partner. An explicit
-  > request from your human partner in this session overrides this.
+  > never in the primary checkout. Before you use this tool for task work, create a
+  > worktree with `worktree_create`, then move this session there with `session.move`
+  > in a call of its own; the move applies after that call returns. Untracked files
+  > such as `.env` and installed dependencies are not copied. If those tools are
+  > unavailable, ask your human partner. An explicit request from your human partner
+  > in this session overrides this.
 
-- Once per session: the session is remembered only when the note is actually
-  appended. Memory is in-process and bounded, so a plugin restart may warn once more.
-  Subagent sessions are separate sessions and get their own single note.
-- Fail-silent: any error or a read slower than a short deadline gives no note, and
-  the session stays un-warned so a later edit can still get it. The hook never throws.
+- Note for a session with a parent (a subagent), exactly:
+
+  > vibe-workflow: this session is in the primary checkout (`<path>`) and is a
+  > subagent. Do not create a worktree or move this session. Before you use this tool
+  > for task work, stop and report to your parent session that it is in the primary
+  > checkout, unless your instructions say to work here.
+
+- Every request rebuilds each description the way `noteFrontendSkills` does: drop
+  any paragraph that starts with `vibe-workflow: this session is in the primary
+  checkout (`, then append the current note when the condition holds. A failed or
+  timed-out decision still strips, so no stale note survives.
+- Fail-silent with a short deadline; the hook never throws. The note is decided
+  before any description is touched, then applied in one synchronous step.
 
 ## Constraints
 
 - Advisory only; never blocks.
-- Smallest change: reuse `registerAdvice`'s `execute.after` hook, `appendNote`, the
-  git-workflow settings read and `defaultCheckout`.
-- Skill files never mention superpowers.
+- Smallest change: reuse the `context` hook, the git-workflow settings read,
+  `defaultCheckout` and the session read that `src/session-titles.js` uses.
+- The note text never names superpowers.
 - The injected notes change, so `scripts/live_check.py --injection` runs as
-  `AGENTS.md` requires.
+  `AGENTS.md` requires, and its description probe gains this note.
 
 ## Left to the builder
 
-- The module's name and shape under `src/`, the deadline value, cache bounds and test
-  fixtures; `docs/development.md` and `PRODUCT.md` wording.
+- The module's name under `src/`, the deadline value, caching of checkout tops, test
+  fixtures, and `docs/development.md` and `PRODUCT.md` wording.
 
 ## Unverified until checked live
 
-- That an agent receiving the note moves to a worktree and carries its change over.
-- The exact tool names and input fields on every OpenCode V2 client; `edit`/`write`
-  with `path` and `patch` with `patchText` are taken from this machine's session
-  records.
+- That the `opencode run` session used by `--injection` exposes `edit`, `write` or
+  `patch` to the model.
+- That an agent reading the note creates a worktree before editing, and that a
+  subagent reports instead of moving.
