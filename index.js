@@ -697,7 +697,9 @@ export default {
         return result
       },
     }, security_review: saving("security_review"),
-    creative_tim_ui: { ...saving("creative_tim_ui"), inspect: creativeTim.inspect } }, (signal, allowFetch) =>
+    creative_tim_ui: { ...saving("creative_tim_ui"), inspect: creativeTim.inspect },
+    frontend_skills: { inspectCheckout: createProjectSettings(directory, "smart_router").inspectWithOthers,
+      inspectProject: securityReview.inspectWithOthers } }, (signal, allowFetch) =>
       runRouter(null, { directory, stateDir: state, signal, operation: "check_setup", allowFetch }),
     () => advice.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "guard_unavailable" },
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },

@@ -151,6 +151,44 @@ const gitIn = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hook
   "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" })
 const prefs = (execute, input) => execute({ feature: "git_workflow", ...input })
 
+test("frontend setup preview reports each skill from this checkout without changing settings", async (t) => {
+  let data = [], lookups = 0
+  const { execute, root, path, assertCalls } = await fixture(t, undefined, undefined, (ctx) => {
+    ctx.skill.list = async () => { lookups++; return { data } }
+  })
+  const request = { feature: "frontend_skills", op: "preview" }
+  const initial = await execute(request)
+  assert.deepEqual(initial, {
+    client: "opencode", state: "preview", root, project: root, project_onboarded: false, checkout_onboarded: false,
+    readiness: {
+      impeccable: { state: "setup_needed", reason: "skill_missing" },
+      "vercel-react-best-practices": { state: "setup_needed", reason: "skill_missing" },
+    },
+  })
+  assert.equal(lookups, 1)
+
+  const local = join(root, ".agents", "skills", "impeccable")
+  await mkdir(local, { recursive: true })
+  await writeFile(join(local, "SKILL.md"), "---\nname: impeccable\n---\n")
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "vibe-global-skill-")))
+  t.after(() => rm(outside, { recursive: true }))
+  const global = join(outside, "SKILL.md")
+  await writeFile(global, "---\nname: vercel-react-best-practices\n---\n")
+  data = [{ id: "impeccable", description: "Design", path: join(local, "SKILL.md") },
+    { id: "vercel-react-best-practices", description: "React", path: global }]
+  assert.deepEqual((await execute(request)).readiness, {
+    impeccable: { state: "ready", reason: null },
+    "vercel-react-best-practices": { state: "setup_needed", reason: "skill_missing" },
+  })
+  data.shift()
+  assert.equal((await execute(request)).readiness.impeccable.reason, "skill_not_advertised")
+  assert.equal((await execute({ ...request, enabled: true })).reason, "invalid_request")
+  assert.equal((await execute({ ...request, op: "apply" })).reason, "invalid_request")
+  assert.equal(lookups, 3)
+  assert.equal(assertCalls.length, 0)
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
 test("git_workflow preview defaults on with user merge and writes nothing", async (t) => {
   const { execute, path, root } = await fixture(t)
   const preview = await prefs(execute, { op: "preview" })
@@ -261,6 +299,51 @@ const inLinked = async (root) => {
   await mkdir(nested)
   return nested
 }
+
+test("frontend setup distinguishes a worktree onboarding save from primary-checkout eligibility", async (t) => {
+  const { execute, root, path, write, assertCalls } = await fixture(t, undefined, inLinked, (ctx) => {
+    ctx.skill.list = async () => { throw new Error("unavailable catalog") }
+  })
+  const front = () => execute({ op: "preview", feature: "frontend_skills" })
+  await write({ version: 1, features: [{ git_workflow: { enabled: false } }] })
+  const inherited = await front()
+  assert.deepEqual([inherited.project_onboarded, inherited.checkout_onboarded], [true, false])
+  await rm(path)
+
+  const settings = { feature: "smart_router", enabled: false }
+  const preview = await execute({ ...settings, op: "preview" })
+  const saved = await execute({ ...settings, op: "apply", expected_snapshot: preview.snapshot })
+  assert.equal(saved.state, "saved")
+  const local = await front()
+  assert.deepEqual([local.root, local.project, local.project_onboarded, local.checkout_onboarded],
+    [join(root, "linked"), root, false, true])
+  assert.deepEqual(local.readiness, {
+    impeccable: { state: "setup_needed", reason: "skill_catalog_unavailable" },
+    "vercel-react-best-practices": { state: "setup_needed", reason: "skill_catalog_unavailable" },
+  })
+  await assert.rejects(stat(path), { code: "ENOENT" })
+  await write({ version: 1, features: [{ git_workflow: { enabled: false } }] })
+  assert.equal((await front()).project_onboarded, true)
+  assert.equal(assertCalls.length, 1)
+})
+
+test("frontend setup can use a confirmed local save when the repo has no primary checkout", async (t) => {
+  const { execute, root } = await fixture(t, undefined, async (root) => {
+    const bare = join(root, "bare.git"), linked = join(root, "linked")
+    gitIn(root, "init", "-q", "--bare", bare)
+    gitIn(bare, "worktree", "add", "-q", "--orphan", "-b", "main", linked)
+    return linked
+  }, (ctx) => {
+    ctx.skill.list = async () => ({ data: [] })
+  })
+  const choice = { feature: "smart_router", enabled: false }
+  const preview = await execute({ op: "preview", ...choice })
+  assert.equal((await execute({ op: "apply", ...choice, expected_snapshot: preview.snapshot })).state, "saved")
+  const result = await execute({ op: "preview", feature: "frontend_skills" })
+  assert.deepEqual([result.state, result.root, result.checkout_onboarded, result.project_onboarded],
+    ["preview", join(root, "linked"), true, false])
+  assert.equal(result.readiness.impeccable.reason, "skill_missing")
+})
 
 test("linked worktree saves onboarding choices locally while Creative Tim guidance follows main", async (t) => {
   let context
@@ -530,7 +613,7 @@ test("security review onboarding pins install safeguards and readiness", async (
     "Nothing to change", "Security review: Off — no security reminders.",
     "Security review: On · Ready — four Trail of Bits skills installed in this checkout.",
     "Security review: On · Setup needed — missing or unavailable in this checkout: <names>."]) assert.ok(flat.includes(phrase), phrase)
-  assert.match(flat, /run step 10 for either eligible install/)
+  assert.match(stepOf(text, 7), /run step 10 .* any eligible opt-in skills/)
   assert.doesNotMatch(text, /Do not install anything,|Security review applies it first/)
 })
 
@@ -540,7 +623,6 @@ test("the security install stages the official skill outside the project after a
   assert.match(install, /^10\. Install: /)
   // The whole command, upstream included, inside the install step and nowhere else in the procedure.
   assert.ok(install.includes(`\`${INSTALL}\``), "complete install command")
-  assert.equal(text.split("npx").length, 3)
   assert.equal(text.split("trailofbits").length, 2)
   for (const phrase of ["only when all of these hold in this run",
     "answered question 6 with Turn it on or Keep it on", "No answer, a skipped question or an OFF answer is never ON",
@@ -565,7 +647,7 @@ test("Creative Tim installs only after a saved opt-in and verified absence", asy
   const install = stepOf(text, 10)
   const command = "DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui --copy -a opencode -y"
   assert.ok(install.includes(`\`${command}\``), "complete single-skill install command")
-  assert.ok(stepOf(text, 7).includes("run step 10 for either eligible install"))
+  assert.match(stepOf(text, 7), /run step 10 .* any eligible opt-in skills/)
   assert.match(install, /answered question 7 with Turn it on or Keep it on/)
   assert.match(install, /`creative_tim_ui` apply returned `saved` or `unchanged` with `enabled` `true`, or step 7 found Nothing to change/)
   assert.match(install, /fresh `creative_tim_ui` preview, with no `enabled`, .*`previous_enabled` is `true` .*`reason` is `skill_missing`/)

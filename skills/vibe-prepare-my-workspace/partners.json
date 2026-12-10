@@ -26,13 +26,15 @@
       "id": "impeccable",
       "why": "Design critique and polish for frontend work.",
       "docs": "https://github.com/pbakaus/impeccable",
-      "clients": {"opencode": {"kind": "skill", "name": "impeccable", "version_from": "frontmatter"}},
-      "upstream": {"type": "raw", "url": "https://raw.githubusercontent.com/pbakaus/impeccable/main/package.json"}
+      "scope": "project",
+      "clients": {"opencode": {"kind": "skill", "name": "impeccable"}},
+      "upstream": {"type": "presence"}
     },
     {
       "id": "vercel-react-best-practices",
       "why": "React and Next.js implementation and performance guidance.",
       "docs": "https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices",
+      "scope": "project",
       "clients": {"opencode": {"kind": "skill", "name": "vercel-react-best-practices"}},
       "upstream": {"type": "presence"}
     },

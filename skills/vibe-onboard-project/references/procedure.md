@@ -120,8 +120,10 @@ not a git repository, needs no move.
 1. Call `vibe_workflow_onboard` with `{"v":1,"op":"preview"}`. If blocked, explain
    the fixed reason and stop. Otherwise, before question 1, write the opening line
    with the preview's `project` and `client`:
-    **Project: <project>. Client: <client>. Up to seven short questions.** Add that the
+   **Project: <project>. Client: <client>. Up to seven short questions.** Add that the
    choices are saved in this checkout's settings file, the preview's `path`.
+   Say that onboarding sets up Impeccable and Vercel React Best Practices together
+   in this checkout, with native permission, and leaves their files out of Git.
    If you moved, stop before asking or saving unless the preview's `root` is the
    confirmed destination worktree.
    Their answers are the consent to save.
@@ -178,7 +180,7 @@ not a git repository, needs no move.
    **Nothing to change.** and keep the saved choices. If Git workflow readiness
    has reason `project_root_unavailable`, report its saved-local status from
     step 11. Report the saved Creative Tim choice and its workspace readiness from the preview used for question 7.
-     Then run step 10 for either eligible install and report fresh readiness before stopping.
+     Then run step 10 for the frontend pair and any eligible opt-in skills, and report fresh readiness before stopping.
    A yes to question 4 counts as a change, so it is never swallowed by that stop.
    Otherwise say what will be saved, in one plain line per change and not as a
    question, for example **Saving: Security review On, Smart Router On, Git workflow I merge them, cleanup on, Session titles On —
@@ -241,9 +243,26 @@ not a git repository, needs no move.
    back with the same `gh repo view` call and report one line: `GitHub auto-delete: turned on.`,
    or `GitHub auto-delete: not changed.` with the reported reason, or that it could not be
    verified. Never claim the change without the read-back.
-10. Install: check each feature independently. Optional project skills are
-    installed only in the current checkout and never added to Git. Skip all
-    installs if the user cancelled or native file-edit permission was denied.
+10. Install: check each feature independently. Project skills are
+     installed only in the current checkout and never added to Git. Skip all
+     installs if the user cancelled or native file-edit permission was denied.
+
+     **Frontend skills.** Set up Impeccable and Vercel React Best Practices as
+     part of completed onboarding, including Nothing to change. Require a
+     confirmed `saved` or `unchanged` settings result, or the Nothing to change
+     path in step 7. If any attempted settings save failed, skip frontend setup.
+     Call `vibe_workflow_onboard` with
+     `{"v":1,"op":"preview","feature":"frontend_skills"}`. This does not save a
+     setting. Require `state: "preview"`, `checkout_onboarded: true`, and the
+     same `root` and `project` confirmed in step 1. Install only the members whose
+     `readiness` entry has `state: "setup_needed"` and `reason: "skill_missing"`.
+     For a separate request to set up the pair, use the same preview from the
+     requested checkout, including the current checkout when none was named.
+     Require `state: "preview"`, `project_onboarded: true`, and a `root` that
+     matches that checkout. Do not use step 1, require a checkout-local save,
+     or apply a setting for this path. A choice saved only in a worktree
+     does not authorize standalone setup. Report both members' readiness even if
+     nothing is missing.
 
     **Security review.** Install only when all of these hold in this run:
    - The user answered question 6 with Turn it on or Keep it on. No answer, a skipped
@@ -272,14 +291,15 @@ not a git repository, needs no move.
     `ship_check` fallback is not consent. If the feature is not opted in,
     use the onboarding questions instead.
 
-    **Project setup procedure.** Use the exact physical `root` from the
-    preview. In Git, verify it is the current checkout's top level; never
+     **Project setup procedure.** Use the exact physical `root` from the
+     preview. For all Git checks in this procedure, clear inherited `GIT_*`
+     variables. In Git, verify `root` is the current checkout's top level; never
     substitute the primary checkout for a worktree. For both onboarding and
     checkout setup, require a fresh `setup_needed` readiness with
     `partner_skills_missing` for Security Review or `skill_missing` for
-    Creative Tim. Security Review uses only the four named skills present in
-    the preview's `missing` list. Before setup, require native permission for
-    the destination and any local Git exclusion write. Stop on denial or
+     Creative Tim and each frontend skill. Security Review uses only its four
+     named skills when present in the preview's `missing` list. Before setup,
+     require native permission for the destination and any local Git exclusion write. Stop on denial or
     unavailable permission. Confirm the user's
     absolute, resolved home and config roots and refuse any overlap with
     user-wide skill directories. Refuse if home or config resolves inside this
@@ -287,33 +307,47 @@ not a git repository, needs no move.
     Check `.agents/skills/<name>`, `.opencode/skills/<name>`, and
     `.claude/skills/<name>` in this checkout:
     do not replace an existing entry, even an empty directory or dangling
-    link. If either is present but readiness is not confirmed, report it.
+     link. If an entry is present but readiness is not confirmed, report it.
 
-    Create a new, empty private staging directory outside the project.
+     For each missing skill, create a new, empty private staging directory outside the project.
     Set the command's working directory to that staging directory and confirm
     with `pwd -P` before invoking the installer in the same shell call.
-    Use a known user/system installer with Node 22.20 or newer. Do not use the
-    target checkout's npm configuration, registry, executables, or scripts.
-    For that call, clear inherited `GIT_*` overrides and suppress system and
-    user Git configuration with `GIT_CONFIG_NOSYSTEM=1` and
-    `GIT_CONFIG_GLOBAL=/dev/null`. Set
-    `npm_config_registry=https://registry.npmjs.org` for the staging command
-    only. Fetch the latest version of the exact skill from the official
-    upstream repository:
+     Use a known user/system installer with Node 22.20 or newer. Prefix the
+     install command below with `env -i` and pass only a verified tool `PATH`
+     and these staging settings. Use staging paths for `HOME`, `TMPDIR`,
+     `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`,
+     `npm_config_cache`, and `npm_config_logs_dir`. Set `npm_config_userconfig`
+     and `npm_config_globalconfig` to distinct empty files in staging. Set
+     `npm_config_ignore_scripts=true` and
+     `npm_config_registry=https://registry.npmjs.org`. Suppress system and user
+     Git configuration with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`.
+     Do not use the target checkout's npm configuration, registry, executables,
+     or scripts. Fetch the latest version of the exact skill from the official
+     upstream repository:
 
     - Security Review, once per name in the fresh preview's `missing` list:
       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> --copy -a opencode -y`.
-    - Creative Tim UI:
-      `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui --copy -a opencode -y`.
+     - Creative Tim UI:
+       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/creativetimofficial/ui --skill creative-tim-ui --copy -a opencode -y`.
+     - Impeccable:
+       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/pbakaus/impeccable --skill impeccable --copy -a opencode -y`.
+     - Vercel React Best Practices:
+       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/vercel-labs/agent-skills --skill vercel-react-best-practices --copy -a opencode -y`.
 
     Before writing to the project, verify the staged skill is the named
     directory under `.agents/skills/`, with a regular `SKILL.md` declaring
     that name and no links, Git metadata, or special files in the tree. Never copy or run
     unrelated files. The staging lockfile stays in staging. In Git, refuse
     tracked or staged destinations; exclude the exact skill path locally before
-    copying, using the repository's `info/exclude` if it is not already ignored.
-    Preserve existing exclusions, resolve the exclude file via Git, refuse
-    symlinks, and verify the exclusion. Do not edit tracked ignore files.
+     copying, using the repository's `info/exclude` if it is not already ignored.
+     Verify the physical Git common directory belongs to this checkout: for a
+     linked worktree, check its registration and the backlink from its Git
+     directory. Require Git's resolved exclude path to be `info/exclude`
+     inside that common directory. Refuse symlinked path components and
+     existing exclude files that are nonregular, hardlinked, or owned by
+     another user. Preserve existing exclusions and verify the new one. Git
+     shares this local exclusion file among linked worktrees; the skill files
+     are copied only into `root`. Do not edit tracked ignore files.
     Recheck the root and destination, create the absent target directory
     exclusively, and copy only the verified skill tree. Copy `SKILL.md` last,
     so a partial copy does not count as installed. Never stage or commit the
@@ -321,9 +355,9 @@ not a git repository, needs no move.
     the failure and do not retry another way.
 
     After the attempt, preview again for that feature and report current
-    readiness in step 11. Preserve the saved choice on failure. If files exist
-    but OpenCode does not advertise Creative Tim, report that difference;
-    do not reinstall it. Delete only the temporary staging folder you created.
+     readiness in step 11. Preserve the saved choice on failure. If files exist
+     but OpenCode does not advertise Creative Tim or a frontend skill, report
+     that difference; do not reinstall it. Delete only the temporary staging folders you created.
 11. Report actual readiness, one line per feature, in the form
    **<Feature>: <state> — <detail>.** Use these lines, exactly:
    - Smart Router, `off`: Smart Router: Off — existing model selection.
@@ -341,7 +375,11 @@ not a git repository, needs no move.
    - Session titles, `setup_needed` with `events_unavailable`: Session titles: On · Setup needed — this OpenCode does not deliver session events.
    - Security review, `off`: Security review: Off — no security reminders.
    - Security review, `ready`: Security review: On · Ready — four Trail of Bits skills installed in this checkout.
-   - Security review, `setup_needed`: Security review: On · Setup needed — missing or unavailable in this checkout: <names>.
+    - Security review, `setup_needed`: Security review: On · Setup needed — missing or unavailable in this checkout: <names>.
+    - For each frontend skill, use its name (Impeccable or Vercel React Best Practices).
+      `ready`: **<Name>: Ready — OpenCode advertises the skill from this checkout.**
+      Otherwise: **<Name>: Setup needed — <reason>.** If onboarding ran in a
+      worktree, say that these untracked files do not carry to `main`.
 
     - Creative Tim UI, `off`: Creative Tim UI: Off — no Creative Tim requirement.
     - Creative Tim UI, `ready`: Creative Tim UI: On — OpenCode advertises the skill from this checkout; agent permissions still apply.
