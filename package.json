@@ -41,6 +41,7 @@
     "src/onboarding.js",
     "src/pr-advice.js",
     "src/advice.js",
+    "src/primary-checkout-note.js",
     "src/skill-advice.js",
     "src/merged-worktrees.js",
     "src/session-facts.js",
