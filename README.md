@@ -43,7 +43,7 @@
 
 A typo fix and a database migration don’t need the same model. When your agent
 hands off a task, Smart Router suggests a model and effort level from the
-Claude, ChatGPT, or OpenCode Go plan you already have.
+Claude, ChatGPT, Google AI, or OpenCode Go plan you already have.
 
 > Ask a subagent to review my staged changes for missing tests.
 
