@@ -148,8 +148,26 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
       await facts.gate
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
+    // Other checkouts of the repository: `facts.trees[path]` holds each one's branch, upstream and changed paths.
+    const tree = facts.trees?.[options?.cwd]
+    if (args[0] === "worktree") {
+      const sep = args.includes("-z") ? "\0" : "\n"
+      return (facts.worktreeList ?? []).map(({ path, branch }) =>
+        [`worktree ${path}`, "HEAD 0123456789abcdef", branch ? `branch refs/heads/${branch}` : "detached", ""].join(sep)).join(sep)
+    }
     if (args[0] === "status") await facts.statusGate
-    if (args[0] === "status") return gitStatus(facts, args)
+    if (args[0] === "status") return gitStatus(tree ?? facts, args)
+    if (tree && args[0] === "diff") return tree.changed.join("\0")
+    // `facts.onMain[path]`: the blob of that path on the local default branch; `tree.hashes[path]`: a checkout's copy.
+    if (args[0] === "rev-parse" && args.includes("--verify")) {
+      const blob = facts.onMain?.[args.at(-1).split(":").slice(1).join(":")]
+      if (!blob) throw Object.assign(Error("missing"), { code: facts.revParseCode ?? 1 })
+      return `${blob}\n`
+    }
+    if (args[0] === "hash-object") {
+      if (tree?.hashFail) throw Error("hash")
+      return `${tree?.hashes?.[args.at(-1)] ?? "new"}\n`
+    }
     if (args.includes("--git-common-dir")) {
       const common = facts.common?.[options?.cwd]
       if (!common) throw Error("not a repository")
@@ -376,6 +394,144 @@ test("a symlinked session directory reaches cell 5 through the primary checkout"
   await h.write(SPEC)
   await h.end()
   assert.equal(h.titles.get("ses_1"), "￻▰▰▰▰▰ Fix login flow")
+})
+
+// A task bound in the primary checkout on `main`, whose design and plan were copied into linked worktrees.
+function stuckOnMain(t, h, trees) {
+  h.facts.branch = "main"
+  const list = [{ path: h.root, branch: "main" }]
+  h.facts.trees = {}
+  for (const { branch, changed, files = [SPEC, PLAN], hashes, hashFail } of trees) {
+    const path = realpathSync(mkdtempSync(join(tmpdir(), "session-wt-")))
+    t.after(() => rmSync(path, { recursive: true, force: true }))
+    for (const file of files) {
+      mkdirSync(join(path, file, ".."), { recursive: true })
+      writeFileSync(join(path, file), "**Files:**\n- Modify: `a.js`, `b.js`\n")
+    }
+    list.push({ path, branch })
+    h.facts.trees[path] = { branch, upstream: true, changed, hashes, hashFail }
+  }
+  h.facts.worktreeList = list
+  mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
+  writeFileSync(join(h.root, PLAN), "**Files:**\n- Modify: `a.js`, `b.js`\n")
+  return list.slice(1).map(({ path }) => path)
+}
+const worktreeReads = (h) => h.calls.run.filter((call) => call[1] === "worktree").length
+
+test("a task stuck on the default branch follows its files into the one worktree that changed them", async (t) => {
+  const h = await host(t, { cleanup: true })
+  const [wt] = stuckOnMain(t, h, [{ branch: "feat/home", changed: [SPEC, PLAN, "a.js"] }])
+  await h.write(SPEC)
+  await h.write(PLAN)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▰▰▱▱ WAITING · Fix login flow")
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.top, wt)
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.plan, join(wt, PLAN))
+  h.facts.prs = { "feat/home": [{ state: "OPEN", title: "x" }] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▰▰▰▱ WAITING · Fix login flow")
+})
+
+test("a push from the worktree records its branch, so a merge after cleanup reaches cell 5", async (t) => {
+  const h = await host(t, { cleanup: true })
+  const [wt] = stuckOnMain(t, h, [{ branch: "feat/home", changed: [SPEC, PLAN] }])
+  await h.write(SPEC)
+  await h.write(PLAN)
+  await h.shell(`cd ${wt}; git push -u origin feat/home`)
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.remembered, "feat/home")
+  rmSync(wt, { recursive: true, force: true })
+  h.facts.prs = { "feat/home": [{ state: "MERGED", title: "x" }] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▰▰▰▰ Fix login flow")
+})
+
+test("an inherited copy, two owners, a default-branch worktree or a detached task checkout adopt nothing", async (t) => {
+  const same = { [SPEC]: "h1", [PLAN]: "h1" }
+  for (const { trees, onMain, detached } of [
+    { trees: [{ branch: "feat/other", changed: ["z.js"], hashes: same }], onMain: same },
+    { trees: [{ branch: "feat/a", changed: [SPEC] }, { branch: "feat/b", changed: [SPEC, PLAN] }] },
+    { trees: [{ branch: "main", changed: [SPEC] }] },
+    { trees: [{ branch: "feat/home", changed: [SPEC] }], detached: true }]) {
+    const h = await host(t)
+    stuckOnMain(t, h, trees)
+    h.facts.onMain = onMain
+    if (detached) h.facts.worktreeList[0].branch = null
+    await h.write(SPEC)
+    await h.end()
+    await h.shell("git push")
+    assert.equal(h.storage.data.get("session-titles/ses_1").task.top, h.root)
+    assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · Fix login flow")
+  }
+})
+
+test("an owned file moves while an inherited one stays, and a later spec write in the old checkout keeps the task", async (t) => {
+  const h = await host(t)
+  const [wt] = stuckOnMain(t, h, [{ branch: "feat/home", changed: [SPEC, "a.js"], hashes: { [PLAN]: "h1" } }])
+  h.facts.onMain = { [PLAN]: "h1" }
+  await h.write(SPEC)
+  await h.write(PLAN)
+  await h.end()
+  const task = h.storage.data.get("session-titles/ses_1").task
+  assert.deepEqual([task.top, task.spec, task.plan], [wt, join(wt, SPEC), join(h.root, PLAN)])
+  h.facts.common = { [h.root]: "/repo/.git", [wt]: "/repo/.git" }
+  const title = h.titles.get("ses_1")
+  await h.write(SPEC)
+  await settle()
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.top, wt)
+  assert.equal(h.titles.get("ses_1"), title)
+})
+
+test("a failed content read adopts nothing", async (t) => {
+  for (const setup of [(h) => { h.facts.revParseCode = 128 },
+    (h) => { h.facts.onMain = { [SPEC]: "h1" }; Object.values(h.facts.trees)[0].hashFail = true }]) {
+    const h = await host(t)
+    stuckOnMain(t, h, [{ branch: "feat/home", changed: [SPEC] }])
+    setup(h)
+    await h.write(SPEC)
+    await h.end()
+    assert.equal(h.storage.data.get("session-titles/ses_1").task.top, h.root)
+  }
+})
+
+test("editing a half-copied task's spec in its new worktree keeps the task", async (t) => {
+  const h = await host(t)
+  const [wt] = stuckOnMain(t, h, [{ branch: "feat/home", changed: [PLAN, "a.js"], hashes: { [SPEC]: "h1" } }])
+  h.facts.onMain = { [SPEC]: "h1" }
+  await h.write(SPEC)
+  await h.write(PLAN)
+  await h.end()
+  const task = h.storage.data.get("session-titles/ses_1").task
+  assert.deepEqual([task.top, task.spec, task.plan], [wt, join(h.root, SPEC), join(wt, PLAN)])
+  h.facts.common = { [h.root]: "/repo/.git", [wt]: "/repo/.git" }
+  const title = h.titles.get("ses_1")
+  await h.write(join(wt, SPEC))
+  await settle()
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.plan, join(wt, PLAN))
+  assert.equal(h.titles.get("ses_1"), title)
+})
+
+test("a push that moves the task saves the move even when no branch is read afterwards", async (t) => {
+  const h = await host(t)
+  const [wt] = stuckOnMain(t, h, [{ branch: "feat/home", changed: [SPEC] }])
+  await h.write(SPEC)
+  // The worktree list names its branch, but the status read after the move shows none (a transient failure).
+  h.facts.trees[wt].branch = null
+  await h.shell("git push")
+  assert.equal(h.storage.data.get("session-titles/ses_1").task.top, wt)
+})
+
+test("a task on a feature branch, or with a remembered branch, lists no worktrees", async (t) => {
+  const h = await host(t)
+  await h.write(SPEC)
+  await h.end()
+  await h.shell("git push")
+  assert.equal(worktreeReads(h), 0)
+  const g = await host(t)
+  await g.write(SPEC)
+  await g.end()
+  g.facts.branch = "main"
+  await g.end()
+  assert.equal(worktreeReads(g), 0, "remembered feat/x from the first turn end")
 })
 
 test("a primary-checkout task reaches cell 5 after the checkout returns to the default branch", async (t) => {
