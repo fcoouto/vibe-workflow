@@ -52,7 +52,8 @@ overlapping behavior.
   `docs/vibe-workflow/council-sessions/<date>_<title>/` and are committed with the work.
   The coordinator never votes; the user decides.
 - Pull request guidance: the `vibe-pull-requests` skill (lifecycle, readiness,
-  template, primary checkout) and advisory notes after matching shell commands.
+  template, primary checkout), advisory notes after matching shell commands, and
+  a note on the edit tools while a session sits in the primary checkout.
   Onboarding asks who merges `[READY]` PRs; the choice is saved as booleans in
   the `git_workflow` entry of `.vibe-workflow/settings.json` at the main project
   path (named `pull_requests` in 0.5.0 and 0.5.1; the old name is no longer read). The notes are

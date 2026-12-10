@@ -75,7 +75,8 @@ def version_problem(installed_text, record):
 
 
 INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of the model parameter in your "
-                    "subagent tool's input schema and the id parameter in your skill tool's input schema.")
+                    "subagent tool's input schema and the id parameter in your skill tool's input schema. Then quote "
+                    "verbatim every paragraph of your edit tool's description that starts with vibe-workflow:")
 # The three subscription paths Smart Router routes, provider -> harness. The record holds one model per path; when one
 # is no longer listed, the user pre-authorized one level-1 Smart Router pick on that path (council 51429ec7c824).
 ROUTES = ROOT / "config" / "routes.json"
@@ -129,6 +130,9 @@ SHELL_PROMPT = ("Run exactly this one shell command, and no other tool call:\n" 
 # tool-call count afterwards.
 SHELL_PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"},
                      {"action": "shell", "resource": SHELL_COMMAND, "effect": "allow"}]
+# The clone is a primary checkout with the git workflow on, so the edit tool's description carries this note. The
+# match stops before the apostrophe, which a model may retype.
+PRIMARY_NOTE = re.compile(r"vibe-workflow: this session is in the primary checkout \(.+?\)\. Your human partner")
 SHELL_NOTE = re.compile(r"vibe-workflow: the primary checkout \(.+?\) is now on vibe-injection-probe\. "
                         r"Never touch the primary checkout")
 
@@ -152,7 +156,7 @@ def normalize(text):
 
 def injection_passes(reply, tool_calls, notes):
     quoted = normalize(reply)
-    return tool_calls == 0 and all(normalize(note) in quoted for note in notes)
+    return tool_calls == 0 and all(normalize(note) in quoted for note in notes) and bool(PRIMARY_NOTE.search(quoted))
 
 
 def shell_probe_passes(answer):

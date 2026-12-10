@@ -170,6 +170,9 @@ class VersionTest(unittest.TestCase):
 
 SHELL_NOTE_TEXT = ("vibe-workflow: the primary checkout (/x/project) is now on vibe-injection-probe. Never touch "
                    "the primary checkout; tell the user, and do task work in a worktree.")
+# The edit-tool note as the clone (a primary checkout with the git workflow on) shows it.
+PRIMARY_NOTE_TEXT = ("vibe-workflow: this session is in the primary checkout (/x/project). Your human partner's "
+                     "declared preference, set during onboarding: do task work in a worktree.")
 SHELL_ANSWER = {"reply": SHELL_NOTE_TEXT, "tool_calls": 1,
                 "tools": [{"command": "git switch -c vibe-injection-probe", "output": "Switched\n" + SHELL_NOTE_TEXT}]}
 
@@ -186,8 +189,9 @@ class InjectionTest(unittest.TestCase):
 
     def test_passes_only_with_both_notes_and_no_tool_call(self):
         model_note, router_note = self.NOTES
-        quoted = ('"NEVER set this. ' + model_note + "\n " + router_note + '"').replace('"', '\\"')
+        quoted = ('"NEVER set this. ' + model_note + "\n " + router_note + '" ' + PRIMARY_NOTE_TEXT).replace('"', '\\"')
         self.assertTrue(live_check.injection_passes(quoted, 0, self.NOTES))
+        self.assertFalse(live_check.injection_passes(model_note + " " + router_note, 0, self.NOTES))
         self.assertFalse(live_check.injection_passes("NEVER set this. " + model_note, 0, self.NOTES))
         self.assertFalse(live_check.injection_passes(model_note + " " + router_note, 1, self.NOTES))
 
@@ -423,7 +427,7 @@ class PathTest(unittest.TestCase):
         self.configs.append((prompt, json.loads(config.read_text()) if config.exists() else None))
         if prompt == live_check.SHELL_PROMPT:
             return SHELL_ANSWER
-        return {"reply": " ".join(self.NOTES), "tool_calls": 0}
+        return {"reply": " ".join((*self.NOTES, PRIMARY_NOTE_TEXT)), "tool_calls": 0}
 
     def check(self, listed=RECORDED, picker=None, runner=None):
         picker = picker or mock.Mock(side_effect=AssertionError("no pick expected"))
@@ -542,6 +546,16 @@ class PathTest(unittest.TestCase):
 
         self.assertFalse(self.check(runner=router_only)["recorded"])
         self.assertIn("skill tool", live_check.INJECTION_PROMPT)
+
+    def test_injection_runs_also_require_the_edit_tool_note(self):
+        def without_edit_note(project, model, env, prompt=live_check.INJECTION_PROMPT):
+            if prompt == live_check.SHELL_PROMPT:
+                return SHELL_ANSWER
+            return {"reply": " ".join(self.NOTES), "tool_calls": 0}
+
+        self.assertTrue(self.check()["recorded"])
+        self.assertFalse(self.check(runner=without_edit_note)["recorded"])
+        self.assertIn("edit tool's description", live_check.INJECTION_PROMPT)
 
     def test_the_shell_probe_uses_the_claude_agent_path_model(self):
         self.check()
