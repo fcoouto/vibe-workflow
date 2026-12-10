@@ -1422,16 +1422,69 @@ test("a dropped reply is cleared at the root's next turn boundary", async (t) =>
   assert.equal(h.titles.get("ses_1"), quiet, "the dropped id no longer holds the label")
 })
 
-test("no request label before the first meter or for a task bound this turn", async (t) => {
+test("no title write during a new session's first turn, even with a request open", async (t) => {
   const h = await host(t)
   await h.write(SPEC)
   h.facts.active = ["ses_1"]
   await ask(h, "permission.asked", "per_1")
   assert.deepEqual(h.calls.update, [])
-  const g = await running(t)
-  await g.write(OTHER)
-  await ask(g, "permission.asked", "per_1")
-  assert.equal(g.titles.get("ses_1"), quiet)
+})
+
+test("a replacement task bound mid-turn shows its own meter at once, and requests label it", async (t) => {
+  const h = await running(t)
+  const reads = h.calls.run.length
+  await h.write(OTHER)
+  await settle()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
+  await ask(h, "form.created", "frm_1")
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · add cache")
+  await ask(h, "form.replied", "frm_1")
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
+  assert.equal(h.calls.run.length, reads, "no git or gh read")
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · add cache")
+})
+
+test("a replacement bound while a request is open shows WAITING with its own topic", async (t) => {
+  const h = await running(t)
+  await ask(h, "permission.asked", "per_1")
+  assert.equal(h.titles.get("ses_1"), waiting)
+  await h.write(OTHER)
+  await settle()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · add cache")
+})
+
+test("a replacement over a finished meter shows its meter at once", async (t) => {
+  const h = await host(t)
+  h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
+  await h.write(SPEC)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▰▰▰▰ Fix login flow")
+  h.facts.prs = {}
+  await h.start()
+  h.facts.active = ["ses_1"]
+  await h.write(OTHER)
+  await settle()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
+})
+
+test("a replacement waits for the turn end when the title was renamed before its first meter", async (t) => {
+  const h = await running(t)
+  const get = h.ctx.session.get
+  let reads = 0
+  // The bind reads the session once; the user renames the chat before the first-meter job reads it again.
+  h.ctx.session.get = async (input) => {
+    if (input.sessionID === "ses_1" && ++reads === 2) h.titles.set("ses_1", "My own name")
+    return get(input)
+  }
+  const updates = h.calls.update.length
+  await h.write(OTHER)
+  await settle()
+  assert.ok(reads >= 2)
+  assert.equal(h.titles.get("ses_1"), "My own name")
+  assert.equal(h.calls.update.length, updates)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "My own name")
 })
 
 test("a child-triggered evaluation does not clear pending requests", async (t) => {
@@ -2148,6 +2201,70 @@ test("a binding survives a restart through plugin storage", async (t) => {
   second.facts.changed = ["src/login.js"]
   await second.end()
   assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
+})
+
+test("an early first meter whose save was lost is not read as a rename after a restart", async (t) => {
+  const storage = memoryStorage()
+  const first = await host(t, { storage })
+  await first.write(SPEC)
+  await first.end()
+  await first.start()
+  first.facts.active = ["ses_1"]
+  // The record keeps the replacement's bind (fresh, old title) but not the bookkeeping after the early write.
+  const set = storage.set
+  let bound = false
+  storage.set = async (key, value) => { if (bound) return; bound = value.task.slug === "add cache"; return set(key, value) }
+  await first.write(OTHER)
+  await settle()
+  assert.equal(first.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
+  assert.equal(storage.data.get(KEY).task.fresh, true)
+  first.registered.close()
+  const second = await host(t, { storage, root: first.root })
+  second.titles.set("ses_1", "￻▰▱▱▱▱ add cache")
+  await second.end()
+  assert.equal(second.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · add cache")
+  assert.equal(storage.data.get(KEY).silenced, false)
+})
+
+test("a live meter without a stored task is not reset to one cell before the turn end", async (t) => {
+  const h = await host(t)
+  h.titles.set("ses_1", "￻▰▰▰▱▱ Fix login flow")
+  h.facts.active = ["ses_1"]
+  await h.write(SPEC)
+  await settle()
+  assert.deepEqual(h.calls.update, [])
+})
+
+test("a child's replacement spec uses the root title current on the root's queue", async (t) => {
+  const h = await running(t)
+  const get = h.ctx.session.get
+  let armed = true
+  h.ctx.session.get = async (input) => {
+    const info = await get(input)
+    // A relabel lands right after the child's route read the root.
+    if (armed && input.sessionID === "ses_1") { armed = false; h.titles.set("ses_1", waiting) }
+    return info
+  }
+  await h.write(OTHER, "child_1")
+  await settle()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
+})
+
+test("a child's replacement spec does not bind a root that left this folder while queued", async (t) => {
+  const h = await running(t)
+  const get = h.ctx.session.get
+  let reads = 0
+  // The first root read (ownership before queueing) still sees this folder; the queued re-read sees another.
+  h.ctx.session.get = async (input) => {
+    const info = await get(input)
+    if (input.sessionID === "ses_1" && ++reads >= 2) return { ...info, location: { directory: "/elsewhere" } }
+    return info
+  }
+  const before = h.titles.get("ses_1"), stored = structuredClone(h.storage.data.get(KEY))
+  await h.write(OTHER, "child_1")
+  await settle()
+  assert.equal(h.titles.get("ses_1"), before)
+  assert.deepEqual(h.storage.data.get(KEY), stored)
 })
 
 test("completion drops its binding and task silence survives a restart until rebind", async (t) => {

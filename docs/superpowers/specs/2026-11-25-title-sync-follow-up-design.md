@@ -95,7 +95,9 @@ recognizes as a new task starts a fresh meter and topic, without carrying the ol
 For example, a distinct spec starts a new task even if the old one went silent before completion was observed.
 The old completion need not be proved again. A plan can start a task when there is no active binding. Updating
 the same spec, attaching its plan, or adopting another checkout for that plan does not reset a rename.
-Keep the existing first-meter timing: a bind does not write a title during the tool call. Do not treat a rename
+Keep the existing first-meter timing: a bind does not write a title during the tool call (amended 2026-12-10: a
+replacement over this plugin's own meter gets its first meter right after the bind, on the session's queue; see
+`2026-12-10-title-sync-replacement-meter-design.md`). Do not treat a rename
 made after the new bind as belonging to the previous task.
 
 ### Turn titles off

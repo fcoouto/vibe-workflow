@@ -283,8 +283,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const before = admit(root, admitted.revision)
     const rootInfo = await read(root)
     if (await owns(rootInfo) !== true || !current(root, before)) return
-    await enqueue(root, () => {
-      if (current(sessionID, admitted)) return bind(root, path, directory, before, rootInfo)
+    // The root's title is read again on its own queue: a job ahead of this one may have changed it.
+    await enqueue(root, async () => {
+      if (!current(sessionID, admitted)) return
+      const fresh = await read(root)
+      if (await owns(fresh) === true && current(sessionID, admitted) && current(root, before)) {
+        return bind(root, path, directory, before, fresh)
+      }
     }, before)
   }
 
@@ -301,21 +306,49 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const adopt = found.kind === "plan" && held && held.top !== top && !held.plan && found.slug === held.slug &&
       await sameRepository(held.top, top)
     if (!current(sessionID, admitted)) return
-    let entry = sessions.get(sessionID)
+    let entry = sessions.get(sessionID), early = false
     if (!held || (found.kind === "spec" && held.spec !== file)) {
       cancelShellGrace(sessionID)
       const title = known.title ?? ""
-      const reused = held || finite(known.time?.idle) || (title.startsWith(MARK) && PREFIX.test(title))
+      const ours = title.startsWith(MARK) && PREFIX.test(title)
+      const reused = held || finite(known.time?.idle) || ours
       const task = { top, spec: found.kind === "spec" ? file : null, plan: found.kind === "plan" ? file : null,
         remembered: null, cells: 1, slug: found.slug, fresh: true, seen: null, bound: Date.now(),
         ...(reused && { resetFrom: title }) }
       entry = { task, last: null, silenced: false, diag: null }
       if (held) taskRevisions.set(entry, ++taskRevision)
+      // The old title is still this plugin's meter, so OpenCode's own first-turn title cannot race an early write.
+      // Without a known previous task, only a finished meter qualifies: a live one may be a task whose record was lost.
+      early = ours && (Boolean(held) || title.startsWith(`${MARK}▰▰▰▰▰ `))
     } else if (found.kind === "plan" && entry.task.top === top) entry.task.plan = file
     else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, remembered: null, seen: null }
     keep(sessionID, entry)
     await save(sessionID, entry, admitted)
+    // Queued, not awaited: this runs on the session's own queue, which is busy with this bind.
+    if (early) enqueue(sessionID, () => firstMeter(sessionID, entry, admitted), admitted)
   }
+
+  // A replacement task's first meter, written when it binds instead of at the turn end, so a long turn (approval
+  // questions answered with the question tool) does not keep showing the previous task. Skipped after a rename.
+  async function firstMeter(sessionID, entry, admitted) {
+    const task = entry.task
+    if (!task?.fresh || entry.silenced || !await on()) return
+    const info = await read(sessionID)
+    const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
+    if (await owns(info) !== true || !live() || !task.fresh || sentTitles.has(task) ||
+        (info.title ?? "") !== task.resetFrom) return
+    const next = compose(task.slug, 1, pending.get(sessionID)?.size > 0)
+    if (next !== info.title) await updateTitle(sessionID, entry, next, 1)
+    if (!live()) return
+    sentTitles.delete(task)
+    task.fresh = false
+    delete task.resetFrom
+    entry.last = next
+    await save(sessionID, entry, admitted)
+  }
+
+  // A first meter written for this task whose bookkeeping was lost (a move or restart right after the write).
+  const firstMeterOf = (task, title) => [false, true].some((waiting) => title === compose(task.slug, 1, waiting))
 
   async function sameRepository(a, b) {
     const [left, right] = await Promise.all([commonDir({ top: a, run }), commonDir({ top: b, run })])
@@ -771,7 +804,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const samePlan = planVersion(task) === version
     const cells = proof ? Math.max(task.cells, cellsFor({ ...proof, declared: samePlan ? proof.declared : [] })) : task.cells
     const reset = task.fresh && typeof task.resetFrom === "string"
-    const renamed = reset && title !== task.resetFrom
+    const renamed = reset && title !== task.resetFrom && !firstMeterOf(task, title)
     if (renamed || (entry.last !== null && !PREFIX.test(title))) {
       if (cells === 5) await retire(sessionID, entry, admitted)
       else {

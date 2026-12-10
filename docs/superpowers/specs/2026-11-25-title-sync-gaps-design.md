@@ -129,7 +129,8 @@ carries the new `location.directory`.
   running (rule of §3), so an idle session's `WAITING` is never removed by a stray reply.
 - `relabel(sessionID, waiting)`: no git or `gh` reads. It acts only when the feature is on, the session is a bound
   root this copy owns, not silenced, a meter was already written for this task (`entry.last` set and the task not
-  fresh, which also covers a replacement task bound in the current turn). It reads the title, applies the existing
+  fresh; a replacement task bound in the current turn qualifies once its bind-time first meter is written, see
+  `2026-12-10-title-sync-replacement-meter-design.md`). It reads the title, applies the existing
   silence rule, keeps the topic, writes `compose(topic, task.cells, waiting)` only if it differs, and saves `last`.
 - The pending set is cleared at the root's own turn start and turn end (a blocking request cannot outlive them),
   never by a child-triggered evaluation. Requests raised in child sessions are not tracked. A missed reply leaves
@@ -215,7 +216,8 @@ carries the new `location.directory`.
 
 Node ES modules, standard library only; advisory only (reads git, never writes it); tests first. Existing guarantees
 stay: one queue per session within a copy, nothing written after close, an unchanged turn writes nothing to storage,
-the title is not written at tool time for binding, child sessions never get their own meter, cells never go down.
+the title is not written at tool time for binding (amended 2026-12-10: a replacement over this plugin's own meter
+gets its first meter at bind), child sessions never get their own meter, cells never go down.
 No new background work: every new read happens on an event the plugin already receives.
 
 ## Proof expected
@@ -234,7 +236,7 @@ No new background work: every new read happens on an event the plugin already re
     child end that is the first event after a reload restores and wakes its stored root.
   - F2: ask → `WAITING` with no git reads; reply → removed while running; overlapping requests; cancel; an unmatched
     reply leaves an idle session's `WAITING`; a dropped reply keeps `WAITING` until the root's next boundary; no write
-    before the first meter or for a task bound this turn; the set is cleared at the root's turn boundaries and not by
+    before the first meter (a replacement bound this turn: see the 2026-12-10 amendment); the set is cleared at the root's turn boundaries and not by
     a child-triggered evaluation; a 17th request is ignored.
   - F3: a child busy for 11 minutes counts as running; a busy time 1 ms before the server start reads idle for the
     child and the root, and 1 ms after reads running; two copies registered at different times compute the same
