@@ -96,15 +96,16 @@ exactly as written, apart from the markers and the saved choice's place.
 ### 7. Creative Tim UI
 
 - Header: Creative Tim UI
-- Question: Use Creative Tim patterns whenever agents build or change UI/UX in this project?
-- Context: Agents load Creative Tim UI before designing or editing UI, even if they import no blocks. The project keeps its approved design tokens. Setup installs only the skill and leaves registries alone.
+- Question: Use Creative Tim's design guidelines as the foundation for UI work in this project?
+- Context: Agents build UI on Creative Tim's structure (spacing, type sizes, radius, component anatomy, motion) and keep this project's DESIGN.md for identity: your theme and tokens stay yours. Setup installs only the skill.
 - Choices:
-  - Leave it out (Default) — Do not require Creative Tim patterns.
-  - Turn it on — Require Creative Tim patterns and install the skill in this checkout if missing.
+  - Leave it out (Default) — Do not use Creative Tim's foundation.
+  - Turn it on — Build UI on Creative Tim's foundation and install the skill in this checkout if missing.
 - Choices when it is saved on:
-  - Keep it on (Current) — Keep requiring Creative Tim patterns and install the skill in this checkout if missing.
-  - Leave it out (Default) — Remove the project requirement.
+  - Keep it on (Current) — Keep building UI on Creative Tim's foundation and install the skill in this checkout if missing.
+  - Leave it out (Default) — Stop using Creative Tim's foundation.
 - When saved off, label the first choice Leave it out (Current, Default).
+- When the project already has UI (HTML, template, CSS or frontend source files outside dependency folders), add to Context: Existing screens change only when touched; ask for a one-time foundation pass (Impeccable's layout and typeset across the UI, then a DESIGN.md refresh) as project work.
 
 ## Steps
 

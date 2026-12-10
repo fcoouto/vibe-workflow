@@ -529,6 +529,11 @@ class PathTest(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()),
                          {"models": RECORDED, "version": "2.3.2", "verified": "2026-11-22"})
 
+    def test_the_parsed_creative_tim_note_is_the_whole_constant(self):
+        note = self.NOTES[3]
+        self.assertTrue(note.startswith("Vibe Workflow: This project uses Creative Tim as its UI foundation."), note)
+        self.assertTrue(note.endswith("Install nothing and configure no registry for it."), note)
+
     def test_existing_injection_runs_also_require_the_frontend_and_creative_tim_notes(self):
         def router_only(project, model, env, prompt=live_check.INJECTION_PROMPT):
             if prompt == live_check.SHELL_PROMPT:

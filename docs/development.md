@@ -1082,6 +1082,21 @@ within the first 8 KiB. Distinct competing files do not count as one skill.
 Creative Tim also requires an advertised native definition for that exact file.
 Onboarding's install procedure has not been observed live.
 
+Creative Tim on means runtime notes only (`src/skill-advice.js`): the skill
+parameter's context note, and post-load notes for `creative-tim-ui`, `impeccable`,
+brainstorming, planning, subagent-driven development and the readiness reviews.
+The project's `DESIGN.md`, tokens and named rules lead identity; Creative Tim leads
+structure (spacing, type sizes, radius, anatomy, density, motion). Agents read
+shadcn as a spec, from its `.md` docs page first. `npx shadcn view` and
+`npx shadcn docs` download and run the latest, unpinned shadcn package, so the
+note allows them only where running npm packages is allowed. Agents write the
+result in the project's own stack. They
+install nothing, configure no registry, never call Creative Tim's registry and
+never handle a key: on 2026-12-10 Creative Tim's site and registry answered every
+command-line client, and OpenCode's in-app browser, with a Cloudflare challenge
+(HTML 403) that both CLIs reported as an authorization failure. No project file
+gains Creative Tim content.
+
 Notes, as built (`src/skill-advice.js`, `src/pr-advice.js`). All four are advisory
 and gated on effective security review state in the main checkout, regardless of git
 workflow: explicitly on enables them, explicitly off disables them, and an older

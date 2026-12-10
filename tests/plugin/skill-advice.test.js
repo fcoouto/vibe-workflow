@@ -127,14 +127,41 @@ test("skillNote sends the ship check on review and final-review skills only when
   assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
 })
 
-test("Creative Tim opt-in reaches the UI implementer's brief and readiness review", async () => {
+test("Creative Tim opt-in sets the structural foundation and its readiness review", async () => {
   const { skillNote } = advisor(on, { creativeTimOn: async () => true })
-  assert.match(await skillNote("brainstorming"), /creative-tim-ui.*before.*UI/i)
-  assert.match(await skillNote("subagent-driven-development"), /each UI implementer.*creative-tim-ui/i)
+  for (const skill of ["brainstorming", "writing-plans"]) {
+    const note = await skillNote(skill)
+    assert.match(note, /Vibe Workflow: This project uses Creative Tim as its UI foundation\. Load creative-tim-ui before/)
+    assert.match(note, /Install nothing and configure no registry for it\./)
+  }
+  assert.match(await skillNote("subagent-driven-development"), /each UI implementer.*creative-tim-ui.*structural element/is)
+  for (const skill of ["creative-tim-ui", "impeccable", "superpowers:impeccable", "skills/creative-tim-ui"]) {
+    const note = await skillNote(skill)
+    assert.match(note, /^vibe-workflow: /)
+    assert.match(note, /Identity comes from the project.*DESIGN\.md.*named rules/s)
+    assert.match(note, /Structure comes from Creative Tim.*spacing.*motion/s)
+    assert.match(note, /ui\.shadcn\.com\/docs\/components\/<base>\/<item>\.md first/)
+    assert.match(note, /npx shadcn view @shadcn\/<item>.*npx shadcn docs <item>.*download and run the latest shadcn package.*only where running npm packages is allowed/s)
+    assert.match(note, /Never run shadcn init or add.*registry.*API key/s)
+    assert.match(note, /orange accent, never applies/)
+    assert.match(note, /Compose Creative Tim blocks from those parts, map its semantic roles/)
+    assert.match(note, /record it in DESIGN\.md through Impeccable's flow, asking first, without naming Creative Tim\.$/)
+  }
   for (const skill of ["requesting-code-review", "finishing-a-development-branch", "vibe-pull-requests"]) {
-    assert.match(await skillNote(skill), /creative-tim-ui.*implementing session.*pattern.*unverified/is)
+    assert.match(await skillNote(skill), /creative-tim-ui.*implementing session.*identity.*structure.*unverified/is)
   }
   assert.doesNotMatch(await advisor().skillNote("finishing-a-development-branch"), /Creative Tim/)
+})
+
+test("Creative Tim off, unreadable or failing adds no Creative Tim note to any skill", async () => {
+  for (const creativeTimOn of [async () => false, async () => { throw new Error("boom") }, async () => null]) {
+    const { skillNote } = advisor(on, { creativeTimOn })
+    assert.equal(await skillNote("creative-tim-ui"), null)
+    assert.equal(await skillNote("impeccable"), null)
+    for (const skill of ["brainstorming", "finishing-a-development-branch"]) {
+      assert.doesNotMatch((await skillNote(skill)) ?? "", /Creative Tim|creative-tim-ui|shadcn/)
+    }
+  }
 })
 
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
