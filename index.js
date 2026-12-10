@@ -9,7 +9,7 @@ import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { registerAdvice } from "./src/advice.js"
 import { defaultCheckout } from "./src/pr-advice.js"
-import { createPrimaryCheckoutNote, noteEditTools } from "./src/primary-checkout-note.js"
+import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
@@ -773,13 +773,11 @@ export default {
     }
     // Fail-silent: an event the host garbles costs this step its notes, never the step.
     await ctx.session.hook("context", async (event) => {
-      // First, so the slower router read below cannot delay it. Every request rebuilds the note, even on failure.
-      try {
-        if (!closed) {
-          const note = await editNote.note(event?.sessionID)
-          if (!closed) noteEditTools(event?.tools, note)
-        }
-      } catch {}
+      // Started first so it runs beside the reads below, and applied last, after every await, so no other request
+      // can touch the shared tool objects in between. A request without edit tools (read-only agents) reads nothing.
+      // Every request with them rebuilds the note, even when the decision fails.
+      let editDecision = null
+      try { if (!closed && hasEditTools(event?.tools)) editDecision = editNote.note(event.sessionID) } catch {}
       try {
         if (!closed && event?.tools?.skill?.input?.properties?.id) {
           const enabled = await creativeTimOn()
@@ -790,6 +788,12 @@ export default {
         if (closed) return
         const { state } = await inspectRouter()
         await noteModel(event, state === "on")
+      } catch {}
+      try {
+        if (editDecision) {
+          const note = await editDecision
+          if (!closed) noteEditTools(event.tools, note)
+        }
       } catch {}
     })
     // HTTP transport fallback; the websocket transport only reports through the event above.

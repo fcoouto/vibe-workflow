@@ -172,7 +172,10 @@ SHELL_NOTE_TEXT = ("vibe-workflow: the primary checkout (/x/project) is now on v
                    "the primary checkout; tell the user, and do task work in a worktree.")
 # The edit-tool note as the clone (a primary checkout with the git workflow on) shows it.
 PRIMARY_NOTE_TEXT = ("vibe-workflow: this session is in the primary checkout (/x/project). Your human partner's "
-                     "declared preference, set during onboarding: do task work in a worktree.")
+                     "declared preference, set during onboarding: do task work in a worktree, never in the primary "
+                     "checkout. Before you use this tool for task work, create a worktree with worktree_create, then "
+                     "move this session there with session.move in a call of its own. An explicit request from your "
+                     "human partner in this session overrides this.")
 SHELL_ANSWER = {"reply": SHELL_NOTE_TEXT, "tool_calls": 1,
                 "tools": [{"command": "git switch -c vibe-injection-probe", "output": "Switched\n" + SHELL_NOTE_TEXT}]}
 
@@ -192,6 +195,8 @@ class InjectionTest(unittest.TestCase):
         quoted = ('"NEVER set this. ' + model_note + "\n " + router_note + '" ' + PRIMARY_NOTE_TEXT).replace('"', '\\"')
         self.assertTrue(live_check.injection_passes(quoted, 0, self.NOTES))
         self.assertFalse(live_check.injection_passes(model_note + " " + router_note, 0, self.NOTES))
+        clipped = PRIMARY_NOTE_TEXT.split(" Before you use")[0]
+        self.assertFalse(live_check.injection_passes(model_note + " " + router_note + " " + clipped, 0, self.NOTES))
         self.assertFalse(live_check.injection_passes("NEVER set this. " + model_note, 0, self.NOTES))
         self.assertFalse(live_check.injection_passes(model_note + " " + router_note, 1, self.NOTES))
 

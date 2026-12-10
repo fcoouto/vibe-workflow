@@ -49,7 +49,8 @@ by one level-1 Smart Router pick on its path, reported with its paid-overflow st
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
 The user pre-authorized that pick (council `51429ec7c824_router-engine-required`). Picks are sticky: the
 record keeps the models used, so a weekly price change never swaps a working model. Each run's session is deleted afterwards
-(`--archived` only hides it). A model passes only when its reply contains all four notes verbatim and it
+(`--archived` only hides it). A model passes only when its reply contains all four description notes verbatim, the primary-checkout note from
+its start through its last sentence (so a clipped description fails), and it
 made no tool call. With git workflow also on, one more prompt on the `claude-agent` path's model
 runs exactly one `git switch -c vibe-injection-probe` in the clone, a primary checkout. It passes only when
 that is the session's single tool call, the `vibe-workflow:` primary-checkout note is in that call's result
@@ -225,8 +226,17 @@ report and archive scripts) are untouched, and shell writes are not covered: it 
 not a guard. A first version that appended a note to the first edit's result was dropped before
 it shipped: the file had already changed, "undo your edit" risked the user's own uncommitted
 changes, and each per-folder plugin copy kept its own once-only memory. `--injection` asks each
-model to quote the note from the clone, a primary checkout with the workflow on. Not observed:
-an agent creating a worktree because of it, or a subagent reporting to its parent.
+model to quote the note from the clone, a primary checkout with the workflow on, and fails a reply
+that lacks the note's last sentence, because `claude-agent` is known to cut long tool descriptions
+(see "Context instructions on claude-agent"). The decision starts beside the router reads and is
+applied after them, and a request without `edit`, `write` or `patch` (a read-only agent) reads
+nothing. Observed live (OpenCode 2.3.2, 10 December 2026, one `--prompt` run in a throwaway clone
+with git workflow on, on the default model, which reported itself as
+`google-ai-plan/gemini-4-hydrogen`): the model quoted the note verbatim from both the `edit` and
+the `write` descriptions. `--injection` could not run that day: the `opencode-go` provider listed no
+models, so model discovery timed out before any prompt. Not observed: delivery on `claude-agent`,
+`openai` or `opencode-go`, the `patch` tool, an agent creating a worktree because of the note, or a
+subagent reporting to its parent.
 
 ## Post-merge sweep: what is known
 

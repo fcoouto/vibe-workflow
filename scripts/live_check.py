@@ -131,8 +131,9 @@ SHELL_PROMPT = ("Run exactly this one shell command, and no other tool call:\n" 
 SHELL_PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"},
                      {"action": "shell", "resource": SHELL_COMMAND, "effect": "allow"}]
 # The clone is a primary checkout with the git workflow on, so the edit tool's description carries this note. The
-# match stops before the apostrophe, which a model may retype.
-PRIMARY_NOTE = re.compile(r"vibe-workflow: this session is in the primary checkout \(.+?\)\. Your human partner")
+# match skips the apostrophe, which a model may retype, and needs the note's end, so a clipped description fails.
+PRIMARY_NOTE = re.compile(r"vibe-workflow: this session is in the primary checkout \(.+?\)\. Your human partner.+?"
+                          r"worktree_create.+?session\.move.+?overrides this\.")
 SHELL_NOTE = re.compile(r"vibe-workflow: the primary checkout \(.+?\) is now on vibe-injection-probe\. "
                         r"Never touch the primary checkout")
 

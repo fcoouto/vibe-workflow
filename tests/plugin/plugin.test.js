@@ -2961,8 +2961,8 @@ async function editNoteFixture(t, { enabled = true } = {}) {
   await writeFile(join(root, ".vibe-workflow", "settings.json"),
     JSON.stringify({ version: 1, features: [{ git_workflow: { enabled } }] }))
   const h = host(root, { state_dir: join(root, "state") })
-  let record = null
-  h.ctx.session.get = async () => { if (record instanceof Error) throw record; return record }
+  let record = null, reads = 0
+  h.ctx.session.get = async () => { reads++; if (record instanceof Error) throw record; return record }
   const cleanup = await (await load()).setup(h.ctx)
   t.after(() => cleanup?.())
   const tools = { edit: { description: "Edit." }, write: { description: "Write." }, patch: { description: "Patch." } }
@@ -2971,7 +2971,7 @@ async function editNoteFixture(t, { enabled = true } = {}) {
     await h.hooks.get("context")(event ?? { sessionID: "ses_1", system: [], tools })
     return Object.fromEntries(Object.entries(tools).map(([name, entry]) => [name, entry.description]))
   }
-  return { root, linked, run, note: primaryCheckoutNote, setRecord: (value) => { record = value } }
+  return { root, linked, run, note: primaryCheckoutNote, countReads: () => { const start = reads; return () => reads - start } }
 }
 const editBare = { edit: "Edit.", write: "Write.", patch: "Patch." }
 const editNoted = (text) => ({ edit: `Edit.\n\n${text}`, write: `Write.\n\n${text}`, patch: `Patch.\n\n${text}` })
@@ -3004,4 +3004,11 @@ test("odd context events do not throw", async (t) => {
   await assert.doesNotReject(f.run(f.root, { event: {} }))
   await assert.doesNotReject(f.run(f.root, { event: { sessionID: "ses_1" } }))
   await assert.doesNotReject(f.run(new Error("gone")))
+})
+
+test("a request without edit tools reads no session", async (t) => {
+  const f = await editNoteFixture(t)
+  const counted = f.countReads()
+  await f.run(f.root, { event: { sessionID: "ses_1", system: [], tools: { bash: { description: "Run." } } } })
+  assert.equal(counted(), 0)
 })
