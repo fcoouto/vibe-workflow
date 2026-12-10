@@ -25,6 +25,12 @@ class GoogleLimitTest(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.root = Path(root.name).resolve()
+        # A frozen wall and monotonic clock. Only `race` moves them, so explicit-`now` tests never see a second boundary.
+        self.wall, self.mono = {'now': NOW}, {'now': 0.0}
+        patch = mock.patch.object(google_limit, 'time', SimpleNamespace(
+            time=lambda: self.wall['now'], monotonic=lambda: self.mono['now']))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def store(self):
         """A fresh private state directory."""
@@ -48,6 +54,36 @@ class GoogleLimitTest(unittest.TestCase):
         path = state / google_limit.FILE
         path.write_text(value if type(value) is str else json.dumps(value))
         path.chmod(0o600)
+
+    def race(self, state, *, delayed, holder_writes, wall_after=NOW, mono_after=0.0):
+        """Run `delayed` in a thread that starts while this thread holds the store lock. The thread reads the wall clock
+        before it blocks, which sets `read`. Then the holder writes `holder_writes(path)`, moves both clocks forward, and
+        releases the lock. Returns what `delayed` returned."""
+        read, outcome = threading.Event(), {}
+
+        def fake_time():
+            read.set()
+            return self.wall['now']
+
+        def run():
+            try:
+                outcome['value'] = delayed()
+            except Exception as error:  # surfaced below, in the test thread
+                outcome['error'] = error
+
+        with mock.patch.object(google_limit, 'time', SimpleNamespace(
+                time=fake_time, monotonic=lambda: self.mono['now'])):
+            with storage._locked(state / google_limit.FILE, lock=google_limit.LOCK) as path:
+                worker = threading.Thread(target=run)
+                worker.start()
+                read.wait(5)
+                holder_writes(path)
+                self.wall['now'], self.mono['now'] = wall_after, mono_after
+            worker.join(5)
+        self.assertFalse(worker.is_alive())
+        if 'error' in outcome:
+            raise outcome['error']
+        return outcome['value']
 
     def test_record_honors_google_reset_countdown_up_to_31_days(self):
         state = self.store()
@@ -207,37 +243,58 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
         self.assertEqual(self.status(state, NOW + 1), (None, None))
 
-    def race(self, state, *, delayed, holder_writes, clock_after_release):
-        """Run `delayed` in a thread that starts while this thread holds the lock. The clock reads NOW until the holder
-        moves it to `clock_after_release`, just before releasing. A writer that reads the clock only under the lock
-        blocks until then; one that read it earlier sees NOW."""
-        clock = {'now': NOW}
-        read = threading.Event()
+    def test_delayed_record_with_explicit_now_cannot_overwrite_newer_tombstone(self):
+        state = self.store()
+        self.mark(state, NOW - 10, retry=DAY)
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 1) * 1000, event_id=event(2),
+                         binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, tombstone),
+            wall_after=NOW + 1)
+        self.assertEqual(result, tombstone)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 1), (None, None))
 
-        def fake_time():
-            read.set()
-            return clock['now']
+    def test_delayed_clear_with_explicit_now_sees_newer_pause_after_lock_wait(self):
+        state = self.store()
+        newer = dict(version=1, cleared=False, kind='quota', source='google', marked_at=NOW + 1, until=NOW + 1 + DAY,
+                     observed_at_ms=(NOW + 1) * 1000, event_id=event(3), binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.clear(state, NOW, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
+                                               binding=BINDING),
+            holder_writes=lambda path: storage._write(path, newer),
+            wall_after=NOW + 2)
+        self.assertEqual(result, dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
+                                      binding=list(BINDING)))
+        self.assertEqual(self.status(state, NOW + 2), (None, None))
 
-        outcome = {}
+    def test_far_future_tombstone_is_rejected_after_lock_wait(self):
+        state = self.store()
+        far = dict(version=1, cleared=True, observed_at_ms=(NOW + 100) * 1000, event_id=event(2), binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, far),
+            wall_after=NOW + 1)
+        self.assertEqual(result['event_id'], event(5))
+        self.assertEqual(self.status(state, NOW), ('quota', 3600))
 
-        def run():
-            try:
-                outcome['value'] = delayed()
-            except Exception as error:  # surfaced below, in the test thread
-                outcome['error'] = error
-
-        with mock.patch.object(google_limit, 'time', SimpleNamespace(time=fake_time)):
-            with storage._locked(state / google_limit.FILE, lock=google_limit.LOCK) as path:
-                worker = threading.Thread(target=run)
-                worker.start()
-                read.wait(0.5)  # a clock read before the lock is taken would show up here
-                holder_writes(path)
-                clock['now'] = clock_after_release
-            worker.join(5)
-        self.assertFalse(worker.is_alive())
-        if 'error' in outcome:
-            raise outcome['error']
-        return outcome['value']
+    def test_lock_wait_advancing_only_monotonic_clock_counts_as_drift(self):
+        state = self.store()
+        tombstone = dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(2),
+                         binding=list(BINDING))
+        result = self.race(
+            state,
+            delayed=lambda: google_limit.record(state, NOW, kind='quota', observed_at_ms=NOW * 1000,
+                                                event_id=event(5), binding=BINDING),
+            holder_writes=lambda path: storage._write(path, tombstone),
+            wall_after=NOW, mono_after=2.0)
+        self.assertEqual(result, tombstone)
 
     def test_delayed_record_reads_fresh_clock_and_cannot_overwrite_newer_tombstone(self):
         state = self.store()
@@ -249,7 +306,7 @@ class GoogleLimitTest(unittest.TestCase):
             delayed=lambda: google_limit.record(state, None, kind='quota', observed_at_ms=NOW * 1000,
                                                 event_id=event(5), binding=BINDING),
             holder_writes=lambda path: storage._write(path, tombstone),
-            clock_after_release=NOW + 1)
+            wall_after=NOW + 1)
         self.assertEqual(result, tombstone)
         self.assertEqual(self.stored(state), tombstone)
         self.assertEqual(self.status(state, NOW + 1), (None, None))
@@ -263,7 +320,7 @@ class GoogleLimitTest(unittest.TestCase):
             delayed=lambda: google_limit.clear(state, None, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
                                                binding=BINDING),
             holder_writes=lambda path: storage._write(path, newer),
-            clock_after_release=NOW + 2)
+            wall_after=NOW + 2)
         self.assertEqual(result, dict(version=1, cleared=True, observed_at_ms=(NOW + 2) * 1000, event_id=event(4),
                                       binding=list(BINDING)))
         self.assertEqual(self.status(state, NOW + 2), (None, None))

@@ -1,6 +1,7 @@
 """The Google AI plan pause: OpenCode reported a quota or ineligible-account failure, so `google-ai-plan` routes wait
 for Google's reset countdown (or one hour) until a live HTTP 200 clears it. A pause binds to one account, never
 shortens a still-valid pause of the same kind, and a cleared tombstone blocks older stale marks."""
+from contextlib import contextmanager
 import time
 
 from runtime import continuity, routing, storage
@@ -34,10 +35,20 @@ def _event(event_id):
     return event_id
 
 
-def _instant(now):
-    """The explicit `now`, or the wall clock. Writers pass None and read it only after taking the lock, so a delayed
-    writer never judges a newer stored watermark against a stale clock."""
-    return int(time.time()) if now is None else now
+@contextmanager
+def _guarded(state_dir, now):
+    """The store lock, and the instant to judge stored watermarks against. An explicit `now` moves forward by however
+    many wall-clock seconds (or at least monotonic seconds) the lock wait took, so a writer that waited for a newer
+    writer never judges that writer's watermark as future. `now=None` reads the wall clock under the lock."""
+    entered = time.monotonic()
+    before = int(time.time())
+    with storage._locked(state_dir / FILE, lock=LOCK) as path:
+        after = int(time.time())
+        if now is None:
+            yield path, after
+        else:
+            waited = max(0, after - before, int(time.monotonic() - entered))
+            yield path, now + waited
 
 
 def _stored(value, now):
@@ -101,38 +112,36 @@ def status(state_dir, now, *, binding):
 
 
 def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_after_seconds=None):
-    """Publish a quota or ineligible failure and return the stored state. `now=None` reads the clock after taking the
-    lock. A stale or duplicate mark for the same binding leaves the store unchanged and returns it."""
+    """Publish a quota or ineligible failure and return the stored state. `now=None` reads the clock under the lock.
+    A stale or duplicate mark for the same binding leaves the store unchanged and returns it."""
     if kind not in KINDS:
         raise ValueError('google_kind_invalid')
     event_id, binding = _event(event_id), _binding(binding)
     reset = kind == 'quota' and routing._amount(retry_after_seconds) and MIN_RESET <= retry_after_seconds <= MAX_PAUSE
     duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK, 'fallback')
-    with storage._locked(state_dir / FILE, lock=LOCK) as path:
-        now = _instant(now)
-        observed_at_ms = _observed(observed_at_ms, now)
+    with _guarded(state_dir, now) as (path, current):
+        observed_at_ms = _observed(observed_at_ms, current)
         marked = observed_at_ms // 1000
         value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
                      observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
-        old = _read(state_dir, now, strict=True)
+        old = _read(state_dir, current, strict=True)
         if old is not None and old['binding'] == binding:
             if observed_at_ms <= old['observed_at_ms'] or event_id == old['event_id']:
                 return old
-            if _active(old, now) and old['kind'] == kind and old['until'] > value['until']:
+            if _active(old, current) and old['kind'] == kind and old['until'] > value['until']:
                 value = dict(old, observed_at_ms=observed_at_ms, event_id=event_id)  # keep the longer deadline
         storage._write(path, value)
     return value
 
 
 def clear(state_dir, now, *, observed_at_ms, event_id, binding):
-    """Clear this binding's active pause after a newer live success. `now=None` reads the clock after taking the lock.
+    """Clear this binding's active pause after a newer live success. `now=None` reads the clock under the lock.
     Return the tombstone, or None if nothing changed."""
     event_id, binding = _event(event_id), _binding(binding)
-    with storage._locked(state_dir / FILE, lock=LOCK) as path:
-        now = _instant(now)
-        observed_at_ms = _observed(observed_at_ms, now)
-        old = _read(state_dir, now, strict=True)
-        if not _active(old, now) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
+    with _guarded(state_dir, now) as (path, current):
+        observed_at_ms = _observed(observed_at_ms, current)
+        old = _read(state_dir, current, strict=True)
+        if not _active(old, current) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
                 or event_id == old['event_id']:
             return None
         value = dict(version=1, cleared=True, observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
