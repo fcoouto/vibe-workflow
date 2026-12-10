@@ -69,20 +69,6 @@ export async function commonDir({ top, run = defaultRun }) {
   } catch { return null }
 }
 
-// The checkouts of a repository, from any one of them: [{ path, branch }] with `branch` null when detached; null when
-// unreadable. NUL-separated, so a path with any character arrives as stored.
-export async function worktreesOf({ top, run = defaultRun }) {
-  try {
-    const out = await run("git", ["worktree", "list", "--porcelain", "-z"], { cwd: top, timeout: 2000 })
-    const trees = []
-    for (const field of out.split("\0")) {
-      if (field.startsWith("worktree ")) trees.push({ path: field.slice("worktree ".length), branch: null })
-      else if (field.startsWith("branch refs/heads/") && trees.length) trees.at(-1).branch = field.slice("branch refs/heads/".length)
-    }
-    return trees
-  } catch { return null }
-}
-
 // `seen` (a branch seen at an earlier turn end) is used only on positive evidence that the checkout no longer shows a
 // branch: the folder is gone (ENOENT) or a successful status read shows a detached head. A PR found through it counts
 // only when it was created at or after `bound`, so a reused branch name cannot credit a PR opened before the task.
