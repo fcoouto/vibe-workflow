@@ -1,6 +1,8 @@
 """The Google AI plan pause: OpenCode reported a quota or ineligible-account failure, so `google-ai-plan` routes wait
 for Google's reset countdown (or one hour) until a live HTTP 200 clears it. A pause binds to one account, never
 shortens a still-valid pause of the same kind, and a cleared tombstone blocks older stale marks."""
+import time
+
 from runtime import continuity, routing, storage
 
 FILE = 'google-limit.json'
@@ -30,6 +32,12 @@ def _event(event_id):
     if not continuity._hex(event_id):
         raise ValueError('google_event_invalid')
     return event_id
+
+
+def _instant(now):
+    """The explicit `now`, or the wall clock. Writers pass None and read it only after taking the lock, so a delayed
+    writer never judges a newer stored watermark against a stale clock."""
+    return int(time.time()) if now is None else now
 
 
 def _stored(value, now):
@@ -93,17 +101,19 @@ def status(state_dir, now, *, binding):
 
 
 def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_after_seconds=None):
-    """Publish a quota or ineligible failure and return the stored state. A stale or duplicate mark for the same
-    binding leaves the store unchanged and returns it."""
+    """Publish a quota or ineligible failure and return the stored state. `now=None` reads the clock after taking the
+    lock. A stale or duplicate mark for the same binding leaves the store unchanged and returns it."""
     if kind not in KINDS:
         raise ValueError('google_kind_invalid')
-    observed_at_ms, event_id, binding = _observed(observed_at_ms, now), _event(event_id), _binding(binding)
+    event_id, binding = _event(event_id), _binding(binding)
     reset = kind == 'quota' and routing._amount(retry_after_seconds) and MIN_RESET <= retry_after_seconds <= MAX_PAUSE
     duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK, 'fallback')
-    marked = observed_at_ms // 1000
-    value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
-                 observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
     with storage._locked(state_dir / FILE, lock=LOCK) as path:
+        now = _instant(now)
+        observed_at_ms = _observed(observed_at_ms, now)
+        marked = observed_at_ms // 1000
+        value = dict(version=1, cleared=False, kind=kind, source=source, marked_at=marked, until=marked + duration,
+                     observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
         old = _read(state_dir, now, strict=True)
         if old is not None and old['binding'] == binding:
             if observed_at_ms <= old['observed_at_ms'] or event_id == old['event_id']:
@@ -115,9 +125,12 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
 
 
 def clear(state_dir, now, *, observed_at_ms, event_id, binding):
-    """Clear this binding's active pause after a newer live success. Return the tombstone, or None if nothing changed."""
-    observed_at_ms, event_id, binding = _observed(observed_at_ms, now), _event(event_id), _binding(binding)
+    """Clear this binding's active pause after a newer live success. `now=None` reads the clock after taking the lock.
+    Return the tombstone, or None if nothing changed."""
+    event_id, binding = _event(event_id), _binding(binding)
     with storage._locked(state_dir / FILE, lock=LOCK) as path:
+        now = _instant(now)
+        observed_at_ms = _observed(observed_at_ms, now)
         old = _read(state_dir, now, strict=True)
         if not _active(old, now) or old['binding'] != binding or observed_at_ms <= old['observed_at_ms'] \
                 or event_id == old['event_id']:
