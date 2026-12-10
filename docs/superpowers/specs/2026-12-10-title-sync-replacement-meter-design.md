@@ -26,14 +26,25 @@ on the task is no longer fresh, so approval questions add and remove `WAITING` a
 
 ## Design
 
-- Trigger: `bind` replaces or starts a task (today's triggers, unchanged) and the title it read starts with the mark
-  and matches `PREFIX`.
+- Trigger: `bind` replaces or starts a task (today's triggers, unchanged), the title it read starts with the mark
+  and matches `PREFIX`, and either a previous task was known (memory or storage) or that title is a finished
+  five-cell meter. A live 1–4 cell meter with no known task may be a task whose record was evicted or lost; resetting
+  it to one cell mid-turn would make cells go down, so it keeps today's turn-end timing.
+- A child's spec write reads the root's title again on the root's queue before binding, so a title another queued
+  job changed is not stored as the stale `resetFrom` (which would skip the early write and silence the task).
 - After the bind is saved, queue one job on the session's own queue (not awaited by the tool hook). It reads the
   session again and writes only when all hold: Title Sync is on, this copy owns the session, the admission is
   current, the entry and task are unchanged, the task is still fresh, and the title still equals `task.resetFrom`
   (no rename since the bind; a rename keeps today's handling at turn end).
 - The write is `compose(task.slug, 1, open requests > 0)`. On success, the same bookkeeping as a turn-end first meter:
   `fresh = false`, drop `resetFrom`, set `last`, clear the sent-title receipt, save.
+- If the write lands but its bookkeeping is lost (a move or restart before the save), the stored task is still fresh
+  with the old `resetFrom`. At the turn end, a title that is exactly this task's first meter (`compose(slug, 1, ±)`)
+  counts as the plugin's own write, not a rename, so the task is not silenced.
+- An open request makes the first meter show `WAITING`, whichever task raised it: it is open, and `relabel` uses the
+  same rule. A missed reply keeps `WAITING` until the next turn boundary, as the gaps design already accepts.
+- A rename racing the write behaves like every other plugin write: one landing before the re-read wins; one landing
+  between the read and the write is overwritten (the window of one session read).
 - No git or `gh` reads, no timers, no polling. One session read and at most one title write per new task.
 - Everything else keeps today's timing: a brand-new session's first task, and a replacement whose old title is not a
   plugin meter (user renamed or removed the bar), still get their first meter at turn end.
@@ -62,6 +73,13 @@ on the task is no longer fresh, so approval questions add and remove `WAITING` a
   a brand-new session's first task still writes nothing during its first turn.
 - Spec sentences that state the old rule: `2026-11-25-title-sync-gaps-design.md` (relabel bullet) and
   `2026-11-25-title-sync-follow-up-design.md` ("Keep the existing first-meter timing").
+
+## Review
+
+One independent design review (another lab, planning level). Accepted and folded in above: lost bookkeeping after a
+move or restart, a child bind's stale root title, an evicted record's live meter, and the amended spec lines.
+Rejected: clearing open requests at bind (an open request is still open). The reviewer expected two existing tests
+(rename before the new meter; sent replacement after off-on) to break; both still pass unchanged.
 
 ## Validation
 
