@@ -47,6 +47,7 @@
     "src/session-titles.js",
     "src/council.js",
     "src/claude-limit-events.js",
+    "src/google-limit-events.js",
     "src/security-partners.js",
     "src/rating-reminder.js",
     "README.md",

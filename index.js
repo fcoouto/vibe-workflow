@@ -14,6 +14,7 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
+import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -363,6 +364,7 @@ export default {
       const setup = operation === "check_setup", council = operation === "council", pick = operation === "council_pick"
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
+      const googleMark = operation === "google_limit", googleClear = operation === "google_limit_clear"
       const fallback = () => council || pick || rate || claude || usage ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
@@ -385,6 +387,8 @@ export default {
           if (refresh) args.push("--refresh")
           if (mark) args.push("--chatgpt-limit")
           if (claude) args.push("--claude-limit")
+          if (googleMark) args.push("--google-limit")
+          if (googleClear) args.push("--google-limit-clear")
           if (council) args.push("--council-roster")
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
@@ -393,7 +397,8 @@ export default {
         } catch { resolve(fallback()); return }
         active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
-        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate ? 10000 : setup ? (allowFetch ? 10000 : 5000) : 60000)
+        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear ? 10000
+          : setup ? (allowFetch ? 10000 : 5000) : 60000)
         child.stdin.on("error", stop)
         child.stdout.on("data", (chunk) => {
           size += chunk.length
@@ -408,7 +413,7 @@ export default {
           signal?.removeEventListener("abort", stop)
           try {
             if (failed || code !== 0) throw Error()
-            if (refresh || mark || claude || usage) return resolve(null)
+            if (refresh || mark || claude || usage || googleMark || googleClear) return resolve(null)
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
             if (setup) {
               if (value.state === "ready" && value.reason === null) return resolve({ state: "ready", reason: null })
@@ -459,6 +464,9 @@ export default {
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
       enabled: async () => (await inspectRouter()).state === "on",
       probe: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "claude_limit" }) })
+    // Google AI plan pauses and recoveries; the worker's stop signal is the handler's own.
+    const googleLimit = createGoogleLimitHandler({ stateDir: state, enabled: async () => (await inspectRouter()).state === "on",
+      run: (operation, payload, signal) => runRouter(payload, { directory, stateDir: state, signal, operation }) })
     // OpenCode 2.2.6 ignores session.error with a warning; the step failure carries the error in data.
     if (ctx.event?.subscribe) (async () => {
       for await (const event of await ctx.event.subscribe({ types: ["session.step.failed"], signal: subscription.signal })) {
@@ -528,6 +536,8 @@ export default {
           }
         }
         if (list.length) {
+          // A limit this process just observed must be visible to this pick, even when its worker is still running.
+          await googleLimit.settle(signal)
           const { refresh, usage_refresh: usageRefresh, ...rest } = await runRouter(
             { ...own, models: list.map(({ name, ...entry }) => entry) },
             { directory, stateDir: state, signal, operation: "select" })
@@ -708,8 +718,12 @@ export default {
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
     await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], providers,
-      check: (entries, signal) => runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" }),
+      check: async (entries, signal) => {
+        await googleLimit.settle(signal)
+        return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })
+      },
       pick: async (entries, count, signal) => {
+        await googleLimit.settle(signal)
         const { refresh, ...rest } = await runRouter({ v: 1, count, models: entries },
           { directory, stateDir: state, signal, operation: "council_pick" })
         refreshLater(refresh)
@@ -785,11 +799,13 @@ export default {
         if (Buffer.concat(parts).toString("utf8").includes("subscription_sharing_usage_limit_exceeded")) markLimit()
       } catch {} finally { reader.cancel().catch(() => {}) }
     }, { providerID: "openai" })
+    await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })
     // The startup prune is queued behind any storage call; setup never waits for it.
     enqueue((op) => pruneStoredPicks(op, writes))
     return () => {
       closed = true
       subscription.abort()
+      googleLimit.close()
       advice.close()
       titles.close()
       notices.clear()
