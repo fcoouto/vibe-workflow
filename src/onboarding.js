@@ -41,11 +41,12 @@ const hasSavedChoice = ({ enabled, others }) => typeof enabled === "boolean" || 
 async function previewFrontendSkills(ctx, { inspectCheckout, inspectProject }) {
   const [checkout, primary] = await Promise.all([inspectCheckout(), inspectProject()])
   if (checkout.state === "blocked") return blocked(checkout.reason)
-  if (primary.state === "blocked") return blocked(primary.reason)
+  const projectResolved = primary.state !== "blocked"
+  if (!projectResolved && primary.reason !== "project_root_unavailable") return blocked(primary.reason)
   const { root, project } = checkout
-  if (primary.root !== project) return blocked("project_root_unavailable")
+  if (projectResolved && primary.root !== project) return blocked("project_root_unavailable")
   return { state: "preview", root, project, checkout_onboarded: hasSavedChoice(checkout),
-    project_onboarded: hasSavedChoice(primary), readiness: await frontendSkillsReadiness(ctx, root) }
+    project_onboarded: projectResolved && hasSavedChoice(primary), readiness: await frontendSkillsReadiness(ctx, root) }
 }
 
 export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {

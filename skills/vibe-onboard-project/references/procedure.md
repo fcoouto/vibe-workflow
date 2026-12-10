@@ -256,11 +256,13 @@ not a git repository, needs no move.
      setting. Require `state: "preview"`, `checkout_onboarded: true`, and the
      same `root` and `project` confirmed in step 1. Install only the members whose
      `readiness` entry has `state: "setup_needed"` and `reason: "skill_missing"`.
-     For a separate request to set up the pair in another checkout, use the same
-     preview from that checkout, require `project_onboarded: true` as well, and
-     match its `root` to the requested checkout. Do not apply a setting. A
-     blocked preview or a choice saved only in a different worktree cannot
-     authorize installs. Report both members' readiness even if nothing is missing.
+     For a separate request to set up the pair, use the same preview from the
+     requested checkout, including the current checkout when none was named.
+     Require `state: "preview"`, `project_onboarded: true`, and a `root` that
+     matches that checkout. Do not use step 1, require a checkout-local save,
+     or apply a setting for this path. A choice saved only in a worktree
+     does not authorize standalone setup. Report both members' readiness even if
+     nothing is missing.
 
     **Security review.** Install only when all of these hold in this run:
    - The user answered question 6 with Turn it on or Keep it on. No answer, a skipped
@@ -289,8 +291,9 @@ not a git repository, needs no move.
     `ship_check` fallback is not consent. If the feature is not opted in,
     use the onboarding questions instead.
 
-    **Project setup procedure.** Use the exact physical `root` from the
-    preview. In Git, verify it is the current checkout's top level; never
+     **Project setup procedure.** Use the exact physical `root` from the
+     preview. For all Git checks in this procedure, clear inherited `GIT_*`
+     variables. In Git, verify `root` is the current checkout's top level; never
     substitute the primary checkout for a worktree. For both onboarding and
     checkout setup, require a fresh `setup_needed` readiness with
     `partner_skills_missing` for Security Review or `skill_missing` for
@@ -309,14 +312,18 @@ not a git repository, needs no move.
      For each missing skill, create a new, empty private staging directory outside the project.
     Set the command's working directory to that staging directory and confirm
     with `pwd -P` before invoking the installer in the same shell call.
-    Use a known user/system installer with Node 22.20 or newer. Do not use the
-    target checkout's npm configuration, registry, executables, or scripts.
-    For that call, clear inherited `GIT_*` overrides and suppress system and
-    user Git configuration with `GIT_CONFIG_NOSYSTEM=1` and
-    `GIT_CONFIG_GLOBAL=/dev/null`. Set
-    `npm_config_registry=https://registry.npmjs.org` for the staging command
-    only. Fetch the latest version of the exact skill from the official
-    upstream repository:
+     Use a known user/system installer with Node 22.20 or newer. Prefix the
+     install command below with `env -i` and pass only a verified tool `PATH`
+     and these staging settings. Use staging paths for `HOME`, `TMPDIR`,
+     `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`,
+     `npm_config_cache`, and `npm_config_logs_dir`. Set `npm_config_userconfig`
+     and `npm_config_globalconfig` to distinct empty files in staging. Set
+     `npm_config_ignore_scripts=true` and
+     `npm_config_registry=https://registry.npmjs.org`. Suppress system and user
+     Git configuration with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`.
+     Do not use the target checkout's npm configuration, registry, executables,
+     or scripts. Fetch the latest version of the exact skill from the official
+     upstream repository:
 
     - Security Review, once per name in the fresh preview's `missing` list:
       `DISABLE_TELEMETRY=1 npx --yes skills@1.9.1 add https://github.com/trailofbits/skills --skill <name> --copy -a opencode -y`.
@@ -332,9 +339,15 @@ not a git repository, needs no move.
     that name and no links, Git metadata, or special files in the tree. Never copy or run
     unrelated files. The staging lockfile stays in staging. In Git, refuse
     tracked or staged destinations; exclude the exact skill path locally before
-    copying, using the repository's `info/exclude` if it is not already ignored.
-    Preserve existing exclusions, resolve the exclude file via Git, refuse
-    symlinks, and verify the exclusion. Do not edit tracked ignore files.
+     copying, using the repository's `info/exclude` if it is not already ignored.
+     Verify the physical Git common directory belongs to this checkout: for a
+     linked worktree, check its registration and the backlink from its Git
+     directory. Require Git's resolved exclude path to be `info/exclude`
+     inside that common directory. Refuse symlinked path components and
+     existing exclude files that are nonregular, hardlinked, or owned by
+     another user. Preserve existing exclusions and verify the new one. Git
+     shares this local exclusion file among linked worktrees; the skill files
+     are copied only into `root`. Do not edit tracked ignore files.
     Recheck the root and destination, create the absent target directory
     exclusively, and copy only the verified skill tree. Copy `SKILL.md` last,
     so a partial copy does not count as installed. Never stage or commit the

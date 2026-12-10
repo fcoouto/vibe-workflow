@@ -305,6 +305,11 @@ test("frontend setup distinguishes a worktree onboarding save from primary-check
     ctx.skill.list = async () => { throw new Error("unavailable catalog") }
   })
   const front = () => execute({ op: "preview", feature: "frontend_skills" })
+  await write({ version: 1, features: [{ git_workflow: { enabled: false } }] })
+  const inherited = await front()
+  assert.deepEqual([inherited.project_onboarded, inherited.checkout_onboarded], [true, false])
+  await rm(path)
+
   const settings = { feature: "smart_router", enabled: false }
   const preview = await execute({ ...settings, op: "preview" })
   const saved = await execute({ ...settings, op: "apply", expected_snapshot: preview.snapshot })
@@ -320,6 +325,24 @@ test("frontend setup distinguishes a worktree onboarding save from primary-check
   await write({ version: 1, features: [{ git_workflow: { enabled: false } }] })
   assert.equal((await front()).project_onboarded, true)
   assert.equal(assertCalls.length, 1)
+})
+
+test("frontend setup can use a confirmed local save when the repo has no primary checkout", async (t) => {
+  const { execute, root } = await fixture(t, undefined, async (root) => {
+    const bare = join(root, "bare.git"), linked = join(root, "linked")
+    gitIn(root, "init", "-q", "--bare", bare)
+    gitIn(bare, "worktree", "add", "-q", "--orphan", "-b", "main", linked)
+    return linked
+  }, (ctx) => {
+    ctx.skill.list = async () => ({ data: [] })
+  })
+  const choice = { feature: "smart_router", enabled: false }
+  const preview = await execute({ op: "preview", ...choice })
+  assert.equal((await execute({ op: "apply", ...choice, expected_snapshot: preview.snapshot })).state, "saved")
+  const result = await execute({ op: "preview", feature: "frontend_skills" })
+  assert.deepEqual([result.state, result.root, result.checkout_onboarded, result.project_onboarded],
+    ["preview", join(root, "linked"), true, false])
+  assert.equal(result.readiness.impeccable.reason, "skill_missing")
 })
 
 test("linked worktree saves onboarding choices locally while Creative Tim guidance follows main", async (t) => {
