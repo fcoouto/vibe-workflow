@@ -1,5 +1,14 @@
 # Title Sync: a task follows its design and plan into a worktree
 
+**Status: reverted (2026-12-10).** Shipped in #451, then removed in favour of prevention: the primary checkout
+reminder (`feat/primary-checkout-reminder`) puts a note on the edit tools while a chat sits in the primary checkout,
+telling the agent to create a worktree and move the chat there before it edits. When the agent follows it, the design
+is written in the worktree and the task binds there, so nothing needs to follow it. The follow logic (about 90 lines
+that inferred which worktree owned the task's files, with five review-found edge cases) only helped when the agent
+ignored that rule, and the approaches below never weighed that cost against prevention. Accepted consequence: if an
+agent still writes the design in the primary checkout and works elsewhere, the meter stays at "work started" for that
+task. Revisit only if that happens in practice despite the reminder.
+
 ## Problem
 
 In one chat the agent wrote a design and a plan with the write tool in the primary checkout (on `main`), created a
