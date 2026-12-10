@@ -285,7 +285,11 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (await owns(rootInfo) !== true || !current(root, before)) return
     // The root's title is read again on its own queue: a job ahead of this one may have changed it.
     await enqueue(root, async () => {
-      if (current(sessionID, admitted)) return bind(root, path, directory, before, await read(root))
+      if (!current(sessionID, admitted)) return
+      const fresh = await read(root)
+      if (await owns(fresh) === true && current(sessionID, admitted) && current(root, before)) {
+        return bind(root, path, directory, before, fresh)
+      }
     }, before)
   }
 
@@ -334,7 +338,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (await owns(info) !== true || !live() || !task.fresh || sentTitles.has(task) ||
         (info.title ?? "") !== task.resetFrom) return
     const next = compose(task.slug, 1, pending.get(sessionID)?.size > 0)
-    await updateTitle(sessionID, entry, next, 1)
+    if (next !== info.title) await updateTitle(sessionID, entry, next, 1)
     if (!live()) return
     sentTitles.delete(task)
     task.fresh = false

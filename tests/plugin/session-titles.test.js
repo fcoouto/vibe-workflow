@@ -2250,6 +2250,23 @@ test("a child's replacement spec uses the root title current on the root's queue
   assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ add cache")
 })
 
+test("a child's replacement spec does not bind a root that left this folder while queued", async (t) => {
+  const h = await running(t)
+  const get = h.ctx.session.get
+  let reads = 0
+  // The first root read (ownership before queueing) still sees this folder; the queued re-read sees another.
+  h.ctx.session.get = async (input) => {
+    const info = await get(input)
+    if (input.sessionID === "ses_1" && ++reads >= 2) return { ...info, location: { directory: "/elsewhere" } }
+    return info
+  }
+  const before = h.titles.get("ses_1"), stored = structuredClone(h.storage.data.get(KEY))
+  await h.write(OTHER, "child_1")
+  await settle()
+  assert.equal(h.titles.get("ses_1"), before)
+  assert.deepEqual(h.storage.data.get(KEY), stored)
+})
+
 test("completion drops its binding and task silence survives a restart until rebind", async (t) => {
   const storage = memoryStorage()
   const h = await host(t, { storage })
