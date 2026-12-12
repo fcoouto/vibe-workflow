@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -231,6 +232,34 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(b'{"plans": ["antigravity", "chatgpt"]}', state=other),
                          b'{"states":{"chatgpt":"failed","antigravity":"stored"}}\n')
         self.assertEqual(self.entered.read_text().splitlines(), ["entered", "agy"])
+
+    def test_a_worker_stopped_during_the_first_read_never_starts_the_second(self):
+        self.tool("agy", AGY % (sys.executable, str(self.entered),
+                                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))))
+        self.bind(self.state, "antigravity")
+        self.tool("codex", "#!%s\nimport time\nopen(%r, 'a').write('entered\\n')\ntime.sleep(60)\n"
+                  % (sys.executable, str(self.entered)))
+        worker = subprocess.Popen([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.state), "--usage-refresh"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  cwd=self.root, env=self.env)
+        try:
+            worker.stdin.write(b'{"plans": ["chatgpt", "antigravity"]}')
+            worker.stdin.close()
+            end = time.monotonic() + 20
+            while not self.entered.exists() and worker.poll() is None and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertEqual(self.entered.read_text().splitlines(), ["entered"])  # the fake `codex` is running
+            worker.send_signal(signal.SIGTERM)
+            out = worker.stdout.read()
+            self.assertEqual(worker.wait(20), 0)
+        finally:
+            worker.kill()
+            worker.wait(10)
+            worker.stdout.close()
+        self.assertEqual(out, b'{"states":{"chatgpt":"failed","antigravity":"failed"}}\n')
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered"])  # the fake `agy` never started
+        stored = json.loads((self.state / self.account.STORE_FILE).read_text())["antigravity"]
+        self.assertNotIn("antigravity_usage", stored)  # not even a start record
 
     def test_an_unbound_or_unsafe_state_answers_without_a_read(self):
         missing = self.root / "missing"

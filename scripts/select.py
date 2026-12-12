@@ -136,7 +136,8 @@ def _members(pairs):
 
 def usage_refresh(args, raw):
     """The internal usage reads: exactly `{"plans": [...]}` in, a nonempty list of distinct plan names, and no other
-    mode beside it; only each named plan's fixed state out. One plan's failed read never costs the other's."""
+    mode beside it; only each named plan's fixed state out. One plan's failed read never costs the other's, but once
+    the worker is told to stop, no further read starts: each remaining plan answers `failed`."""
     if len(raw) > MAX_BYTES or any(getattr(args, mode) for mode in OTHER_MODES):
         raise ValueError()
     request = json.loads(raw, object_pairs_hook=_members)
@@ -149,10 +150,12 @@ def usage_refresh(args, raw):
     states = {}
     for plan in USAGE_PLANS:
         if plan in plans:
-            try:
-                state = readers[plan](settings)
-            except Exception:
-                state = "failed"
+            state = "failed"
+            if not _cancelled:  # a read that swallowed the stop signal must not let the next one launch
+                try:
+                    state = readers[plan](settings)
+                except Exception:
+                    pass
             states[plan] = state if state in USAGE_STATES else "failed"
     return dict(states=states)
 
