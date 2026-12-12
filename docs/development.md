@@ -1032,13 +1032,13 @@ parser's reset horizon again when it is read. For the month, which has no stored
 
 Antigravity. The read runs `agy usage --json` (`runtime/plans/antigravity/agy.py`) under the same guard, bound,
 allowed environment and test-home refusal as the Codex read, and it has the same due rule as ChatGPT. It reads only
-the named windows: a `5h` window is stored as a `5h` meter and a `weekly` window as a `7d` meter, each with its exact
-reset. Buckets with the `3p-` id prefix are the `claude` group and `gemini-` buckets are `gemini-pro`. Per meter it
+the named windows: a `5h` window is stored as a `5h` meter and a `weekly` window as a `7d` meter, each with its reset in
+whole seconds. Buckets with the `3p-` id prefix are the `claude` group and `gemini-` buckets are `gemini-pro`. Per meter it
 stores only the used percentage, the earliest and latest read times, the reset, the duration and that the reset is
 discrete. The batch is stored under `antigravity_usage` in the Antigravity part of the account store, bound to the key
 and generation of the proved Antigravity record, and guarded by its own lock, `.antigravity-usage.lock`. Accepted
 limits, not guarantees: `agy` and the plugin are assumed to use the same Google account, and nothing checks it. When
-the plugin file lists several usable accounts, neither source is used. The `gemini-flash` group keeps the plugin-file
+the plugin file lists several usable accounts, neither source supplies ranking meters; the plugin file still gates quota across the usable accounts, as before. The `gemini-flash` group keeps the plugin-file
 reading, because `agy` does not list it. A plugin-file 5-hour meter alone no longer boosts; a 5-hour boost needs a
 fresh weekly sibling.
 
