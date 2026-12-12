@@ -310,6 +310,17 @@ class QuotaGateTest(unittest.TestCase):
         self.write(account(cache=quota("claude", 0, NOW + 3600), updated=NOW + 120))
         self.assertEqual(self.gate(CLAUDE), (None, None))
 
+    def test_mark_or_reset_beyond_eight_days_is_ignored(self):
+        day = 86400
+        self.write(account(marks={"claude": at(NOW + 9 * day)}))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        self.write(account(marks={"claude": at(NOW + 7 * day)}))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 7 * day))
+        self.write(account(cache=quota("claude", 0, NOW + 9 * day), updated=NOW - 60))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        self.write(account(cache=quota("claude", 0, NOW + 7 * day), updated=NOW - 60))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 7 * day))
+
     def test_group_of(self):
         self.assertEqual([antigravity.group_of(base) for base in (CLAUDE, NEON, FLASH, "mystery-1", None)],
                          ["claude", "gemini-pro", "gemini-flash", None, None])

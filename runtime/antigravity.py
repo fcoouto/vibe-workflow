@@ -24,6 +24,7 @@ LIMIT = 1 << 63  # the size bound on JSON numbers the reader keeps: far beyond a
 BILLING_UNVERIFIED = 'billing_unverified'
 EXHAUSTED = 'quota_exhausted'
 GEMINI_MARK = 'gemini-antigravity'  # the plugin's Gemini rate-limit key; `:<model>` scopes it to one model
+HORIZON = 8 * 86400  # a mark or reset further out than this is ignored, as if absent
 
 
 def split(model_id):
@@ -215,13 +216,16 @@ def _scopes(key, base, group):
 
 def _blocked(account, base, group, now):
     """The second a usable account is blocked for `base`'s group until, or None when it is not blocked: its earliest
-    future mark that applies, else its reset while a fresh cache shows the group at or below LOW."""
-    marks = [until for key, until in account.get('marks', {}).items() if until > now and _scopes(key, base, group)]
+    future mark that applies, else its reset while a fresh cache shows the group at or below LOW. Marks and resets
+    beyond HORIZON are ignored."""
+    marks = [until for key, until in account.get('marks', {}).items()
+             if now < until <= now + HORIZON and _scopes(key, base, group)]
     if marks:
         return min(marks)
     entry = account.get('quota', {}).get(group, {})
     fresh = account.get('updated_at') is not None and 0 <= now - account['updated_at'] <= FRESH
-    if fresh and entry.get('fraction') is not None and entry['fraction'] <= LOW and entry.get('reset_at', 0) > now:
+    if fresh and entry.get('fraction') is not None and entry['fraction'] <= LOW \
+            and now < entry.get('reset_at', 0) <= now + HORIZON:
         return entry['reset_at']
     return None
 
