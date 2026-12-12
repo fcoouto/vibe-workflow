@@ -1,6 +1,6 @@
 # Subscription Usage Balance
 
-**Status:** Known-pressure protection, starting thresholds, and [implementation plan](../plans/2026-11-26-subscription-usage-balance.md) approved, 26 November 2026. Implementation is authorized in the task worktree; activation is not.
+**Status:** Known-pressure protection, starting thresholds, and [implementation plan](../plans/2026-11-26-subscription-usage-balance.md) approved, 26 November 2026. Implementation is authorized in the task worktree; activation is not. Ranking guardrails superseded by [Quota-Weighted Price](2026-12-12-quota-weighted-price-design.md), 12 December 2026.
 
 **Basis:** [Council result](../../vibe-workflow/council-sessions/2026-11-26_subscription-usage-balance/result.md) and the Claude and Go exhaustion changes merged in [PR #406](https://github.com/fcoouto/vibe-workflow/pull/406). This draft supersedes the [earlier pace-band proposal](2026-11-20-subscription-usage-balancing-design.md) as the design under review, not as shipped behavior.
 
