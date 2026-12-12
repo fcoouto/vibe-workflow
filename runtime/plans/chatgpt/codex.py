@@ -13,27 +13,12 @@ import sys
 import time
 
 from runtime import processes as lifecycle, storage
+from runtime.processes import GUARD
 
 TIMEOUT = 5.0
 BUCKET = 'codex'  # the documented plan-wide limit ID; other buckets and slot names never name a scope
 BOOST_MINUTES = {300: '5h', 10_080: '7d'}  # the verified shapes; any other length only protects headroom
 MAX_MINUTES = 366 * 1440
-# The ranking read's guard: a short-lived parent of Codex, leader of its own process group. Its alarm kills that group
-# when the read's bound passes, whether or not the worker that started it is still alive. It never touches the pipes.
-# It outlives the worker's group SIGTERM, so a worker that dies before its SIGKILL leaves the deadline armed. The
-# handler is caught, not ignored: Codex starts with the default SIGTERM action, as without a guard. When its child
-# exits first, the alarm would die with the guard, so the guard, while it still leads the group, kills the group then
-# too: a helper the launcher left there cannot outlive the read. An answer already written stays in the pipe. A
-# descendant that left the group is out of its reach.
-GUARD = '''import os, signal, subprocess, sys
-signal.signal(signal.SIGTERM, lambda *args: None)
-signal.signal(signal.SIGALRM, lambda *args: os.killpg(0, signal.SIGKILL))
-signal.setitimer(signal.ITIMER_REAL, float(sys.argv[1]))
-code = subprocess.call(sys.argv[2:])
-if os.getpgrp() == os.getpid():
-    os.killpg(0, signal.SIGKILL)
-sys.exit(code)
-'''
 MAX_LINE = 256 << 10
 MAX_MESSAGES = 64
 ENV_ALLOWLIST = ('PATH', 'HOME', 'CODEX_HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR')

@@ -290,6 +290,9 @@ Reader in `runtime/antigravity.py`, called by the quota gate for this route only
 
 ### 5a. Ties and usage balancing
 
+**Status:** The meters in this section are amended by the [`agy` usage reader design](2026-12-12-agy-usage-reader-design.md),
+which adds named 5-hour and weekly readings for the `claude` and `gemini-pro` groups and makes the plugin-file 5-hour meter alone unable to boost.
+
 Today an exact tie is decided last by route name (`routing._cheapest_first`), and
 `opencode-antigravity-subscription` sorts before every other path. Because the same model has the
 same OpenRouter score and price on both plans, and both report `released: 0` where it applies,

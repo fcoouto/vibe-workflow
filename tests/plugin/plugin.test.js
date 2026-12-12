@@ -689,7 +689,7 @@ if "--usage-refresh" in sys.argv:
 elif "--refresh" in sys.argv:
     hold("refresh")
 elif "--check-setup" in sys.argv:
-    print('{"state":"ready","reason":null,"usage_refresh":true}')
+    print('{"state":"ready","reason":null,"usage_refresh":["chatgpt"]}')
 elif "--council-pick" in sys.argv or "--council-roster" in sys.argv:
     sys.stdin.read()
     pick = "--council-pick" in sys.argv
@@ -697,7 +697,7 @@ elif "--council-pick" in sys.argv or "--council-roster" in sys.argv:
                 paid_overflow="blocked") if pick else dict(provider="openai", id="gpt-x", status="ok", paid_overflow="blocked")
     print(json.dumps(dict(state="picked" if pick else "checked", reason="fewer_seats" if pick else None, seats=[seat],
                           excluded=[], attribution="x",
-                          usage_refresh=True, admission=False, reservation=False, spend_permit=False)))
+                          usage_refresh=["chatgpt"], admission=False, reservation=False, spend_permit=False)))
 else:
     sys.stdin.read()
     print(Path("answer.json").read_text())
@@ -716,7 +716,7 @@ const gone = (pid) => until(() => { try { process.kill(pid, 0); return false } c
 test("a due usage read starts one held child: picks never wait for it or expose it, and cleanup stops it", async () => {
   const f = await fixture(usageSelect)
   try {
-    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: true }))
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt"] }))
     const first = await f.execute()
     assert.ok(await until(async () => (await logged(f.root, "usage")).length === 1), "no usage child started")
     const second = await f.execute() // answered while the first child is still held open
@@ -729,7 +729,7 @@ test("a due usage read starts one held child: picks never wait for it or expose 
     const runs = await logged(f.root, "usage")
     assert.equal(runs.length, 1, "a second usage child started while the first was in flight")
     assert.deepEqual(runs[0].argv, ["--state-dir", join(f.root, "state"), "--usage-refresh"])
-    assert.equal(runs[0].stdin, "{}")
+    assert.equal(runs[0].stdin, '{"plans":["chatgpt"]}')
     assert.deepEqual(await logged(f.root, "refresh"), [])
     await f.cleanup()
     assert.ok(await gone(runs[0].pid), "cleanup left the usage child running")
@@ -740,7 +740,7 @@ test("a due usage read starts one held child: picks never wait for it or expose 
 test("a score refresh in flight does not block the usage read, and a finished read lets a later pick start the next", async () => {
   const f = await fixture(usageSelect)
   try {
-    await writeFile(join(f.root, "answer.json"), selectedWith({ refresh: { wanted: ["x"] }, usage_refresh: true }))
+    await writeFile(join(f.root, "answer.json"), selectedWith({ refresh: { wanted: ["x"] }, usage_refresh: ["chatgpt"] }))
     const result = await f.execute()
     assert.ok(!result.content.includes("refresh"))
     assert.ok(await until(async () => (await logged(f.root, "usage")).length === 1 && (await logged(f.root, "refresh")).length === 1))
@@ -761,10 +761,45 @@ test("a score refresh in flight does not block the usage read, and a finished re
   }
 })
 
-test("only an ordinary pick's exact true starts the usage read: not other values, a council or setup call, or a cancelled pick", async () => {
+test("an Antigravity read starts one child that is told its plan; no known plan or a child in flight starts none", async () => {
+  const f = await fixture(usageSelect)
+  try {
+    for (const value of [true, ["go"], []]) {
+      await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: value }))
+      const result = await f.execute()
+      assert.equal(JSON.parse(result.content).state, "selected")
+      assert.ok(!result.content.includes("usage_refresh"))
+    }
+    await pause(400)
+    assert.deepEqual(await logged(f.root, "usage"), [])
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["antigravity"] }))
+    const result = await f.execute()
+    assert.ok(!result.content.includes("usage_refresh"))
+    assert.ok(await until(async () => (await logged(f.root, "usage")).length === 1), "no usage child started")
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt"] }))
+    await f.execute() // a second request while the first child is still held open
+    await pause(300)
+    const runs = await logged(f.root, "usage")
+    assert.equal(runs.length, 1, "a second usage child started while the first was in flight")
+    assert.deepEqual(runs[0].argv, ["--state-dir", join(f.root, "state"), "--usage-refresh"])
+    assert.equal(runs[0].stdin, '{"plans":["antigravity"]}')
+    await writeFile(join(f.root, "usage-release"), "")
+    assert.ok(await gone(runs[0].pid))
+    await pause(100) // the close event has cleared the in-flight guard
+    // Both plans in one pick share one child: known names only, each once, in a fixed order.
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt", "go", "antigravity", "chatgpt", 1, null] }))
+    await f.execute()
+    assert.ok(await until(async () => (await logged(f.root, "usage")).length === 2), "one child for both plans did not start")
+    assert.equal((await logged(f.root, "usage"))[1].stdin, '{"plans":["antigravity","chatgpt"]}')
+    await pause(300)
+    assert.equal((await logged(f.root, "usage")).length, 2)
+  } finally { await writeFile(join(f.root, "usage-release"), ""); await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("only an ordinary pick's list of plans starts the usage read: not other values, a council or setup call, or a cancelled pick", async () => {
   const f = await fixture(usageSelect, listed(info()), { permission: { assert: async () => {} } })
   try {
-    for (const value of ["true", 1, {}, [true], null, false]) {
+    for (const value of ["true", "chatgpt", 1, {}, { plans: ["chatgpt"] }, [true], [["chatgpt"]], null, false, true]) {
       await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: value }))
       const result = await f.execute()
       assert.equal(JSON.parse(result.content).state, "selected")
@@ -780,7 +815,7 @@ test("only an ordinary pick's exact true starts the usage read: not other values
     const preview = JSON.parse((await f.h.tools.get("vibe_workflow_onboard").execute({ v: 1, op: "preview" }, invocation)).content)
     assert.equal(preview.readiness.state, "ready")
     assert.ok(!JSON.stringify(preview).includes("usage_refresh"))
-    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: true }))
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt"] }))
     const cancelled = new AbortController()
     cancelled.abort()
     assert.equal(JSON.parse((await f.execute(cancelled.signal)).content).state, "blocked")
@@ -805,7 +840,7 @@ test("a pick cancelled while its selector runs starts no usage read, and no read
   assert.notEqual(slow, usageSelect)
   const f = await fixture(slow)
   try {
-    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: true }))
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt"] }))
     const controller = new AbortController()
     const pending = f.execute(controller.signal)
     assert.ok(await until(() => readFile(join(f.root, "select-started")).then(() => true, () => false)))
@@ -829,7 +864,7 @@ test("a usage read that outlives its bound is stopped at 15 seconds and not retr
   }
   const f = await fixture(usageSelect)
   try {
-    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: true }))
+    await writeFile(join(f.root, "answer.json"), selectedWith({ usage_refresh: ["chatgpt"] }))
     await f.execute()
     assert.ok(await until(async () => (await logged(f.root, "usage")).length === 1))
     assert.equal(typeof stopRead, "function")

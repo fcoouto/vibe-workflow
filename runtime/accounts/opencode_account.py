@@ -41,7 +41,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from runtime.plans.antigravity import route as antigravity
+from runtime.plans.antigravity import agy, route as antigravity
 from runtime.plans.chatgpt import limit as chatgpt_limit, codex as codex_reset
 from runtime.plans.claude import usage as claude_usage
 from runtime.accounts import continuity, routing_observations as observations, subscription_billing
@@ -327,6 +327,8 @@ def _storable(value):
                 part['go_quota'] = usage_balance.storable_ranking(part['go_quota'])
             if 'chatgpt_usage' in part:
                 part['chatgpt_usage'] = _storable_usage(part['chatgpt_usage'])
+            if agy.FIELD in part:
+                part[agy.FIELD] = _storable_usage(part[agy.FIELD])
     return kept
 
 
@@ -452,8 +454,9 @@ def ranking_meters(settings_path, route, now, *, marker):
         return {}
     if name == 'claude':
         return claude_usage.ranking_meters(settings_path, route, now, native=record.get('native'))
-    if name == 'antigravity':  # the plugin's own cache, read bounded and never written
-        return antigravity.meters(antigravity.read_pool(antigravity.accounts_path(os.environ)), route, now)
+    if name == 'antigravity':
+        pool = antigravity.read_pool(antigravity.accounts_path(os.environ))
+        return agy.meters(part.get(agy.FIELD), record, pool, route, now) or antigravity.meters(pool, route, now)
     if name == 'chatgpt':  # only the Codex batch stored for this binding; never a Go-shaped field
         usage = _usage(part, record)
         return usage_balance.batch_meters(usage.get('ranking'), now=now,

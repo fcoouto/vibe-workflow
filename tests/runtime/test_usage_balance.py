@@ -72,8 +72,9 @@ class UsageBalanceTest(unittest.TestCase):
         self.assertAlmostEqual(score('claude', {'5h': meter(0, 5, 5), '7d': meter(0, 168, 168)}), 1)
         self.assertAlmostEqual(score('claude', {'7d': meter(90.01, 2, 168)}), 1)
 
-    def test_antigravity_needs_no_sibling(self):
-        self.assertAlmostEqual(score('antigravity', {'5h': meter(20, 2, 5)}), 0.8 / 0.4)
+    def test_antigravity_five_hour_needs_a_weekly_sibling(self):
+        self.assertAlmostEqual(score('antigravity', {'5h': meter(20, 2, 5)}), 1)
+        self.assertAlmostEqual(score('antigravity', {'5h': meter(20, 2, 5), '7d': meter(30, 96, 168)}), 0.8 / 0.4)
         self.assertAlmostEqual(score('antigravity', {'5h': meter(91, 2, 5)}), 1)  # over 90% used: no boost
         self.assertIsNone(score('antigravity', {}))
         self.assertIsNone(score('chatgpt-alike', {'5h': meter(20, 2, 5)}))
