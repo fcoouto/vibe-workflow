@@ -1,5 +1,13 @@
 """The opencode-antigravity-auth plugin's models: effort lives in the model id, so the ids of one backend model fold
-into one route whose variants are the efforts on offer. Pure naming; no account, quota or network access."""
+into one route whose variants are the efforts on offer. The plugin's accounts file, read only for its quota cache and
+rate-limit marks, gates each quota group. No network access; the file is read, never written."""
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import stat
+
 from runtime import routing
 
 PATH = 'opencode-antigravity-subscription'
@@ -9,6 +17,13 @@ TIERED = 'tiered'
 PRIVATE = ('targets', 'members', 'home')
 # The pool carries several labs, so the creator comes from the backend id's leading token.
 CREATORS = (('claude-', 'anthropic'), ('gemini-', 'google'), ('gemma-', 'google'), ('gpt-oss-', 'openai'))
+FILE = 'antigravity-accounts.json'
+FRESH = 1800  # the plugin's default cache TTL: an older reading is no current evidence
+LOW = 0.10  # the plugin's soft guard skips an account at 90% used
+MAX_BYTES = 1 << 20
+BILLING_UNVERIFIED = 'billing_unverified'
+EXHAUSTED = 'quota_exhausted'
+GEMINI_MARK = 'gemini-antigravity'  # the plugin's Gemini rate-limit key; `:<model>` scopes it to one model
 
 
 def split(model_id):
@@ -70,3 +85,138 @@ def target(route, effort):
 def concrete(route):
     """Every concrete id folded into `route`; none for a route of another path."""
     return list(route.get('members', ()))
+
+
+def accounts_path(environ):
+    """The accounts file where the plugin's own `getConfigDir` keeps it: `OPENCODE_CONFIG_DIR`, else
+    `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`."""
+    config = environ.get('OPENCODE_CONFIG_DIR') or os.path.join(
+        environ.get('XDG_CONFIG_HOME') or os.path.join(environ.get('HOME') or str(Path.home()), '.config'), 'opencode')
+    return Path(config) / FILE
+
+
+def group_of(base):
+    """The plugin's quota group of a backend model: `claude`, `gemini-flash`, `gemini-pro`, or None."""
+    if type(base) is not str:
+        return None
+    if 'claude' in base:
+        return 'claude'
+    if 'gemini' in base:
+        return 'gemini-flash' if 'flash' in base else 'gemini-pro'
+    return None
+
+
+def _ms(value):
+    """Epoch milliseconds as whole seconds, or None."""
+    return int(value) // 1000 if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def _iso(value):
+    """An ISO-8601 instant that names a timezone, as whole epoch seconds, or None."""
+    if type(value) is not str:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+        return int(moment.timestamp()) if moment.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _flag(value):
+    return value if type(value) is bool else None
+
+
+def _quota(entry):
+    """One cached group's `fraction` (0..1) and `reset_at`, the reset being `remainingFractionResetTime` else
+    `resetTime`. Only the valid fields are kept."""
+    if type(entry) is not dict:
+        return {}
+    fraction = entry.get('remainingFraction')
+    found = {}
+    if type(fraction) in (int, float) and math.isfinite(fraction) and 0 <= fraction <= 1:
+        found['fraction'] = fraction
+    reset = _iso(entry.get('remainingFractionResetTime'))
+    reset = _iso(entry.get('resetTime')) if reset is None else reset
+    if reset is not None:
+        found['reset_at'] = reset
+    return found
+
+
+def _record(raw):
+    """The only fields the gate reads from one account; anything malformed is None or absent."""
+    cached = raw.get('cachedQuota') if type(raw.get('cachedQuota')) is dict else {}
+    marks = raw.get('rateLimitResetTimes') if type(raw.get('rateLimitResetTimes')) is dict else {}
+    quota = {name: _quota(entry) for name, entry in cached.items()}
+    until = {key: _ms(value) for key, value in marks.items()}
+    return dict(enabled=_flag(raw.get('enabled')), verification_required=_flag(raw.get('verificationRequired')),
+                quota={name: kept for name, kept in quota.items() if kept},
+                updated_at=_ms(raw.get('cachedQuotaUpdatedAt')),
+                marks={key: seconds for key, seconds in until.items() if seconds is not None})
+
+
+def read_pool(path):
+    """Each account's gate fields from the plugin's accounts file, or None when the file is missing, unreadable,
+    a symlink or not a regular file, over MAX_BYTES, not JSON, or without an `accounts` list of objects."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+                return None
+            raw = source.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return None
+        value = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return None
+    accounts = value.get('accounts') if type(value) is dict else None
+    if type(accounts) is not list or not all(type(item) is dict for item in accounts):
+        return None
+    return [_record(item) for item in accounts]
+
+
+def _scopes(key, base, group):
+    """Whether the rate-limit mark `key` covers `base` in `group`: `claude` for Claude; for Gemini the whole family
+    (`gemini-antigravity`) or one model (`gemini-antigravity:<model>`) whose backend base is `base`. A model with or
+    without the `antigravity-` prefix counts, since the prefix the SDK sends is unverified."""
+    if key == 'claude':
+        return group == 'claude'
+    if group == 'claude' or not (key == GEMINI_MARK or key.startswith(GEMINI_MARK + ':')):
+        return False
+    if key == GEMINI_MARK:
+        return True
+    model = key[len(GEMINI_MARK) + 1:]
+    return base_of(model if model.startswith(PREFIX) else PREFIX + model) == base
+
+
+def _blocked(account, base, group, now):
+    """The second a usable account is blocked for `base`'s group until, or None when it is not blocked: its earliest
+    future mark that applies, else its reset while a fresh cache shows the group at or below LOW."""
+    marks = [until for key, until in account.get('marks', {}).items() if until > now and _scopes(key, base, group)]
+    if marks:
+        return min(marks)
+    entry = account.get('quota', {}).get(group, {})
+    fresh = account.get('updated_at') is not None and 0 <= now - account['updated_at'] <= FRESH
+    if fresh and entry.get('fraction') is not None and entry['fraction'] <= LOW and entry.get('reset_at', 0) > now:
+        return entry['reset_at']
+    return None
+
+
+def gate(pool, route, now):
+    """`(reason, seconds_left)` for `route`'s quota group. `billing_unverified` when the file reads with no usable
+    account; `quota_exhausted` when every usable account is blocked for the group, `seconds_left` to the earliest
+    reset; else `(None, None)`. Reads the route's `model_id` only; a missing pool (None) never blocks."""
+    if pool is None:
+        return None, None
+    usable = [account for account in pool if account.get('enabled') is not False
+              and account.get('verification_required') is not True]
+    if not usable:
+        return BILLING_UNVERIFIED, None
+    base = route.get('model_id')
+    group = group_of(base)
+    if group is None:
+        return None, None
+    resets = [_blocked(account, base, group, now) for account in usable]
+    if any(reset is None for reset in resets):
+        return None, None
+    return EXHAUSTED, min(resets) - now

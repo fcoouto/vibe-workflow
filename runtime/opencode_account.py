@@ -653,8 +653,8 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, c
 
 
 def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):
-    """Refuse confirmed exhaustion until reset. A Go, Claude or Google billing producer must still be current; ChatGPT
-    retains its separate limit mark."""
+    """Refuse confirmed exhaustion until reset. A Go, Claude, Google or Antigravity billing producer must still be
+    current; ChatGPT retains its separate limit mark."""
     name = family(route)
     if name in ('claude', 'go'):
         if route.get('pool') != POOLS[name]:
@@ -688,6 +688,13 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, ea
                                          binding=(found['key'], found['generation']) if found else None)
         return (EXHAUSTED, left) if kind == 'quota' else (BILLING_UNVERIFIED, None) if kind == 'ineligible' \
             else (None, None)
+    if name == 'antigravity':
+        if route.get('pool') != POOLS[name]:
+            return None, None
+        found = _account(settings_path, name, now)
+        if producer is not None and (found is None or _producer(name, found) != producer):
+            return BILLING_UNVERIFIED, None
+        return antigravity.gate(antigravity.read_pool(antigravity.accounts_path(os.environ)), route, now)
     if name == 'chatgpt':
         found = _account(settings_path, name, now)
         if producer is not None and (found is None or _producer(name, found) != producer):

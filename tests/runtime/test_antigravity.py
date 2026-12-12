@@ -1,5 +1,7 @@
 """Protect the Antigravity plugin fold: effort-in-id models become one route per backend model, scored by its own
 OpenRouter entry under its own lab."""
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -208,6 +210,157 @@ class UnrecognisedBaseTest(unittest.TestCase):
         item = found["mystery-2"]
         self.assertEqual((item["score"], item["score_source"], item["price"], pool["creators"][item["route"]]),
                          (66.0, "openrouter", routing.price(2, 8), "otherlab"))
+
+
+NOW = sel.NOW
+CLAUDE, NEON, CARBON, FLASH = "claude-opus-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"
+
+
+def quota(group, fraction, reset, *, key="resetTime"):
+    """One cached quota group, its reset `key` an instant in epoch seconds."""
+    return {group: {"remainingFraction": fraction, key: sel.iso(reset)}}
+
+
+def account(*, cache=None, updated=NOW - 60, marks=None, **extra):
+    """One plugin account: a cache `updated` at epoch seconds (None for none), and rate-limit marks in ms."""
+    record = dict(enabled=True, verificationRequired=False, cachedQuota={} if cache is None else cache,
+                  cachedQuotaUpdatedAt=None if updated is None else updated * 1000,
+                  rateLimitResetTimes={} if marks is None else marks)
+    return dict(record, **extra)
+
+
+def at(second):
+    return second * 1000
+
+
+class QuotaGateTest(unittest.TestCase):
+    """The plugin's accounts file gates each quota group; no account data beyond the gate's fields is kept."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.path = self.home / "antigravity-accounts.json"
+
+    def write(self, *accounts):
+        self.path.write_text(json.dumps(dict(version=4, activeIndex=0, accounts=list(accounts))))
+
+    def gate(self, base, now=NOW):
+        return antigravity.gate(antigravity.read_pool(self.path), dict(model_id=base), now)
+
+    def test_zero_usable_accounts_is_unverified(self):
+        self.write(account(enabled=False), account(verificationRequired=True))
+        self.assertEqual(self.gate(CLAUDE), ("billing_unverified", None))
+        self.write()
+        self.assertEqual(self.gate(CLAUDE), ("billing_unverified", None))
+
+    def test_missing_or_no_cache_not_blocked(self):
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        for cache in ({}, []):
+            with self.subTest(cache=cache):
+                self.write(account(cache=cache))
+                self.assertEqual(self.gate(CLAUDE), (None, None))
+        self.write(account(cache=quota("claude", 0, NOW + 3600), updated=NOW - 1801))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_fresh_low_blocks_group_only(self):
+        self.write(account(cache=quota("claude", 0.05, NOW + 3600)))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 3600))
+        self.assertEqual(self.gate(NEON), (None, None))
+        self.write(account(cache=quota("claude", 0.10, NOW + 3600)))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 3600))
+
+    def test_all_accounts_rule(self):
+        self.write(account(cache=quota("claude", 0.9, NOW + 3600)), account(cache=quota("claude", 0, NOW + 3000)))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        self.write(account(cache=quota("claude", 0, NOW + 3600)), account(cache=quota("claude", 0, NOW + 1800)))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 1800))
+        self.write(account(enabled=False, cache=quota("claude", 0.9, NOW + 100)),
+                   account(cache=quota("claude", 0, NOW + 3600)))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 3600))
+
+    def test_retry_precedence(self):
+        self.write(account(cache=quota("claude", 0.05, NOW + 3600), marks={"claude": at(NOW + 600)}))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 600))
+        both = {"claude": dict(remainingFraction=0.05, resetTime=sel.iso(NOW + 7200),
+                               remainingFractionResetTime=sel.iso(NOW + 3600))}
+        self.write(account(cache=both))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 3600))
+        self.write(account(cache=quota("claude", 0.05, NOW + 7200)))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 7200))
+
+    def test_marks(self):
+        stale = dict(cache=quota("claude", 0, NOW + 3600), updated=NOW - 1801, marks={"claude": at(NOW + 600)})
+        self.write(account(**stale))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 600))
+        self.assertEqual(self.gate(NEON), (None, None))
+        for mark in ("gemini-antigravity:antigravity-gemini-4-neon-high", "gemini-antigravity:gemini-4-neon-high"):
+            with self.subTest(mark=mark):
+                self.write(account(marks={mark: at(NOW + 600)}))
+                self.assertEqual(self.gate(NEON), ("quota_exhausted", 600))
+                self.assertEqual(self.gate(CARBON), (None, None))
+        self.write(account(marks={"gemini-antigravity": at(NOW + 600)}))
+        for base in (NEON, CARBON, FLASH):
+            self.assertEqual(self.gate(base), ("quota_exhausted", 600), base)
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        self.write(account(marks={"claude": at(NOW - 1)}))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_future_dated_cache_is_not_fresh(self):
+        self.write(account(cache=quota("claude", 0, NOW + 3600), updated=NOW + 120))
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_group_of(self):
+        self.assertEqual([antigravity.group_of(base) for base in (CLAUDE, NEON, FLASH, "mystery-1", None)],
+                         ["claude", "gemini-pro", "gemini-flash", None, None])
+
+    def test_read_pool_converts_units_and_keeps_only_gate_fields(self):
+        cache = {"claude": dict(remainingFraction=0.05, resetTime=sel.iso(NOW + 7200),
+                                remainingFractionResetTime=sel.iso(NOW + 3600))}
+        self.write(account(cache=cache, updated=NOW - 60, marks={"claude": at(NOW + 600)}))
+        self.assertEqual(antigravity.read_pool(self.path), [dict(
+            enabled=True, verification_required=False, updated_at=NOW - 60, marks={"claude": NOW + 600},
+            quota={"claude": dict(fraction=0.05, reset_at=NOW + 3600)})])
+
+    def test_read_pool_rejects_bad_files(self):
+        self.assertIsNone(antigravity.read_pool(self.home / "missing.json"))
+        target = self.home / "target.json"
+        target.write_text(json.dumps(dict(accounts=[])))
+        os.symlink(target, self.home / "link.json")
+        self.assertIsNone(antigravity.read_pool(self.home / "link.json"))
+        (self.home / "folder.json").mkdir()
+        self.assertIsNone(antigravity.read_pool(self.home / "folder.json"))
+        self.path.write_text(json.dumps(dict(accounts=[], padding="x" * (1 << 20))))
+        self.assertIsNone(antigravity.read_pool(self.path))
+        for text in ("{not json", json.dumps(dict(accounts="nope")), json.dumps(dict(accounts=["x"]))):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                self.assertIsNone(antigravity.read_pool(self.path))
+
+    def test_read_pool_drops_a_malformed_fraction(self):
+        self.write(account(cache={"claude": dict(remainingFraction="0.05", resetTime=sel.iso(NOW + 3600))}))
+        self.assertEqual(antigravity.read_pool(self.path)[0]["quota"], {"claude": {"reset_at": NOW + 3600}})
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_read_pool_keeps_no_secrets(self):
+        secrets = dict(id="ACCOUNT-SENTINEL", email="SENTINEL@example.invalid", refreshToken="REFRESH-SENTINEL",
+                       projectId="PROJECT-SENTINEL", managedProjectId="MANAGED-SENTINEL")
+        self.write(dict(account(cache=quota("claude", 0.05, NOW + 3600)), **secrets))
+        kept = repr(antigravity.read_pool(self.path))
+        for value in ("ACCOUNT-SENTINEL", "SENTINEL@example.invalid", "REFRESH-SENTINEL", "PROJECT-SENTINEL",
+                      "MANAGED-SENTINEL"):
+            self.assertNotIn(value, kept)
+
+    def test_accounts_path(self):
+        self.assertEqual(antigravity.accounts_path({"OPENCODE_CONFIG_DIR": "/x/cfg", "XDG_CONFIG_HOME": "/x/xdg",
+                                                    "HOME": "/x/home"}),
+                         Path("/x/cfg") / "antigravity-accounts.json")
+        self.assertEqual(antigravity.accounts_path({"OPENCODE_CONFIG_DIR": "", "XDG_CONFIG_HOME": "/x/xdg",
+                                                    "HOME": "/x/home"}),
+                         Path("/x/xdg/opencode/antigravity-accounts.json"))
+        self.assertEqual(antigravity.accounts_path({"XDG_CONFIG_HOME": "/x/xdg", "HOME": "/x/home"}),
+                         Path("/x/xdg/opencode/antigravity-accounts.json"))
+        self.assertEqual(antigravity.accounts_path({"HOME": "/x/home"}),
+                         Path("/x/home/.config/opencode/antigravity-accounts.json"))
 
 
 if __name__ == "__main__":

@@ -1,16 +1,19 @@
 """Protect ranked selection, caller-owned classification and the no-launch boundary."""
 import copy
+from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import time
 import unittest
 
 from runtime import routing
 from runtime import routing_paths
-from runtime import chatgpt_limit, council, feedback, native_catalog, routing_observations, scores, selector, \
-    subscription_billing, usage_balance
+from runtime import antigravity, chatgpt_limit, council, feedback, native_catalog, opencode_account, \
+    routing_observations, scores, selector, subscription_billing, usage_balance
 from unittest import mock
 try:
     from runtime.selector import select
@@ -62,6 +65,11 @@ class RecheckFacts(Facts):
 
 NOW = 2_000_000
 TASK = dict(files="1-2", spec="exact", risk="reversible")
+
+
+def iso(second):
+    """An epoch second as the UTC ISO-8601 text the Antigravity plugin writes."""
+    return datetime.fromtimestamp(second, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def body(*rows):
@@ -1947,6 +1955,86 @@ class AntigravityTest(unittest.TestCase):
         result = self.run_select(models[:1], work_kind="review", reviewing="claude-agent/claude-opus-5-5")
         self.assertEqual((result["route"]["model"], result["reviewer_independent"]),
                          ("antigravity-claude-opus-5-5-high", False))
+
+
+AG_QUOTA_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
+                     ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-carbon", 10, 2, 12, 60),
+                     ("google/gemini-4-hydrogen", 10, 1, 5, 54))
+AG_QUOTA_MODELS = ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high",
+                            "antigravity-gemini-4-neon-high", "antigravity-gemini-4-carbon-high",
+                            "antigravity-gemini-4-hydrogen-high")
+GEMINI_ROUTES = [AG_PATH + ":antigravity-" + base for base in ("gemini-4-neon", "gemini-4-carbon",
+                                                               "gemini-4-hydrogen")]
+
+
+def pool_account(group, fraction, reset, updated=NOW - 60):
+    """One enabled plugin account whose cache shows `group` at `fraction`, resetting at `reset`."""
+    return dict(enabled=True, cachedQuota={group: dict(remainingFraction=fraction, resetTime=iso(reset))},
+                cachedQuotaUpdatedAt=updated * 1000)
+
+
+class AntigravityQuotaTest(unittest.TestCase):
+    """The plugin's accounts file gates each quota group, read through the real local account store."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.config = self.root / "config"
+        self.config.mkdir()
+        for patch in (mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(self.config)}),
+                      mock.patch("time.time", return_value=NOW)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def sign_in(self, account_id):
+        """`(command, environ)` for a synthetic `opencode` reader that answers one Antigravity credential."""
+        fixture = self.root / "credential.json"
+        row = dict(id="invented-antigravity", integrationID="google", active=True,
+                   value=dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL",
+                              refresh="REFRESH-SENTINEL", metadata=dict(antigravityAccountId=account_id)))
+        fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
+                                           answers={"/api/credential": dict(data=[row])})))
+        command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(fixture)]
+        return command, dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+
+    def prove(self, account_id="ACCOUNT-1", force=False):
+        command, environ = self.sign_in(account_id)
+        return opencode_account.refresh(self.root / "router.json", families=("antigravity",), force=force,
+                                        command=command, environ=environ)["state"]
+
+    def accounts(self, *records):
+        (self.config / "antigravity-accounts.json").write_text(json.dumps(dict(version=4, activeIndex=0,
+                                                                              accounts=list(records))))
+
+    def run_select(self, source=None):
+        source = routing_observations.LocalSource(self.root / "router.json") if source is None else source
+        request = dict(v=2, work_kind="implementation", task=dict(TASK), models=AG_QUOTA_MODELS)
+        return select(request, state_dir=self.root, source=source, fetch=Fetch(AG_QUOTA_BODY), now=NOW)
+
+    def test_antigravity_group_pause_reports_retry(self):
+        self.assertEqual(self.prove(), "stored")
+        self.assertEqual(self.run_select()["excluded"], [])
+        self.accounts(pool_account("gemini-pro", 0.05, NOW + 3600))
+        result = self.run_select()
+        self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
+                         sorted((route, "quota_exhausted") for route in GEMINI_ROUTES))
+        self.assertEqual(result["quota_retry_at"], NOW + 3600)
+        self.assertEqual(result["state"], "selected")
+        self.assertTrue(result["route"]["model"].startswith("antigravity-claude-"))
+
+    def test_antigravity_changed_login_is_unverified(self):
+        self.assertEqual(self.prove(), "stored")
+
+        class Stale(routing_observations.LocalSource):
+            def billing(self, route, now):
+                # The fact the picker read belongs to an earlier login than the one now stored.
+                return dict(super().billing(route, now), producer="opencode-antigravity:earlier:0")
+
+        result = self.run_select(Stale(self.root / "router.json"))
+        self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
+                         sorted([(route, "billing_unverified") for route in GEMINI_ROUTES] + [
+                             (AG_PATH + ":antigravity-claude-opus-5-5", "billing_unverified"),
+                             (AG_PATH + ":antigravity-claude-sonnet-5-5", "billing_unverified")]))
 
 
 if __name__ == "__main__":

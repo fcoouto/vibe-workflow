@@ -185,6 +185,7 @@ elif not operator:
             os.environ.pop(variable)
 HOME = os.path.realpath(str(Path.home()))
 if not operator:
+    os.environ.pop('OPENCODE_CONFIG_DIR', None)  # the Antigravity accounts file lives there: no test may read one
     previous = {original['HOME'], os.path.realpath(original['HOME'])} if original['HOME'] and not deferred else set()
     rebind(real_homes | previous, HOME)
 if not operator and not getattr(sys, '_vcw_home_guard', False):
