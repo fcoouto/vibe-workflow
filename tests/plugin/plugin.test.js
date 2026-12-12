@@ -281,6 +281,33 @@ print(Path("answer.json").read_text())
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("modelRef keeps a concrete id when effort_in_id", async () => {
+  const f = await fixture(`from pathlib import Path
+print(Path("answer.json").read_text())
+`)
+  try {
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({
+      state: "selected", reason: null,
+      route: { provider: "google", model: "antigravity-claude-opus-5-5-high", effort: "high", effort_in_id: true },
+      alternatives: [{ provider: "p", model: "m", effort: "high" }],
+      admission: false, reservation: false, spend_permit: false,
+    }))
+    const answer = JSON.parse((await f.execute()).content)
+    assert.equal(answer.route.model_ref, "google/antigravity-claude-opus-5-5-high")
+    assert.equal(answer.alternatives[0].model_ref, "p/m#high")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("makeRoutable needs a rule for the provider and, when the rule names one, a matching model prefix", async () => {
+  const { makeRoutable } = await import("../../index.js")
+  const routable = makeRoutable([{ provider: "google", model_prefix: "antigravity-" }, { provider: "openai" }])
+  assert.equal(routable("google", "antigravity-gemini-4-neon-high"), true)
+  assert.equal(routable("google", "gemini-4-neon"), false)
+  assert.equal(routable("openai", "gpt-x"), true)
+  assert.equal(routable("unknown", "x"), false)
+  assert.equal(makeRoutable([])("openai", "gpt-x"), false)
+})
+
 test("model_ref skips a null route and leaves no-selection answers unchanged", async () => {
   const f = await fixture(`from pathlib import Path
 print(Path("answer.json").read_text())

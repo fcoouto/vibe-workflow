@@ -108,6 +108,25 @@ test("candidates with no release date keep their list order", async () => {
   assert.deepEqual(a.seats[0].candidates, ["openai/gpt-6.3-luna", "openai/gpt-6.1-luna", "openai/gpt-6.2-luna"])
 })
 
+test("council named seat on plain google model", async () => {
+  // Stands in for the routes rule: google serves only antigravity-prefixed ids, the other providers all of theirs.
+  const routable = (provider, id) => provider === "google" ? id.startsWith("antigravity-") : ["openai", "anthropic"].includes(provider)
+  const list = [...LIST, entry("google", "antigravity-gemini-4-neon"), entry("google", "gemini-4-neon")]
+  const calls = []
+  const check = async (entries) => {
+    calls.push(entries)
+    return { state: "checked", seats: entries.map((e) => ({ provider: e.provider, id: e.id, status: "ok", paid_overflow: "blocked" })), ...FALSE }
+  }
+  const roster = createRoster({ models: async () => list, check, providers: new Set(["openai", "anthropic"]), routable })
+  const a = await roster(req(seat("Plain", "google/gemini-4-neon"), seat("Gem", "google/antigravity-gemini-4-neon"),
+    seat("Astra", "openai/gpt-6.2-astra", "high")))
+  assert.equal(a.seats[0].status, "provider_not_on_plan")
+  assert.equal(a.seats[1].status, "ok")
+  assert.equal(a.seats[2].status, "ok")
+  assert.notEqual(a.reason, "roster_unavailable")
+  assert.deepEqual(calls[0].map((e) => `${e.provider}/${e.id}`), ["google/antigravity-gemini-4-neon", "openai/gpt-6.2-astra"])
+})
+
 test("empty model list", async () => {
   const { roster, calls } = setup({ list: [] })
   const a = await roster(req(seat("A", "openai/gpt-6.2-astra")))

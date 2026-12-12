@@ -137,12 +137,18 @@ function failureAdvice(answer) {
   }
   return [cause, message]
 }
+// True for a provider a route rule serves and, when the rule names a model_prefix, for ids that start with it.
+export function makeRoutable(rules) {
+  return (provider, id) => rules.some((rule) => rule?.provider === provider
+    && (rule.model_prefix === undefined || (typeof id === "string" && id.startsWith(rule.model_prefix))))
+}
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
+// A pick whose effort is already in its id (effort_in_id) keeps that id as it is.
 const modelRef = (pick) => {
   if (!pick || typeof pick !== "object") return pick
-  const { provider, model, effort } = pick
+  const { provider, model, effort, effort_in_id: effortInID } = pick
   if (typeof provider !== "string" || !provider || typeof model !== "string" || !model) return pick
-  const variant = typeof effort === "string" && effort ? `#${effort}` : ""
+  const variant = typeof effort === "string" && effort && effortInID !== true ? `#${effort}` : ""
   return { ...pick, model_ref: `${provider}/${model}${variant}` }
 }
 function withModelRef(answer) {
@@ -323,10 +329,12 @@ export default {
       return result
     }
     // Only models on a path the router knows can be routed; this also keeps the request under MAX_BYTES.
-    let providers = new Set()
+    let rules = []
     try {
-      providers = new Set(JSON.parse(await readFile(join(ROOT, "config", "routes.json"), "utf8")).paths.map((path) => path.provider))
+      rules = JSON.parse(await readFile(join(ROOT, "config", "routes.json"), "utf8")).paths
+      if (!Array.isArray(rules)) rules = []
     } catch {}
+    const routable = makeRoutable(rules)
     let refreshing = false
     // One background score refresh at a time, never awaited by the answer it came with.
     function refreshLater(refresh) {
@@ -354,7 +362,7 @@ export default {
         const raw = await ctx.model.list()
         const list = Array.isArray(raw) ? raw : raw?.data
         return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-          && providers.has(m.providerID) && text(m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+          && text(m.id) && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter(text).slice(0, 32),
           // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
@@ -729,7 +737,7 @@ export default {
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
-    await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], providers,
+    await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], routable,
       check: async (entries, signal) => {
         await googleLimit.settle(signal)
         return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })

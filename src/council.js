@@ -100,7 +100,7 @@ function retryDetails(at) {
     ? { quota_retry_at: at } : {}
 }
 
-export function createRoster({ models, check, pick, providers }) {
+export function createRoster({ models, check, pick, providers, routable = (provider) => providers.has(provider) }) {
   const answer = (ready, reason, seats) => ({ ready, reason, seats, ...NO_AUTHORITY })
   async function listed() {
     try {
@@ -128,7 +128,7 @@ export function createRoster({ models, check, pick, providers }) {
     const rows = request.seats.map((s) => {
       const { provider, id } = split(s.model)
       const row = { seat: s.seat, model: s.model, name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] }
-      if (!providers.has(provider)) return { row: { ...row, status: "provider_not_on_plan" } }
+      if (!routable(provider, id)) return { row: { ...row, status: "provider_not_on_plan" } }
       const hit = list.find((m) => m.provider === provider && m.id === id)
       if (!hit) return { row: { ...row, status: "unknown_model", candidates: candidates(list, provider, id) } }
       row.name = hit.name ?? null
