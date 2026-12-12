@@ -94,6 +94,14 @@ class LocalSource:
         binding = (account['key'], account['generation']) if account else None
         return chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding)
 
+    def chatgpt_pause_revisable(self, now):
+        """Whether a Codex batch could revise the active ChatGPT pause; a fallback pause or no pause is never."""
+        from runtime import opencode_account
+        try:
+            return opencode_account._revisable_chatgpt_pause(self.settings_path, now) is not None
+        except Exception:
+            return False
+
     def windows(self, pool, now, stored=None):
         stored = _read(window_path(self.settings_path)) if stored is None else stored
         return [dict(value, id=key) for key, value in stored.get('pools', {}).get(pool, {}).items()]
