@@ -923,9 +923,11 @@ accounts files and clocks in isolated homes):**
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on this route). The rule applies only between copies of one model.
 - `smart_router_select` can then move a tie by usage balancing; the Council keeps the home-plan
-  rule only. Balancing meters need a cache under 900 s old and exactly one usable account. The
-  window is inferred from the cache reading to the reset, not from now: 5 hours if the reset is
-  within 5 hours of the reading, else 7 days if within 7 days of it, else no meter.
+  rule only. Balancing meters need exactly one usable account. Named `agy` readings come first:
+  see the Antigravity paragraph in "Subscription usage balance: what is known". The plugin file
+  is the fallback only, for a group without a fresh named reading. It needs a cache under 900 s
+  old, and its window is inferred from the cache reading to the reset, not from now: 5 hours if
+  the reset is within 5 hours of the reading, else 7 days if within 7 days of it, else no meter.
 
 **Not verified:**
 
@@ -934,8 +936,9 @@ accounts files and clocks in isolated homes):**
 - Whether the background quota refresh fills `cachedQuota` without the plugin's `/ag` check.
 - How promptly the plugin persists `rateLimitResetTimes`. Smart Router adds no pause of its own.
 - Antigravity's reset windows per group and which bucket the cached fraction belongs to. The
-  gate uses reset times as given; the balancing window is an inference, so the pace veto can
-  misfire.
+  gate uses reset times as given. For the plugin-file fallback only, the balancing window is an
+  inference, so the pace veto can misfire. Named `agy` readings carry their own window: see the
+  Antigravity paragraph in "Subscription usage balance: what is known".
 - What `-tiered-<effort>` IDs mean.
 - Whether the model-scoped mark key is sent with or without the `antigravity-` prefix; both are
   matched.
