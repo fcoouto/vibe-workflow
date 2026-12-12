@@ -620,7 +620,8 @@ Revised estimates report `source: "codex"` and `recovery: "unverified"`.
 A plan can reset before its scheduled time while other plans cover every pick,
 so no inline recheck runs. While a scored ChatGPT route is held for quota, a
 pick therefore asks for the background usage read when it is due (normal
-spacing: 900 seconds after a success). When that read stores a batch, it
+spacing: 900 seconds after a success). A fallback pause, which no Codex batch
+can revise, asks for nothing. When that read stores a batch, it
 revises the active pause under the same checks as the inline recheck. The pick
 itself never changes; the next one sees the plan again.
 

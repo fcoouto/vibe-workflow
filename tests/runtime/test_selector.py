@@ -65,9 +65,12 @@ class RecheckFacts(Facts):
 
 class DueRecheckFacts(RecheckFacts):
     """A paused ChatGPT source that also answers whether its background usage read is due."""
-    def __init__(self, *, due=True):
+    def __init__(self, *, due=True, revisable=True):
         super().__init__()
-        self.due, self.due_reads = due, []
+        self.due, self.due_reads, self.revisable = due, [], revisable
+
+    def chatgpt_pause_revisable(self, now):
+        return self.revisable
 
     def usage_refresh_due(self, route, now):
         self.due_reads.append((route["route"], route.get("account_marker")))
@@ -327,6 +330,9 @@ class SelectionTest(unittest.TestCase):
         source = self.source = DueRecheckFacts()
         result = self.run_select(self.request(constraints={"excluded_models": ["gpt-6-2-sol"]}))
         self.assertNotIn("usage_refresh", result)  # a route the caller excluded is never read for
+        self.assertEqual(source.due_reads, [])
+        source = self.source = DueRecheckFacts(revisable=False)
+        self.assertNotIn("usage_refresh", self.run_select())  # a fallback pause: no batch could end it
         self.assertEqual(source.due_reads, [])
 
     def test_chatgpt_recheck_still_refuses_a_new_limit_at_final_confirmation(self):

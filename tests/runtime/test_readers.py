@@ -2937,6 +2937,34 @@ class ChatgptUsageTest(unittest.TestCase):
         self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, at))
         self.assertEqual(background(at + 1, {}), ("not_due", 0))  # still spaced like any other read
 
+    def test_a_limit_marked_during_a_background_read_keeps_its_pause(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+        at = start + 900
+        self.chatgpt(force=True, at=at)
+        source = self.observations.LocalSource(self.settings)
+        self.assertIs(source.chatgpt_pause_revisable(at), True)
+
+        def read(**kwargs):
+            self.openc.chatgpt_limit.record(self.settings.parent, at, at * 1000, "2" * 32)  # a fresh limit
+            meters = self.meters(at, weekly=(0, self.WEEK), five=None)
+            return meters, meters
+
+        with mock.patch("time.time", return_value=at), \
+                mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=read):
+            self.assertEqual(self.openc.background_chatgpt_usage(self.settings, environ=self.environ), "stored")
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at), "quota_exhausted")
+
+    def test_a_fallback_pause_asks_for_no_background_read(self):
+        self.chatgpt()
+        start = self.now
+        source = self.observations.LocalSource(self.settings)
+        self.assertIs(source.chatgpt_pause_revisable(start), False)  # no pause
+        self.mark_quota(start, "1")  # no Codex reading: a one-hour fallback no batch can revise
+        self.assertEqual(json.loads((self.settings.parent / "chatgpt-limit.json").read_text())["source"], "fallback")
+        self.assertIs(source.chatgpt_pause_revisable(start), False)
+
     def test_a_shorter_five_hour_reference_cannot_replace_the_retained_weekly_reference(self):
         self.chatgpt()
         start = self.now
