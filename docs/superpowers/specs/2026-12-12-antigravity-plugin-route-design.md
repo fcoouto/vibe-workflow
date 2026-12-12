@@ -252,8 +252,10 @@ Add to `config/routes.json`:
 Reader in `runtime/antigravity.py`, called by the quota gate for this route only:
 
 - File: the plugin's accounts file in OpenCode's config directory
-  (`~/.config/opencode/antigravity-accounts.json`; the builder confirms how the plugin resolves
-  `XDG_CONFIG_HOME` and the project-local `.opencode/` case and mirrors it).
+  (`~/.config/opencode/antigravity-accounts.json`). The plugin's `getConfigDir`
+  (`dist/src/plugin/storage.js:133-141`, 2.1.2) uses `OPENCODE_CONFIG_DIR` if set, else
+  `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`; it has no project-local accounts file.
+  Mirror that order.
 - Bounded read (regular file, no symlink, at most 1 MiB, JSON). Keep only, per account: `enabled`,
   `verificationRequired`, `cachedQuota.<group>.{remainingFraction, resetTime,
   remainingFractionResetTime}`, `cachedQuotaUpdatedAt`, `rateLimitResetTimes`. Drop everything
@@ -315,7 +317,8 @@ User decisions: home plan first; selection balances by usage; the Council does n
   - Only when the pool has exactly one usable account (the common case; our call). A pool with
     several accounts rotates in ways a single meter cannot describe, so it gets no meter and
     keeps the baseline order.
-  - Only from a fresh cache (age ≤ 30 minutes, the same threshold as the gate) with a valid
+  - Only from a cache younger than `storage.FRESH_SECONDS` (900 s), because
+    `usage_balance.fresh_meter` drops anything older; the gate's 30-minute window is separate. Needs a valid
     `remainingFraction` and a future reset.
   - Shape (`usage_balance` `FIELDS`): `used_percent = (1 - remainingFraction) × 100`,
     `earliest = latest = cachedQuotaUpdatedAt` in seconds, `reset_at` = the group's
@@ -401,4 +404,3 @@ whether the plugin's own transport passes through OpenCode's HTTP hooks is unkno
 - The exact module split around `opencode_account.py`'s line limit.
 - How the selector marks effort-in-ID routes for `index.js` and the council.
 - The `windows`/`demand_scope` values and notice wording, within the behaviour above.
-- The config-directory resolution for the accounts file, mirroring the plugin.
