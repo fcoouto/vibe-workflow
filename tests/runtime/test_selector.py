@@ -1296,6 +1296,23 @@ class BalanceTest(unittest.TestCase):
         self.assertNotIn(KIMI[2], source.hint_reads)
         json.dumps(result, allow_nan=False)
 
+    def test_a_penalty_cannot_lift_a_nonfinite_score_into_the_picks(self):
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("claude-agent", "claude-sonnet-5-6"),
+                  model("opencode-go", "kimi-x-1"), model("opencode-go", "kimi-x-2")]
+        penalty = {"7d": fresh(93, 3 * 86400, 604800)}
+        source = Hinted({route: penalty for route in (CLAUDE_ROUTE, SONNET_56, KIMI[1])})
+        adjusted = selector._adjusted
+
+        def corrupt(*args):
+            item = adjusted(*args)
+            return dict(item, score=float("inf"), catalog_score=float("inf")) if item["route"] == KIMI[2] else item
+
+        with mock.patch.object(selector, "_adjusted", side_effect=corrupt):
+            result = self.select(source, models=models, raw=alias_body())
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
+        self.assertEqual([item["route"] for item in result["alternatives"]], [SONNET_56, KIMI[1]])
+        json.dumps(result, allow_nan=False)
+
     def test_a_healthy_comparable_go_route_is_promoted_over_the_claude_baseline(self):
         source = Hinted(self.hints)
         result = self.select(source)

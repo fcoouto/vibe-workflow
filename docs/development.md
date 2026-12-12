@@ -1031,7 +1031,7 @@ test-home refusal as the pause reader). It reads only the bucket whose `limitId`
 `rateLimitsByLimitId` when present, else the single view when that view names the bucket. A window is keyed by its
 explicit `windowDurationMins`, never by the `primary` or `secondary` slot. A 300-minute or 10,080-minute window is a
 `5h` or `7d` meter that can earn a boost. Another plausible length is stored as `duration:<seconds>` with no discrete
-reset: it can block a promotion through low headroom and never scores. A reset that is not in the future, an invalid
+reset: it can count a route dearer through low headroom and never scores. A reset that is not in the future, an invalid
 length or percentage, or two readings of one window that disagree drop that meter alone. No usable meter is a failed
 read; a partial answer is a success, and a 5-hour window without its weekly sibling still earns no boost. Other
 buckets, credit fields, plan labels and raw replies are not read into the store. A cached Go meter must pass the Go

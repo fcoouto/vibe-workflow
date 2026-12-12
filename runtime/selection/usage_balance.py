@@ -222,9 +222,10 @@ def in_band(candidate, cheapest):
 def weigh(ordered, multipliers):
     """`ordered` sorted by effective price, each price divided by its route's multiplier (missing routes count as 1).
     Only routes in band of the cheapest take their multiplier; the rest keep their raw price. Every multiplier at 1, or
-    any invalid price, keeps `ordered` as given. Inputs are never mutated."""
+    any invalid price or score, keeps `ordered` as given. Inputs are never mutated."""
     ordered = list(ordered)
-    if all(value == 1 for value in multipliers.values()) or not all(_number(item.get('price')) for item in ordered):
+    if all(value == 1 for value in multipliers.values()) \
+            or not all(_number(item.get(field)) for item in ordered for field in ('price', 'score')):
         return ordered
     cheapest = min(ordered, key=lambda item: _price_units(item['price']), default=None)
     effective = {}

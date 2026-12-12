@@ -227,6 +227,11 @@ class MultiplierTest(unittest.TestCase):
         result = usage_balance.weigh(ordered, dict(c=Fraction(3, 2)))
         self.assertEqual([item['route'] for item in result], ['a', 'b', 'c'])
 
+    def test_nonfinite_score_keeps_raw_order_with_a_penalized_cheapest(self):
+        ordered = [dict(route='a', price=1.0, score=1.0, released=0),
+                   dict(route='b', price=1.1, score=float('inf'), released=0)]
+        self.assertEqual(usage_balance.weigh(ordered, dict(a=usage_balance.PENALTY)), ordered)
+
     def test_weigh_does_not_mutate(self):
         ordered = [dict(route='a', price=1.0, score=1.0, released=0), dict(route='b', price=1.2, score=1.0, released=0)]
         snapshot = copy.deepcopy(ordered)
