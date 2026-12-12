@@ -1160,7 +1160,7 @@ CHATGPT_SOON = {"5h": fresh(50, 3000, 18000), "7d": fresh(10, 6 * 86400, 604800)
 
 def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), extra=()):
     """Prices are (3 * input + output) / 4. The third lab's best is 75, so the level 2 bar is 60. Sonnet (price 6) is
-    the cheapest baseline; gpt (7) and kimi (8) are within 1.5x of it and above 97% of its score."""
+    the cheapest baseline; gpt (7) and kimi (8) are within 15/8 of it."""
     return body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, *gpt),
                 ("google/gemini-4-neon", 30, 4, 20, 61.4), ("anthropic/claude-sonnet-5-5", 40, *claude),
                 ("moonshot/kimi-x-1", 50, *go), *extra)
@@ -1176,7 +1176,7 @@ def alias_go(used):
 
 
 def alias_body():
-    """Sonnet 5-5 (price 6) is the baseline; sonnet 5-6 (6.5) and kimi 1-6 (7 to 8.25) are comparable with it."""
+    """Sonnet 5-5 (price 6) is the baseline; sonnet 5-6 (6.5) and kimi 1-6 (7 to 8.25) are in its band."""
     rows = [("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, 3, 19, 78),
             ("google/gemini-4-neon", 30, 4, 20, 61.4), ("anthropic/claude-sonnet-5-5", 40, 3, 15, 76),
             ("anthropic/claude-sonnet-5-6", 45, 3, 17, 76)]
@@ -1228,7 +1228,7 @@ class Due(Hinted):
 
 
 class BalanceTest(unittest.TestCase):
-    """Ordinary picks: a comparable healthy subscription may be promoted; every guard keeps the baseline."""
+    """Ordinary picks balance qualifying subscriptions within the price band."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -1241,6 +1241,44 @@ class BalanceTest(unittest.TestCase):
         request = dict(v=2, work_kind="review", task=dict(task or TASK), models=models or self.models)
         state = Path(tempfile.mkdtemp(dir=self.root))
         return select(request, state_dir=state, source=source, fetch=Fetch(raw or balance_body()), now=NOW)
+
+    def test_unknown_everywhere_keeps_the_raw_order(self):
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("openai", "gpt-6-2-sol"),
+                  model("opencode-go", "kimi-x-1")]
+        result = self.select(Hinted({}), models=models)
+        self.assertEqual([result["route"]["route"], *(i["route"] for i in result["alternatives"])],
+                         [CLAUDE_ROUTE, CHATGPT_ROUTE, GO_ROUTE])
+
+    def test_an_unmetered_winner_can_be_passed(self):
+        go = {"5h": fresh(60, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800),
+              "monthly": fresh(50, 10 * 86400, None)}
+        result = self.select(Hinted({GO_ROUTE: go}), raw=balance_body(go=(4, 19.2, 75)))
+        self.assertEqual(result["route"]["route"], GO_ROUTE)  # 7.8 / 1.5 < 6
+
+    def test_a_plan_near_its_limit_loses_first_place_within_one_and_a_quarter(self):
+        claude = {CLAUDE_ROUTE: {"7d": fresh(93, 3 * 86400, 604800)}}
+        self.assertEqual(self.select(Hinted(claude), raw=balance_body(go=(4, 16.8, 75)))["route"]["route"], GO_ROUTE)
+        self.assertEqual(self.select(Hinted(claude), raw=balance_body(go=(4, 19.2, 75)))["route"]["route"],
+                         CLAUDE_ROUTE)
+
+    def test_an_out_of_band_qualifier_is_never_read(self):
+        models = self.models + [model("openai", "gpt-6-2-sol")]
+        source = Hinted(dict(self.hints, **{CHATGPT_ROUTE: CHATGPT_SOON}))
+        result = self.select(source, models=models, raw=balance_body(gpt=(6, 30, 78)))
+        self.assertEqual(result["route"]["route"], GO_ROUTE)  # 12 > 15/8 x 6
+        self.assertEqual(set(source.hint_reads), {CLAUDE_ROUTE, GO_ROUTE})
+
+    def test_a_scoped_meter_penalizes_only_the_route_it_covers(self):
+        scoped = dict(CLAUDE_PLAIN, **{"family:sonnet": fresh(98, 2 * 86400, 604800)})
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("claude-agent", "claude-sonnet-5-6"),
+                  model("opencode-go", "kimi-x-1")]
+        result = self.select(Hinted({CLAUDE_ROUTE: scoped, SONNET_56: CLAUDE_PLAIN}), models=models, raw=alias_body())
+        self.assertEqual(result["route"]["route"], SONNET_56)  # 6.5 < 6 x 1.25 = 7.5; kimi costs 7
+
+    def test_an_invalid_price_keeps_the_raw_order(self):
+        with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
+            result = self.select(Hinted(self.hints))
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
 
     def test_a_healthy_comparable_go_route_is_promoted_over_the_claude_baseline(self):
         source = Hinted(self.hints)
@@ -1256,11 +1294,12 @@ class BalanceTest(unittest.TestCase):
         result = self.select(Hinted({CLAUDE_ROUTE: CLAUDE_PLAIN}))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
 
-    def test_go_below_the_score_or_price_bound_keeps_the_baseline_first(self):
-        for label, raw in (("score", balance_body(go=(4, 20, 73))), ("price", balance_body(go=(5, 25, 75)))):
+    def test_score_no_longer_bounds_and_price_still_does(self):
+        for label, raw, expected in (("score", balance_body(go=(4, 20, 73)), GO_ROUTE),
+                                     ("price", balance_body(go=(5, 25, 75)), CLAUDE_ROUTE)):
             with self.subTest(label=label):
                 result = self.select(Hinted(self.hints), raw=raw)
-                self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
+                self.assertEqual(result["route"]["route"], expected)
 
     def test_a_month_at_98_percent_blocks_the_go_boost(self):
         go = dict(GO_HEALTHY, monthly=fresh(98, 10 * 86400, None))
@@ -1349,8 +1388,8 @@ class BalanceTest(unittest.TestCase):
         with mock.patch.object(selector, "_balance", measured("_balance")), \
                 mock.patch.object(selector, "_confirm", measured("_confirm")):
             result = self.select(source, models=models, raw=alias_body())
-        self.assertEqual(result["route"]["route"], KIMI[6])
-        self.assertEqual([item["route"] for item in result["alternatives"]], [KIMI[5], KIMI[4]])
+        self.assertEqual(result["route"]["route"], KIMI[1])
+        self.assertEqual([item["route"] for item in result["alternatives"]], [KIMI[2], KIMI[3]])
         self.assertEqual(len(source.billed) - sum(phases.values()), len(models))  # eligibility: one read per route
         self.assertEqual(phases, {"_balance": 2, "_confirm": 3})  # one recheck per scope; three confirmed picks
 
@@ -1363,7 +1402,7 @@ class BalanceTest(unittest.TestCase):
         self.assertIn(dict(route=SONNET_56, reason="account_changed"), result["excluded"])
 
     def test_a_participant_changed_at_the_final_check_keeps_the_survivors_in_baseline_order(self):
-        # Balanced order is Go, ChatGPT, Claude. Go changes only at `_confirm`'s own read: the survivors must be
+        # Balanced order is ChatGPT, Go, Claude. Go changes only at `_confirm`'s own read: the survivors must be
         # confirmed in baseline order (Claude first), not in the reordered remainder (ChatGPT first).
         models = [model("claude-agent", "claude-sonnet-5-5"), model("openai", "gpt-6-2-sol"),
                   model("opencode-go", "kimi-x-1")]
@@ -1383,8 +1422,8 @@ class BalanceTest(unittest.TestCase):
             self.assertIn(dict(route=KIMI[n], reason="account_changed"), result["excluded"])
 
     def test_a_later_alias_that_changed_invalidates_the_promoted_alias_of_the_same_binding(self):
-        # Baseline Claude (6); the promoted ChatGPT alias sol (7); a later ChatGPT alias terra (10), too dear to be
-        # comparable. ChatGPT reads: two for eligibility, one scope recheck, then sol's confirmation. The login rotates
+        # Baseline Claude (6); the promoted ChatGPT alias sol (7); terra (10) is in band with no reading, so m = 1.
+        # ChatGPT reads: two for eligibility, one scope recheck, then sol's confirmation. The login rotates
         # before terra's: sol was confirmed under a binding that terra's read proves gone.
         models = [model("claude-agent", "claude-sonnet-5-5"), model("openai", "gpt-6-2-sol"),
                   model("openai", "gpt-6-2-terra")]
@@ -1432,15 +1471,11 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(sorted(entry["route"] for entry in pool["excluded"]), sorted([names["sol"], names["terra"]]))
         self.assertEqual({entry["reason"] for entry in pool["excluded"]}, {"account_changed"})
 
-    def test_the_price_bound_is_inclusive_at_exactly_one_and_a_half_times_the_baseline(self):
-        # 0.225 is 1.5 times 0.15, and 1.5 * 0.15 is 0.22499999999999998 in binary: the bound is still met. One
-        # millionth more on the output price is one proxy tick (0.00000025) above it.
-        self.assertLess(1.5 * 0.15, 0.225)
+    def test_an_exact_effective_price_tie_falls_to_score(self):
         exact = self.select(Hinted(self.hints), raw=balance_body(claude=(0.15, 0.15, 76), go=(0.225, 0.225, 75)))
-        self.assertEqual((exact["route"]["route"], exact["route"]["price"]), (GO_ROUTE, 0.225))
-        self.assertEqual([(item["route"], item["price"]) for item in exact["alternatives"]], [(CLAUDE_ROUTE, 0.15)])
-        above = self.select(Hinted(self.hints), raw=balance_body(claude=(0.15, 0.15, 76), go=(0.225, 0.225001, 75)))
-        self.assertEqual((above["route"]["route"], above["alternatives"][0]["price"]), (CLAUDE_ROUTE, 0.22500025))
+        self.assertEqual((exact["route"]["route"], exact["route"]["price"]), (CLAUDE_ROUTE, 0.15))
+        below = self.select(Hinted(self.hints), raw=balance_body(claude=(0.15, 0.15, 76), go=(0.225, 0.224999, 75)))
+        self.assertEqual(below["route"]["route"], GO_ROUTE)
 
 
 class ReviewBalanceTest(unittest.TestCase):
@@ -1465,7 +1500,7 @@ class ReviewBalanceTest(unittest.TestCase):
         self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
 
     def test_independent_routes_compare_against_their_own_group_anchor(self):
-        # Overall, a-small (0.2) is the baseline; c-x costs 2.5, beyond 1.5x of it, but within 1.5x of b-small (2).
+        # Overall, a-small (0.2) is the baseline; c-x (2.5) is outside its band but inside b-small's band (2).
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("anthropic/b-small", 60, 1, 5, 67), ("openai/c-x", 70, 2, 4, 67))
         models = [model("opencode-go", "a-small"), model("claude-agent", "b-small"), model("opencode-go", "c-x")]
         source = Hinted({"opencode-claude-subscription:b-small": CLAUDE_PLAIN,
@@ -1476,7 +1511,7 @@ class ReviewBalanceTest(unittest.TestCase):
 
     def test_an_independent_participant_changed_at_the_final_check_keeps_the_group_order(self):
         # Independent group in baseline order: b-small (Claude, 2), d-x (ChatGPT, 2.25), c-x (Go, 2.5). Balanced:
-        # c-x, d-x, b-small. c-x changes only at `_confirm`'s read, so the group is confirmed again in baseline order.
+        # d-x, c-x, b-small. c-x changes only at `_confirm`'s read, so the group is confirmed again in baseline order.
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("anthropic/b-small", 60, 1, 5, 67),
                    ("openai/c-x", 70, 2, 4, 67), ("openai/d-x", 80, 1, 6, 67))
         models = [model("opencode-go", "a-small"), model("claude-agent", "b-small"), model("openai", "d-x"),
@@ -1572,6 +1607,16 @@ class MovingClockTest(unittest.TestCase):
         for field in ("admission", "reservation", "spend_permit"):
             self.assertIs(result[field], False)
         return result
+
+    def test_a_penalty_that_ages_out_during_confirmation_restores_the_raw_order(self):
+        aging = dict(fresh(93, 3 * 86400, 604800), earliest=NOW - 895, latest=NOW - 895)
+        hints = {CLAUDE_ROUTE: {"7d": aging}}
+        steady = self.select(Ticking(hints, self.clock), Fetch(balance_body()))
+        self.assertEqual(steady["route"]["route"], CHATGPT_ROUTE)  # 6 x 1.25 > 7
+        self.clock[0] = NOW
+        source = Ticking(hints, self.clock, jump_at=4, jump=10)
+        result = self.select(source, Fetch(balance_body()))
+        self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
 
     def test_a_window_that_resets_during_the_score_fetch_no_longer_promotes(self):
         closing = dict(fresh(90, 2, 604800), earliest=NOW - 10, latest=NOW - 10)  # resets two seconds from now
@@ -1757,38 +1802,38 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         self.assertEqual(self.select(Due(unread))["route"]["route"], CLAUDE_ROUTE)  # reset, not reread: unknown
 
     def test_an_unknown_chatgpt_baseline_with_a_comparable_rival_asks_for_a_read(self):
-        source = Due(self.weekly)
-        result = self.select(source, raw=balance_body(gpt=(3, 11, 78)))  # ChatGPT (5) is the baseline; Claude costs 6
-        self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
-        self.assertEqual(result["usage_refresh"], ["chatgpt"])
-        self.assertEqual(source.due_reads, [CHATGPT_ROUTE])
-        self.assertEqual(source.due_markers, [result["route"]["account_marker"]])  # asked for this binding only
+        for score in (78, 80):
+            with self.subTest(score=score):
+                source = Due(self.weekly)
+                result = self.select(source, raw=balance_body(gpt=(3, 11, score)))
+                self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)  # 6 / 1.25 < 5
+                self.assertEqual(result["usage_refresh"], ["chatgpt"])
+                self.assertEqual(source.due_reads, [CHATGPT_ROUTE])
+                self.assertEqual(source.due_markers, [result["alternatives"][0]["account_marker"]])
 
     def test_a_chatgpt_rival_at_exactly_the_price_bound_asks_for_a_read(self):
         source = Due(self.weekly)
-        result = self.select(source, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.225, 0.225, 78)))
+        result = self.select(source, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.28125, 0.28125, 78)))
         self.assertEqual((result["route"]["route"], result.get("usage_refresh")), (CLAUDE_ROUTE, ["chatgpt"]))
         above = Due(self.weekly)
-        result = self.select(above, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.225, 0.225001, 78)))
+        result = self.select(above, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.28125, 0.281251, 78)))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
         self.assertNotIn("usage_refresh", result)
         self.assertEqual(above.due_reads, [])
 
     def test_an_unknown_chatgpt_baseline_without_a_comparable_rival_asks_for_nothing(self):
-        for label, raw in (("price", balance_body(gpt=(1, 5, 78))), ("score", balance_body(gpt=(3, 11, 80)))):
-            with self.subTest(label=label):
-                source = Due(self.weekly)
-                result = self.select(source, raw=raw)
-                self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
-                self.assertNotIn("usage_refresh", result)
-                self.assertEqual(source.due_reads, [])
+        source = Due(self.weekly)
+        result = self.select(source, raw=balance_body(gpt=(1, 5, 78)))
+        self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(source.due_reads, [])
 
     def test_a_comparable_chatgpt_rival_of_another_baseline_asks_for_a_read(self):
         source = Due(self.weekly)
         result = self.select(source)
         self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_ROUTE, ["chatgpt"]))
         beyond = Due(self.weekly)
-        self.assertNotIn("usage_refresh", self.select(beyond, raw=balance_body(gpt=(5, 25, 78))))  # 10 > 1.5 x 6
+        self.assertNotIn("usage_refresh", self.select(beyond, raw=balance_body(gpt=(6, 30, 78))))  # 12 > 15/8 x 6
         self.assertEqual(beyond.due_reads, [])
 
     def test_a_read_that_is_not_due_or_cannot_be_judged_is_not_requested(self):
@@ -1908,7 +1953,7 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         self.plugin_home()
         self.assertEqual(self.prove(), "stored")
         self.accounts(pool_account("gemini-flash", 0.8, NOW + 7200))
-        # The flash route is the cheapest, so it leads the group; the other two cost 8, within 1.5 times its 6.
+        # The flash route is the cheapest, so it leads the group; the other two cost 8, within 15/8 of its 6.
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-flash", 10, 3, 15, 60))
         flash = AG_PATH + ":antigravity-gemini-4-flash"
         claude = model("claude-agent", "claude-opus-5-5", released=0)
@@ -1923,10 +1968,9 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         self.assertEqual((result["route"]["route"], result["usage_refresh"]), (flash, ["antigravity"]))
         self.assertEqual(ahead.due_reads, [flash, AG_OPUS])  # the supported route after it still asks
 
-    def test_antigravity_beside_a_plan_without_usage_scores_asks_for_nothing(self):
-        # The Google AI plan has no usage score, so no reading could move this pair: the read would change nothing.
+    def test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-neon", 10, 4, 20, 60),
-                   ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: comparable, carbon first
+                   ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: in band, carbon first
         for first, plan, pool in (("google", "gemini-4-carbon", "antigravity-gemini-4-neon-high"),
                                   ("antigravity", "gemini-4-neon", "antigravity-gemini-4-carbon-high")):
             with self.subTest(first=first):
@@ -1937,8 +1981,13 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
                 self.assertEqual(picks, [f"opencode-{first}-subscription",
                                          "opencode-antigravity-subscription" if first == "google"
                                          else "opencode-google-subscription"])
-                self.assertNotIn("usage_refresh", result)
-                self.assertEqual(source.due_reads, [])
+                self.assertEqual(result["usage_refresh"], ["antigravity"])
+                self.assertEqual(source.due_reads, [AG_NEON if first == "google" else
+                                                    AG_PATH + ":antigravity-gemini-4-carbon"])
+        hints = {AG_NEON: {"5h": fresh(20, 3600, 18000), "7d": fresh(30, 4 * 86400, 604800)}}
+        boosted = self.select(Due(hints), raw=raw, models=[
+            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("antigravity-gemini-4-neon-high")])
+        self.assertEqual(boosted["route"]["route"], AG_NEON)  # 8 / 1.5 < 6
         # A third plan that has a usage score makes the same Antigravity route worth reading again.
         source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
         result = self.select(source, raw=raw, models=[
@@ -2278,6 +2327,11 @@ class HomePlanTest(unittest.TestCase):
     def balance(self, source):
         models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("antigravity-claude-opus-5-5-high")]
         return self.select(source, models)
+
+    def test_a_small_expiry_lead_keeps_the_home_plan_and_a_step_moves_it(self):
+        weekly = fresh(0, 7 * 86400, 604800)
+        self.assertEqual(self.routes(self.balance(self.hinted(49.5, 9000, weekly=weekly)))[0], CLAUDE_OPUS)
+        self.assertEqual(self.routes(self.balance(self.hinted(35, 9000, weekly=weekly)))[0], AG_OPUS)
 
     def test_balancing_moves_tie_to_antigravity(self):
         source = self.hinted(20, weekly=fresh(30, 4 * 86400, 604800))

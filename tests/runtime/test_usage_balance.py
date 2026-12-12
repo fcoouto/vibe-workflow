@@ -1,11 +1,10 @@
-"""Expiry scoring and comparable slot order at a fixed clock; synthetic meters only, with no reads, probes or model calls."""
+"""Expiry scoring and quota-weighted price ordering with synthetic meters."""
 import copy
 from fractions import Fraction
-import json
 import math
 import unittest
 
-from runtime.selection import scores, usage_balance
+from runtime.selection import usage_balance
 
 NOW = 1893570000
 HOUR = 3600
@@ -34,36 +33,6 @@ SHORT = meter(25, 1, 5)
 TIMING = meter(50, 5 / 60, 5, age_offset=60)
 AGED = meter(40, 72, 168, age_offset=60)
 CLOSING = meter(10, 0.5 / 60, 5)
-
-ROUTES = {  # subscription is the exact route path ID; only c and c-alias share one
-    'a': dict(subscription='claude-1', price=1.0, score=1.0, expiry=1.0),
-    'b': dict(subscription='chatgpt-1', price=1.0, score=1.0, expiry=1.4),
-    'c': dict(subscription='go-1', price=1.0, score=1.0, expiry=2.0),
-    'c-alias': dict(subscription='go-1', price=1.0, score=1.0, expiry=2.0),
-    'small_gain': dict(subscription='chatgpt-1', price=1.0, score=1.0, expiry=1.2),
-    'outside_bounds': dict(subscription='chatgpt-1', price=1.501, score=1.0, expiry=3.0),
-    'unknown': dict(subscription='chatgpt-1', price=1.0, score=1.0, expiry=None),
-}
-
-
-def reorder_names(names, table=ROUTES):
-    ordered = [dict(route=name, price=table[name]['price'], score=table[name]['score']) for name in names]
-    subscriptions = {name: table[name]['subscription'] for name in names}
-    expiry = {name: table[name]['expiry'] for name in names}
-    return [item['route'] for item in usage_balance.reorder(ordered, subscriptions=subscriptions, expiry=expiry)]
-
-
-def rank_two(*, b_expiry, price_ratio=1.0, score_ratio=1.0, b_subscription='chatgpt-1'):
-    ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=price_ratio, score=score_ratio)]
-    subscriptions = dict(a='claude-1', b=b_subscription)
-    expiry = dict(a=1.0, b=b_expiry)
-    return [item['route'] for item in usage_balance.reorder(ordered, subscriptions=subscriptions, expiry=expiry)]
-
-
-def rank_two_same_subscription(*, b_expiry):
-    return rank_two(b_expiry=b_expiry, b_subscription='claude-1')
-
-
 
 class UsageBalanceTest(unittest.TestCase):
     def test_reference_and_fresh_reset(self):
@@ -163,138 +132,9 @@ class UsageBalanceTest(unittest.TestCase):
         self.assertAlmostEqual(score('chatgpt', {'7d': meter(0, 168, 168, age_offset=899)}), 1)
         self.assertAlmostEqual(score('claude', {'5h': meter(0, 5, 5, age_offset=899), '7d': meter(0, 168, 168)}), 1)
 
-    def test_comparable_bounds(self):
-        base = dict(price=2.0, score=1.0)
-        self.assertTrue(usage_balance.comparable(dict(price=3.0, score=0.97), base))
-        self.assertFalse(usage_balance.comparable(dict(price=3.00000025, score=1.0), base))  # one price step above
-        self.assertFalse(usage_balance.comparable(dict(price=2.0, score=0.969), base))
-        self.assertFalse(usage_balance.comparable(dict(price=2.0), base))
-
-    def test_the_price_bound_is_exact_on_the_catalog_price_grid(self):
-        # The parser rounds each component price to six decimals and the proxy is (3 * input + output) / 4, so a price
-        # is a whole number of 0.00000025 steps. Binary multiplication by 1.5 misses some of them: 0.15 and 0.225.
-        def priced(*pairs):
-            rows = [dict(id='lab/m%d' % n, pricing=dict(prompt='%.12f' % (i * 1e-6), completion='%.12f' % (o * 1e-6)),
-                         benchmarks=dict(artificial_analysis=dict(intelligence_index=50)))
-                    for n, (i, o) in enumerate(pairs)]
-            cache = scores.parse_openrouter(json.dumps(dict(data=rows)).encode())
-            return [dict(price=scores.lookup(cache, 'm%d' % n, 'lab')['price'], score=1.0) for n in range(len(pairs))]
-        self.assertLess(1.5 * 0.15, 0.225)
-        base, edge, above = priced((0.15, 0.15), (0.225, 0.225), (0.225, 0.225001))
-        self.assertEqual((base['price'], edge['price'], above['price']), (0.15, 0.225, 0.22500025))
-        self.assertTrue(usage_balance.comparable(edge, base))
-        self.assertFalse(usage_balance.comparable(above, base))
-        for cents in range(2, 2001, 2):  # every even cent up to 20.00: the bound, then one step above it
-            with self.subTest(cents=cents):
-                bound = cents * 3 // 2 / 100
-                base, edge, above = priced((cents / 100, cents / 100), (bound, bound), (bound, bound + 0.000001))
-                self.assertTrue(usage_balance.comparable(edge, base))
-                self.assertFalse(usage_balance.comparable(above, base))
-        huge = dict(price=1e308, score=1.0)  # finite, but four million times it is not a float
-        self.assertTrue(usage_balance.comparable(huge, huge))
-        self.assertTrue(usage_balance.comparable(dict(price=1.5e300, score=1.0), dict(price=1e300, score=1.0)))
-        self.assertFalse(usage_balance.comparable(huge, dict(price=1e300, score=1.0)))
-
-    def test_reorder_slots(self):
-        self.assertEqual(reorder_names(['a', 'unknown', 'b', 'c', 'c-alias']), ['c', 'unknown', 'c-alias', 'b', 'a'])
-        self.assertEqual(reorder_names(['unknown', 'a', 'b']), ['unknown', 'a', 'b'])
-        self.assertEqual(reorder_names(['a', 'outside_bounds', 'b']), ['b', 'outside_bounds', 'a'])
-        self.assertEqual(reorder_names(['a', 'small_gain', 'b']), ['b', 'small_gain', 'a'])
-
-    def test_reorder_gain_and_bound_boundaries(self):
-        self.assertEqual(rank_two(b_expiry=1.01), ['a', 'b'])
-        self.assertEqual(rank_two(b_expiry=1.25, price_ratio=1.5, score_ratio=.97), ['b', 'a'])
-        self.assertEqual(rank_two(b_expiry=2, price_ratio=1.501), ['a', 'b'])
-        self.assertEqual(rank_two(b_expiry=2, score_ratio=.969), ['a', 'b'])
-        self.assertEqual(rank_two_same_subscription(b_expiry=2), ['a', 'b'])
-
-    def test_reorder_nonparticipants_keep_position(self):
-        ordered = [dict(route=name, price=1.0, score=1.0) for name in ('a', 'b', 'c', 'd')]
-        subscriptions = dict(a='p-a', c='p-c', d='p-d')  # b has no subscription mapping
-        expiry = dict(a=1.0, b=3.0, d=2.0)  # c has no expiry mapping
-        result = usage_balance.reorder(ordered, subscriptions=subscriptions, expiry=expiry)
-        self.assertEqual([item['route'] for item in result], ['d', 'b', 'c', 'a'])
-
-    def test_reorder_without_baseline_usable_score_keeps_order(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='p-a', b='p-b'), expiry=dict(b=2.0))
-        self.assertEqual([item['route'] for item in result], ['a', 'b'])
-
-    def test_reorder_does_not_mutate_inputs(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        subscriptions = dict(a='p-a', b='p-b')
-        expiry = dict(a=1.0, b=2.0)
-        before = copy.deepcopy((ordered, subscriptions, expiry))
-        result = usage_balance.reorder(ordered, subscriptions=subscriptions, expiry=expiry)
-        self.assertEqual([item['route'] for item in result], ['b', 'a'])
-        self.assertIsNot(result, ordered)
-        self.assertEqual((ordered, subscriptions, expiry), before)
-
-    def test_distinct_paths_in_one_family_can_reorder(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b='claude-2'),
-                                       expiry=dict(a=1.0, b=2.0))
-        self.assertEqual([item['route'] for item in result], ['b', 'a'])
-
-    def test_same_path_never_triggers(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b='claude-1'),
-                                       expiry=dict(a=1.0, b=2.0))
-        self.assertEqual([item['route'] for item in result], ['a', 'b'])
-
-    def test_null_or_invalid_identity_is_neutral(self):
-        for bad in (None, '', 5, ['x'], False):
-            with self.subTest(identity=bad):
-                ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-                # A null candidate neither triggers nor reorders.
-                result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b=bad),
-                                               expiry=dict(a=1.0, b=2.0))
-                self.assertEqual([item['route'] for item in result], ['a', 'b'])
-                # A null baseline keeps the baseline order, even with a valid candidate after it.
-                result = usage_balance.reorder(ordered, subscriptions=dict(a=bad, b='chatgpt-1'),
-                                               expiry=dict(a=1.0, b=2.0))
-                self.assertEqual([item['route'] for item in result], ['a', 'b'])
-
-    def test_null_candidate_stays_in_its_slot_and_does_not_trigger(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='n', price=1.0, score=1.0),
-                   dict(route='c', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', n=None, c='chatgpt-1'),
-                                       expiry=dict(a=1.0, n=2.0, c=1.4))
-        self.assertEqual([item['route'] for item in result], ['c', 'n', 'a'])
-        alone = [dict(route='a', price=1.0, score=1.0), dict(route='n', price=1.0, score=1.0)]
-        result = usage_balance.reorder(alone, subscriptions=dict(a='claude-1', n=None), expiry=dict(a=1.0, n=2.0))
-        self.assertEqual([item['route'] for item in result], ['a', 'n'])
-
-    def test_missing_candidate_identity_stays_in_its_slot(self):
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='m', price=1.0, score=1.0),
-                   dict(route='c', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', c='chatgpt-1'),
-                                       expiry=dict(a=1.0, m=5.0, c=1.4))
-        self.assertEqual([item['route'] for item in result], ['c', 'm', 'a'])
-
     def test_oversized_integers_are_invalid_not_crashes(self):
         big = 10 ** 400
-        cases = [
-            (dict(price=big, score=1.0), dict(price=1.0, score=1.0), dict(b=2.0)),   # candidate price
-            (dict(price=1.0, score=big), dict(price=1.0, score=1.0), dict(b=2.0)),   # candidate score
-        ]
-        for candidate, base_fields, expiry in cases:
-            with self.subTest(candidate=candidate):
-                ordered = [dict(route='a', **base_fields), dict(route='b', **candidate)]
-                result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b='chatgpt-1'),
-                                               expiry=dict(a=1.0, **expiry))
-                self.assertEqual([item['route'] for item in result], ['a', 'b'])
-        ordered = [dict(route='a', price=big, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b='chatgpt-1'),
-                                       expiry=dict(a=1.0, b=2.0))
-        self.assertEqual([item['route'] for item in result], ['a', 'b'])  # baseline price
-        ordered = [dict(route='a', price=1.0, score=1.0), dict(route='b', price=1.0, score=1.0)]
-        for expiry in (dict(a=1.0, b=big), dict(a=big, b=2.0)):
-            with self.subTest(expiry=expiry):
-                result = usage_balance.reorder(ordered, subscriptions=dict(a='claude-1', b='chatgpt-1'),
-                                               expiry=expiry)
-                self.assertEqual([item['route'] for item in result], ['a', 'b'])
-        self.assertFalse(usage_balance.comparable(dict(price=big, score=1.0), dict(price=1.0, score=1.0)))
+        self.assertFalse(usage_balance.in_band(dict(price=big), dict(price=1.0)))
 
     def test_oversized_meter_values_are_ignored(self):
         big = 10 ** 400

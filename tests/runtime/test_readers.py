@@ -3792,11 +3792,11 @@ class ChatgptUsageTest(unittest.TestCase):
         return answer
 
     def accounts(self, at):
-        """Proved Claude and ChatGPT accounts at `at`; Claude's reading scores about 4.2, so it is a known baseline."""
+        """Proved Claude and ChatGPT accounts at `at`; Claude's weekly reading scores 1.4."""
         self.data["initialize"]["models"] = [dict(value="claude-sonnet-5-5", resolvedModel="claude-sonnet-5-5",
                                                   supportsEffort=False)]
-        self.data["usage"]["rate_limits"].update(five_hour=dict(utilization=20, resets_at=iso(at + 3600)),
-                                                 seven_day=dict(utilization=40, resets_at=iso(at + 86400)))
+        self.data["usage"]["rate_limits"].update(five_hour=dict(utilization=0, resets_at=iso(at + 5 * 3600)),
+                                                 seven_day=dict(utilization=40, resets_at=iso(at + 72 * 3600)))
         self.write(self.data)
         with mock.patch("time.time", return_value=at):
             self.assertEqual(self.native.refresh(self.settings, command=self.command, environ=self.environ,
