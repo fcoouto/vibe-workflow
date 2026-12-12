@@ -204,7 +204,11 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     for item in kept + paused:
         on_hold = item['route'] in pending
         key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
-        own = scores.lookup(cache, key, _fixed(item['path'], item['model_id']))
+        fixed = _fixed(item['path'], item['model_id'])
+        own = scores.lookup(cache, key, fixed)
+        if item['path'] == antigravity.PATH and fixed is None and own is not None \
+                and own['score_source'] != 'openrouter':
+            own = None  # No lab bounds this model's lookup, so a borrowed score could come from another lab.
         if not on_hold and (own is None or own['score_source'] != 'openrouter'):
             pool['wanted'].add(key)
         if own is None or own['price'] is None:
@@ -218,7 +222,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
-            creator = _creator(cache, key, _fixed(item['path'], item['model_id']))
+            creator = _creator(cache, key, fixed)
             # Without an identity of its own the score's creator still keys the card; it never names a lab.
             pool['creators'][item['route']] = creator or own['creator']
             if creator is not None:
