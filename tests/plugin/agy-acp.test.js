@@ -87,6 +87,20 @@ for line in sys.stdin:
         if "QUOTA_FAIL" in text:
             send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": 429, "message": "RESOURCE_EXHAUSTED: quota exceeded"}})
             continue
+        if "NO_TEXT" in text or "BLANK_TEXT" in text or "FAILED_TOOL" in text:
+            def update(**data):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+            if "FAILED_TOOL" in text:
+                update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"I'll check the file."})
+                update(sessionUpdate="tool_call", toolCallId="cmd", kind="execute", status="in_progress")
+                ask_permission(sid, {"kind":"execute", "name":"run_command", "rawInput":{"CommandLine":"ls"}})
+                update(sessionUpdate="tool_call_update", toolCallId="cmd", status="failed")
+            if "BLANK_TEXT" in text:
+                update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"  \\n"})
+            if "RECOVER" in text:
+                update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"Use >= at the threshold."})
+            send({"jsonrpc":"2.0", "id":msg_id, "result":{"stopReason":"end_turn"}})
+            continue
         if "WAIT_CANCEL" in text:
             # Wait for session/cancel notification then respond cancelled
             for next_line in sys.stdin:
@@ -221,6 +235,28 @@ test("plugin passes raw file targets to host permissions and denies without a ho
     assert.equal((await run({ cwd: join(directory, "outside") })).error, "invalid_cwd")
     assert.equal((await run({ cwd: "/" })).error, "invalid_cwd")
   }
+})
+
+test("empty or interrupted reviews are not successes; only the caller resumes them", async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const context = { directory, sessionID: "parent" }
+  const review = (prompt, session_id) => runner.run({ prompt, session_id, read_only: true }, context)
+  for (const prompt of ["NO_TEXT", "BLANK_TEXT", "FAILED_TOOL", "FAILED_TOOL BLANK_TEXT"]) {
+    const result = await review(prompt)
+    assert.equal(result.status, "error", prompt)
+    assert.equal(result.error, "agy_no_final_reply")
+    assert.ok(result.session_id)
+    const resumed = await review("Finish the review", result.session_id)
+    assert.equal(resumed.session_id, result.session_id)
+    assert.equal(resumed.status, "completed")
+  }
+  const recovered = await review("FAILED_TOOL RECOVER")
+  assert.equal(recovered.status, "completed")
+  assert.match(recovered.reply, /Use >=/)
+  assert.equal((await runner.run({ prompt: "NO_TEXT" }, context)).status, "error")
+  assert.equal((await readFile(log, "utf8")).match(/session\/prompt/g)?.length, 10)
 })
 
 test("resume requires the original parent, directory and mode, even for an unknown session", async (t) => {

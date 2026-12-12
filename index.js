@@ -209,7 +209,9 @@ const agySubagentInput = {
 const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
   "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
   "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
-const description = "Get an advisory provider/model/effort choice. Does not launch or authorize execution. " +
+const description = "When Smart Router is on and no exact model was specified, call smart_router_select before " +
+  "delegating and wait for its result. Looking up this tool does not select a model. " +
+  "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
   " Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model."

@@ -537,7 +537,11 @@ export function createAgySubagent({
       session.busy = true
     }
     let effectivePrompt = prompt
-    if (!readOnly && !sessionId) {
+    if (readOnly) {
+      effectivePrompt = "Read-only task. Use the supplied context first. If needed, use only built-in file read " +
+        "and search tools. Never run shell commands, edit files or delegate. Reply with your findings directly, " +
+        "not a plan. If blocked, explain what you could not verify.\n\n" + prompt
+    } else if (!sessionId) {
       const notes = []
       if (typeof primaryNote === "function") {
         try {
@@ -581,13 +585,17 @@ export function createAgySubagent({
 
       const chunks = []
       let replyBytes = 0
+      let hasAnswer = false
       const unlisten = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
+        // AGY can end a turn right after a denied command, leaving only a progress message.
+        if (readOnly && update?.sessionUpdate === "tool_call_update" && update.status === "failed") hasAnswer = false
         const text = extractChunkText(update)
         if (!text) return
         const bytes = Buffer.byteLength(text)
         if (replyBytes + bytes <= MAX_REPLY_BYTES) {
           chunks.push(text)
           replyBytes += bytes
+          if (text.trim()) hasAnswer = true
         }
       })
       try {
@@ -596,8 +604,12 @@ export function createAgySubagent({
           prompt: [{ type: "text", text: effectivePrompt }],
         }, promptTimeoutMs, context.signal)
         const stopReason = result?.stopReason ?? "end_turn"
+        const cancelled = context.signal?.aborted || stopReason === "cancelled"
+        if (!cancelled && !hasAnswer) {
+          return { status: "error", error: "agy_no_final_reply", session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
+        }
         return {
-          status: context.signal?.aborted || stopReason === "cancelled" ? "cancelled" : "completed",
+          status: cancelled ? "cancelled" : "completed",
           session_id: sessionId,
           model_ref: modelRef,
           stop_reason: stopReason,
