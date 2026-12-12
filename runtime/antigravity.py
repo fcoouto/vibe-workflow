@@ -3,7 +3,6 @@ into one route whose variants are the efforts on offer. The plugin's accounts fi
 rate-limit marks, gates each quota group. No network access; the file is read, never written."""
 from datetime import datetime
 import json
-import math
 import os
 from pathlib import Path
 import stat
@@ -21,6 +20,7 @@ FILE = 'antigravity-accounts.json'
 FRESH = 1800  # the plugin's default cache TTL: an older reading is no current evidence
 LOW = 0.10  # the plugin's soft guard skips an account at 90% used
 MAX_BYTES = 1 << 20
+LIMIT = 1 << 63  # the size bound on JSON numbers the reader keeps: far beyond any epoch, and safe to convert
 BILLING_UNVERIFIED = 'billing_unverified'
 EXHAUSTED = 'quota_exhausted'
 GEMINI_MARK = 'gemini-antigravity'  # the plugin's Gemini rate-limit key; `:<model>` scopes it to one model
@@ -106,9 +106,16 @@ def group_of(base):
     return None
 
 
+def _number(value):
+    """A JSON number the reader keeps: an int or float under LIMIT in size (so NaN, infinities and huge ints drop out
+    before any float conversion); None otherwise."""
+    return value if type(value) in (int, float) and abs(value) < LIMIT else None
+
+
 def _ms(value):
     """Epoch milliseconds as whole seconds, or None."""
-    return int(value) // 1000 if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+    number = _number(value)
+    return int(number) // 1000 if number is not None and number >= 0 else None
 
 
 def _iso(value):
@@ -131,9 +138,9 @@ def _quota(entry):
     `resetTime`. Only the valid fields are kept."""
     if type(entry) is not dict:
         return {}
-    fraction = entry.get('remainingFraction')
+    fraction = _number(entry.get('remainingFraction'))
     found = {}
-    if type(fraction) in (int, float) and math.isfinite(fraction) and 0 <= fraction <= 1:
+    if fraction is not None and 0 <= fraction <= 1:
         found['fraction'] = fraction
     reset = _iso(entry.get('remainingFractionResetTime'))
     reset = _iso(entry.get('resetTime')) if reset is None else reset
@@ -154,19 +161,26 @@ def _record(raw):
                 marks={key: seconds for key, seconds in until.items() if seconds is not None})
 
 
+def _bytes(path):
+    """The bytes of a regular, non-symlink file of at most MAX_BYTES, or None. The descriptor is closed on every path."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as source:
+            raw = source.read(MAX_BYTES + 1)
+        return raw if len(raw) <= MAX_BYTES else None
+    finally:
+        os.close(fd)
+
+
 def read_pool(path):
     """Each account's gate fields from the plugin's accounts file, or None when the file is missing, unreadable,
     a symlink or not a regular file, over MAX_BYTES, not JSON, or without an `accounts` list of objects."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
-                return None
-            raw = source.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            return None
-        value = json.loads(raw)
+        raw = _bytes(path)
+        value = json.loads(raw) if raw is not None else None
     except (OSError, ValueError, RecursionError):
         return None
     accounts = value.get('accounts') if type(value) is dict else None

@@ -336,6 +336,31 @@ class QuotaGateTest(unittest.TestCase):
                 self.path.write_text(text)
                 self.assertIsNone(antigravity.read_pool(self.path))
 
+    def test_directory_at_the_path_is_none_and_leaks_no_descriptor(self):
+        folder = self.home / "folder.json"
+        folder.mkdir()
+
+        def open_descriptors():
+            return len(os.listdir("/dev/fd"))
+
+        before = open_descriptors()
+        for _ in range(20):
+            self.assertIsNone(antigravity.read_pool(folder))
+        self.assertEqual(open_descriptors(), before)
+
+    def test_huge_numbers_neither_raise_nor_block(self):
+        huge = 10 ** 400  # more digits than a float can hold; the reader must neither raise nor keep it
+        cases = {
+            "cache time": account(cache=quota("claude", 0.05, NOW + 3600), cachedQuotaUpdatedAt=huge),
+            "fraction": account(cache={"claude": dict(remainingFraction=huge, resetTime=sel.iso(NOW + 3600))}),
+            "mark": account(marks={"claude": huge}),
+        }
+        for name, record in cases.items():
+            with self.subTest(name=name):
+                self.write(record)
+                self.assertIsNotNone(antigravity.read_pool(self.path))
+                self.assertEqual(self.gate(CLAUDE), (None, None))
+
     def test_read_pool_drops_a_malformed_fraction(self):
         self.write(account(cache={"claude": dict(remainingFraction="0.05", resetTime=sel.iso(NOW + 3600))}))
         self.assertEqual(antigravity.read_pool(self.path)[0]["quota"], {"claude": {"reset_at": NOW + 3600}})
