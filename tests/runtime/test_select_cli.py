@@ -155,8 +155,10 @@ class UsageRefreshCliTest(unittest.TestCase):
 
     def bind(self, state, family):
         binding = dict(key="a" * 32, generation="b" * 32)
-        self.account._transition(state / "router.json", family, lambda part: dict(
-            identity=binding, account=dict(binding, observed_at=int(time.time()))))
+        account = dict(binding, observed_at=int(time.time()))
+        if family == "antigravity":
+            account["source"] = "agy-acp"
+        self.account._transition(state / "router.json", family, lambda part: dict(identity=binding, account=account))
 
     def run_process(self, raw, *flags, state=None):
         return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(state or self.state), *flags],
