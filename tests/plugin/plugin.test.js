@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, writeFile, readFile, copyFile, realpath, rm, symlink } 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { makeRoutable } from "../../src/routes.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -230,7 +231,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -279,6 +280,32 @@ print(Path("answer.json").read_text())
     assert.ok(!("model_ref" in answer.alternatives[1]))
     assert.equal(answer.alternatives[2], null)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("modelRef keeps a concrete id when effort_in_id", async () => {
+  const f = await fixture(`from pathlib import Path
+print(Path("answer.json").read_text())
+`)
+  try {
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({
+      state: "selected", reason: null,
+      route: { provider: "google", model: "antigravity-claude-opus-5-5-high", effort: "high", effort_in_id: true },
+      alternatives: [{ provider: "p", model: "m", effort: "high" }],
+      admission: false, reservation: false, spend_permit: false,
+    }))
+    const answer = JSON.parse((await f.execute()).content)
+    assert.equal(answer.route.model_ref, "google/antigravity-claude-opus-5-5-high")
+    assert.equal(answer.alternatives[0].model_ref, "p/m#high")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("makeRoutable needs a rule for the provider and, when the rule names one, a matching model prefix", async () => {
+  const routable = makeRoutable([{ provider: "google", model_prefix: "antigravity-" }, { provider: "openai" }])
+  assert.equal(routable("google", "antigravity-gemini-4-neon-high"), true)
+  assert.equal(routable("google", "gemini-4-neon"), false)
+  assert.equal(routable("openai", "gpt-x"), true)
+  assert.equal(routable("unknown", "x"), false)
+  assert.equal(makeRoutable([])("openai", "gpt-x"), false)
 })
 
 test("model_ref skips a null route and leaves no-selection answers unchanged", async () => {
@@ -2901,6 +2928,17 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
     assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"]])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("models() sends only routable google models", async () => {
+  const f = await fixture(selected, listed(
+    info({ id: "antigravity-gemini-4-neon-high", modelID: "antigravity-gemini-4-neon-high", providerID: "google", variants: [] }),
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" })))
+  try {
+    await f.execute()
+    const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
+    assert.deepEqual(models.map((m) => [m.provider, m.id, m.variants]), [["google", "antigravity-gemini-4-neon-high", []]])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

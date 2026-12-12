@@ -4,7 +4,7 @@ import copy
 import math
 import time
 
-from runtime import feedback, native_catalog, opencode_account, routing, routing_paths, \
+from runtime import antigravity, feedback, native_catalog, opencode_account, routing, routing_paths, \
     routing_observations, scores, subscription_billing, usage_balance
 
 CLAUDE = 'opencode-claude-subscription'
@@ -67,9 +67,11 @@ def _key(route, catalog):
 
 def excluded(item, key, entries):
     """True when an excluded_models entry names this route: its bare model name, its catalog key or its route name
-    exactly, or its provider/model with any #variant dropped from the entry."""
-    pair = f"{item['provider']}/{item['model']}"
-    return any(entry in (item['model'], key, item['route']) or entry.split('#', 1)[0] == pair for entry in entries)
+    exactly, or its provider/model with any #variant dropped from the entry. A folded route also answers to every
+    concrete id folded into it."""
+    names = (item['model'], *antigravity.concrete(item))
+    pairs = [f"{item['provider']}/{name}" for name in names]
+    return any(entry in (*names, key, item['route']) or entry.split('#', 1)[0] in pairs for entry in entries)
 
 
 def _constrained(item, key, constraints):
@@ -81,6 +83,12 @@ def _usable_row(entry):
     creator = entry.get('creator')
     return type(entry.get('key')) is str and bool(entry['key']) and type(creator) is str \
         and feedback._lab(creator) not in ('', 'openrouter')
+
+
+def _fixed(path, model_id):
+    """The creator a plan fixes for its models. The Antigravity pool carries several labs, so its creator comes from
+    the backend model; None when the plan or the model names none."""
+    return antigravity.creator_of(model_id) if path == antigravity.PATH else scores.CREATOR.get(path)
 
 
 def _creator(cache, key, fixed=None):
@@ -106,7 +114,7 @@ def _identify(path, name, model_id, state_dir):
         cache = scores.load(Path(state_dir))
     except Exception:
         cache = None
-    return _creator(cache, key, scores.CREATOR.get(path)), key
+    return _creator(cache, key, _fixed(path, model_id)), key
 
 
 def _known_lab(creator):
@@ -193,10 +201,17 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     if not _has_scores(cache):
         return dict(pool, reason='scores_unavailable' if kept else 'no_eligible_route')
     pool.update(had=had, cache=cache)
+    plans = {}  # catalog key to the plans that carry it: only a model on two plans has a home to prefer
+    for item in kept + paused:
+        plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
         key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
-        own = scores.lookup(cache, key, scores.CREATOR.get(item['path']))
+        fixed = _fixed(item['path'], item['model_id'])
+        own = scores.lookup(cache, key, fixed)
+        if item['path'] == antigravity.PATH and fixed is None and own is not None \
+                and own['score_source'] != 'openrouter':
+            own = None  # No lab bounds this model's lookup, so a borrowed score could come from another lab.
         if not on_hold and (own is None or own['score_source'] != 'openrouter'):
             pool['wanted'].add(key)
         if own is None or own['price'] is None:
@@ -210,7 +225,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
-            creator = _creator(cache, key, scores.CREATOR.get(item['path']))
+            creator = _creator(cache, key, fixed)
             # Without an identity of its own the score's creator still keys the card; it never names a lab.
             pool['creators'][item['route']] = creator or own['creator']
             if creator is not None:
@@ -218,7 +233,8 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
             pool['labs'][item['route']] = _known_lab(creator)
             target = held if on_hold else pool['candidates']
             target.append(dict(item, effort=effort, score=own['score'], score_source=own['score_source'], price=own['price'],
-                               released=item['released'] or own['released']))
+                               released=item['released'] or own['released'], key=key,
+                               home=len(plans[key]) > 1 and routing.HOME.get(pool['labs'][item['route']]) == item['path']))
     if not kept:
         pool['reason'] = 'no_eligible_route'
     return pool
@@ -500,6 +516,16 @@ def _reconsider(pool, wanted, held, *, needs_more, cancelled):
     return eligible
 
 
+def _public(item):
+    """A pick as the caller sees it. An Antigravity pick names the concrete id its effort selects, which already
+    carries that effort (`effort_in_id`); `effort` stays for display."""
+    hidden = ('_quota_evidence', 'key') + antigravity.PRIVATE  # `key` only lets ranking pair copies of one model
+    shown = {key: value for key, value in item.items() if key not in hidden}
+    if item['path'] == antigravity.PATH:
+        shown.update(model=antigravity.target(item, item['effort']), effort_in_id=True)
+    return shown
+
+
 def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled):
     pool = _candidates(request['models'], level, constraints, request['task'].get('context_tokens', 0),
                        state_dir=state_dir, source=source, fetch=fetch, fixed=now, task=request['task'], seen=seen,
@@ -552,7 +578,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                                                          pool['excluded'], chosen))
     details.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], _clock(pool),
                                                             pool['excluded']))
-    public = [{key: value for key, value in item.items() if key != '_quota_evidence'} for item in chosen]
+    public = [_public(item) for item in chosen]
     answer = result('selected' if chosen else 'no_selection', reason, level=level, excluded=pool['excluded'],
                      route=public[0] if public else None, alternatives=public[1:], below_level=below and bool(chosen),
                     **details)
@@ -581,7 +607,10 @@ def _model_identity(model, state_dir):
                                            variants=[], context=None, released=0)])
     except Exception:
         found = []
-    return _identify(found[0]['path'] if found else None, model['id'], model['id'], state_dir)
+    path = found[0]['path'] if found else None
+    # An Antigravity id carries its effort; the model it names is the backend base.
+    model_id = antigravity.base_of(model['id']) if path == antigravity.PATH else model['id']
+    return _identify(path, model['id'], model_id, state_dir)
 
 
 def _identity(entry, model, state_dir):

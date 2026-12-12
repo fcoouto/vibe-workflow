@@ -160,6 +160,44 @@ def routes(items):
     return [item['route'] for item in items]
 
 
+class HomeTest(unittest.TestCase):
+    def test_cheapest_first_home_key(self):
+        def first(*items):
+            return routes(routing.strongest(list(items)))[0]
+        a, b = c('a', 'k', 'anthropic', 60), dict(c('b', 'k', 'anthropic', 60), home=True)
+        self.assertEqual(first(a, b), 'b')
+        self.assertEqual(first(dict(a, home=False), b), 'b')
+        self.assertEqual(first(dict(a, home=False), dict(b, home=False)), 'a')
+        self.assertEqual(first(a, dict(b, home=True, released=-1)), 'a')  # released decides before home
+        self.assertEqual(first(dict(a, score_source='family'), b), 'b')
+        self.assertEqual(first(a, dict(b, score_source='family', home=True)), 'a')  # an own score decides first
+        self.assertEqual(routes(routing.order([a, b], 1, 60)), ['b', 'a'])  # a missing `home` counts as false
+
+    def test_home_only_orders_copies_of_one_model(self):
+        copy_home = dict(c('z-claude', 'opus', 'anthropic', 60), home=True)
+        copy_away = c('a-other', 'opus', 'anthropic', 60)
+        unlike = c('m-sonnet', 'sonnet', 'anthropic', 60)
+        # An unlike model at an exact tie keeps route-name order against a home copy.
+        self.assertEqual(routes(routing.order([copy_home, unlike], 1, 60)), ['m-sonnet', 'z-claude'])
+        self.assertEqual(routes(routing.strongest([copy_home, unlike])), ['m-sonnet', 'z-claude'])
+        # With both copies present the home copy takes the slot of the sibling it beats; nothing else moves.
+        self.assertEqual(routes(routing.order([copy_home, copy_away, unlike], 1, 60)),
+                         ['z-claude', 'm-sonnet', 'a-other'])
+        self.assertEqual(routes(routing.strongest([unlike, copy_away, copy_home])),
+                         ['z-claude', 'm-sonnet', 'a-other'])
+        # A better tier is never overtaken by a home copy.
+        cheaper = c('b-cheap', 'opus', 'anthropic', 60, price=0.5)
+        self.assertEqual(routes(routing.order([copy_home, cheaper], 1, 60)), ['b-cheap', 'z-claude'])
+        # Council seats prefer the home copy of one model.
+        self.assertEqual(routes(routing.seats([copy_away, copy_home])), ['z-claude'])
+        self.assertEqual(routes(routing.seats([copy_home, unlike, copy_away])), ['m-sonnet', 'z-claude'])
+
+    def test_home_plans(self):
+        self.assertEqual(routing.HOME, {'anthropic': 'opencode-claude-subscription',
+                                        'openai': 'opencode-chatgpt-subscription',
+                                        'google': 'opencode-antigravity-subscription'})
+
+
 class SeatsTest(unittest.TestCase):
     def test_one_per_lab_then_more_frontier(self):
         found = routing.seats([c('fable', 'claude-fable-5-2', 'anthropic', 64.6), c('opus', 'claude-opus-5-5', 'anthropic', 59.1),

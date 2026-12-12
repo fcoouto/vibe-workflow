@@ -16,6 +16,9 @@ NEAR_SCORE = 0.97
 NEAR_PRICE = 0.5
 TOLERANCE = 1e-9
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+# Each lab's own plan: the copy of a model there wins an exact tie with its copies on other plans.
+HOME = {'anthropic': 'opencode-claude-subscription', 'openai': 'opencode-chatgpt-subscription',
+        'google': 'opencode-antigravity-subscription'}
 
 
 def _text(value):
@@ -107,16 +110,40 @@ def order(candidates, level, anchor):
     near = [item for item in candidates if item['score'] >= NEAR_SCORE * floor
             and item['price'] <= NEAR_PRICE * cheapest]
     picked = {item['route']: item for item in ok + near}.values()
-    return sorted(picked, key=_cheapest_first)
+    return _home_first(sorted(picked, key=_cheapest_first), _tier)
 
 
 def strongest(candidates):
-    return sorted(candidates, key=_strongest_first)
+    return _home_first(sorted(candidates, key=_strongest_first), lambda item: (-item['score'], *_tier(item)))
 
 
 def _cheapest_first(item):
+    return *_tier(item), item['route']
+
+
+def _tier(item):
     # At equal price and score, an own score ranks before a family-borrowed one.
-    return item['price'], -item['score'], item.get('score_source') == 'family', -item['released'], item['route']
+    return item['price'], -item['score'], item.get('score_source') == 'family', -item['released']
+
+
+def _home_first(ordered, tier):
+    """`ordered` with each model's home copy moved ahead of its same-key copies within a run of equal `tier`. Copies
+    only trade their own slots, so every other position (unlike models tie by route name) stays where it was."""
+    result, start = list(ordered), 0
+    while start < len(result):
+        end = start + 1
+        while end < len(result) and tier(result[end]) == tier(result[start]):
+            end += 1
+        slots = {}
+        for index in range(start, end):
+            if result[index].get('key') is not None:
+                slots.setdefault(result[index]['key'], []).append(index)
+        for indexes in slots.values():
+            copies = sorted((result[index] for index in indexes), key=lambda item: not item.get('home', False))
+            for index, item in zip(indexes, copies):
+                result[index] = item
+        start = end
+    return result
 
 
 def _identity(item, bases):
@@ -139,7 +166,7 @@ def seats(candidates):
     for item in candidates:
         bases.setdefault(_identity(item, {}), set()).add(item['score'])
     kept = {}
-    for item in sorted(candidates, key=_strongest_first):
+    for item in strongest(candidates):
         kept.setdefault(_identity(item, bases), item)
     ranked = sorted(kept.values(), key=_strongest_first)
     floor = FRONTIER * max((item['score'] for item in ranked), default=0)

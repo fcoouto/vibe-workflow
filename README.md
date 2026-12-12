@@ -43,7 +43,7 @@
 
 A typo fix and a database migration don’t need the same model. When your agent
 hands off a task, Smart Router suggests a model and effort level from the
-Claude, ChatGPT, Google AI, or OpenCode Go plan you already have.
+Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 
 > Ask a subagent to review my staged changes for missing tests.
 
@@ -74,6 +74,8 @@ Claude, ChatGPT, Google AI, or OpenCode Go plan you already have.
 - Each session gets one vote per model and kind of work.
 - Smart Router keeps ratings on your machine and sends them nowhere.
 - Smart Router never spends money. It only suggests.
+- Antigravity plans work through a community plugin. Its own warning applies:
+  “Unofficial plugin. Google may restrict accounts using third-party clients.”
 
 </details>
 

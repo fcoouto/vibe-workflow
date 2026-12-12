@@ -4,6 +4,7 @@ Importing ``tests`` points HOME at a fresh temporary directory (unless a runner 
 canonical, existing VCW_TEST_HOME outside the real home), rebinds import-time state-path constants that captured
 the real home, and installs an audit hook that refuses file operations on the real home's workflow state roots,
 and destructive ones (rmtree, rename, rmdir, remove) on their ancestors below the home, such as ~/.local or ~/.codex.
+Outside operator tools it also drops OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME, which can name the plugin's accounts file.
 
 What the hook cannot see, and only the redirected HOME prevents:
 - relative names that the audit event cannot place: those used with a ``dir_fd``, and every relative ``open``
@@ -185,6 +186,8 @@ elif not operator:
             os.environ.pop(variable)
 HOME = os.path.realpath(str(Path.home()))
 if not operator:
+    os.environ.pop('OPENCODE_CONFIG_DIR', None)  # the Antigravity accounts file lives there: no test may read one
+    os.environ.pop('XDG_CONFIG_HOME', None)  # the same file lives under $XDG_CONFIG_HOME/opencode when that is set
     previous = {original['HOME'], os.path.realpath(original['HOME'])} if original['HOME'] and not deferred else set()
     rebind(real_homes | previous, HOME)
 if not operator and not getattr(sys, '_vcw_home_guard', False):
