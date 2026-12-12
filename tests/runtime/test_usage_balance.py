@@ -346,6 +346,12 @@ class MultiplierTest(unittest.TestCase):
         self.assertEqual(self.m('chatgpt', None), 1)
         self.assertEqual(self.m('chatgpt', {'7d': 'x'}), 1)
 
+    def test_malformed_family_is_one(self):
+        for family in ([], {}, None):
+            with self.subTest(family=family):
+                self.assertEqual(self.m(family, {}), 1)
+                self.assertEqual(self.m(family, {'7d': meter(90, 2, 168)}), 1)
+
     def test_in_band_rejects_invalid_prices(self):
         cheapest = dict(price=0.15)
         self.assertTrue(usage_balance.in_band(dict(price=0.28125), cheapest))         # exactly 15/8

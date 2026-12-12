@@ -167,7 +167,7 @@ def _paces_out(meter, name, other):
 def expiry_score(family, meters, *, now):
     """The route's expiry priority: 1.0 when nothing earns a boost, the largest unsuppressed boost otherwise, None
     when no valid, fresh, verified 5-hour or weekly window exists. An unknown or invalid meter is ignored alone."""
-    siblings = SIBLINGS.get(family)
+    siblings = SIBLINGS.get(family) if type(family) is str else None
     if siblings is None:
         return None
     fresh = _scored(meters, now)
@@ -203,7 +203,9 @@ def _price_units(value):
 
 def multiplier(family, meters, *, now):
     """A route's usage multiplier: PENALTY when a fresh reading is past HEADROOM_USED, else the highest step that its
-    expiry score reaches, else 1. Unknown, stale or malformed readings give 1."""
+    expiry score reaches, else 1. A family that is not a string, and unknown, stale or malformed readings, give 1."""
+    if type(family) is not str:
+        return Fraction(1)
     if any(value['used_percent'] > HEADROOM_USED for value in _scored(meters, now).values()):
         return PENALTY
     score = expiry_score(family, meters, now=now)
