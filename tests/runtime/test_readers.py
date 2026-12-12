@@ -380,6 +380,18 @@ class ReaderTest(unittest.TestCase):
         rate["limits"] = [dict(kind="weekly_all", scope=None, percent=percent, resets_at=reset)]
         self.write(self.data)
 
+    def test_claude_fallback_gate(self):
+        self.weekly_only()
+        rate = self.data["usage"]["rate_limits"]
+        del rate["seven_day"]["resets_at"]
+        rate["limits"][0]["resets_at"] = None
+        self.write(self.data)
+        with mock.patch("time.time", return_value=self.now):
+            self.refresh(need=())
+            self.assertEqual(self.opencode()["state"], "stored")
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.route, self.now + 61), 14339)
+        self.assertEqual(self.native.usable_windows(self.settings, self.now), [])
+
     def test_weekly_only_exhaustion_is_bound_and_expires_at_reset(self):
         self.weekly_only()
         with mock.patch("time.time", return_value=self.now):
