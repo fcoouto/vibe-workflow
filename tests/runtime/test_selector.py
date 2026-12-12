@@ -1280,6 +1280,22 @@ class BalanceTest(unittest.TestCase):
             result = self.select(Hinted(self.hints))
         self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
 
+    def test_a_nonfinite_score_never_joins_the_usage_band(self):
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("claude-agent", "claude-sonnet-5-6"),
+                  model("opencode-go", "kimi-x-1"), model("opencode-go", "kimi-x-2")]
+        source = Hinted({KIMI[2]: GO_HEALTHY})
+        adjusted = selector._adjusted
+
+        def corrupt(*args):
+            item = adjusted(*args)
+            return dict(item, score=float("inf"), catalog_score=float("inf")) if item["route"] == KIMI[2] else item
+
+        with mock.patch.object(selector, "_adjusted", side_effect=corrupt):
+            result = self.select(source, models=models, raw=alias_body())
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
+        self.assertNotIn(KIMI[2], source.hint_reads)
+        json.dumps(result, allow_nan=False)
+
     def test_a_healthy_comparable_go_route_is_promoted_over_the_claude_baseline(self):
         source = Hinted(self.hints)
         result = self.select(source)
@@ -1472,9 +1488,9 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual({entry["reason"] for entry in pool["excluded"]}, {"account_changed"})
 
     def test_an_exact_effective_price_tie_falls_to_score(self):
-        exact = self.select(Hinted(self.hints), raw=balance_body(claude=(0.15, 0.15, 76), go=(0.225, 0.225, 75)))
-        self.assertEqual((exact["route"]["route"], exact["route"]["price"]), (CLAUDE_ROUTE, 0.15))
-        below = self.select(Hinted(self.hints), raw=balance_body(claude=(0.15, 0.15, 76), go=(0.225, 0.224999, 75)))
+        exact = self.select(Hinted(self.hints), raw=balance_body(claude=(0.1, 0.1, 76), go=(0.15, 0.15, 75)))
+        self.assertEqual((exact["route"]["route"], exact["route"]["price"]), (CLAUDE_ROUTE, 0.1))
+        below = self.select(Hinted(self.hints), raw=balance_body(claude=(0.1, 0.1, 76), go=(0.15, 0.149999, 75)))
         self.assertEqual(below["route"]["route"], GO_ROUTE)
 
 
@@ -1614,6 +1630,7 @@ class MovingClockTest(unittest.TestCase):
         steady = self.select(Ticking(hints, self.clock), Fetch(balance_body()))
         self.assertEqual(steady["route"]["route"], CHATGPT_ROUTE)  # 6 x 1.25 > 7
         self.clock[0] = NOW
+        # Billing reads: two for eligibility, one Claude scope recheck (ChatGPT has m = 1), then confirmation.
         source = Ticking(hints, self.clock, jump_at=4, jump=10)
         result = self.select(source, Fetch(balance_body()))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)

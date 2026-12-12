@@ -1018,7 +1018,8 @@ by synthetic transports only.
 The designs are `docs/superpowers/specs/2026-11-26-subscription-usage-balance-design.md` and
 `docs/superpowers/specs/2026-12-12-quota-weighted-price-design.md`; this section records what the code does and
 what it does not prove. Qualifiers within 15/8 of the cheapest qualifier's price are sorted by price divided by
-their usage multiplier. The multiplier is 4/5 when any fresh applicable meter has under 10 points left, 5/4 or
+their usage multiplier when at least two subscription paths are in the band. In a review, the band is measured from
+the cheapest qualified independent route. The multiplier is 4/5 when any fresh applicable meter has under 10 points left, 5/4 or
 3/2 from the expiry score, and 1 otherwise. The worst swing is 1.875 times the cheapest qualifier's price.
 Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
@@ -1046,8 +1047,8 @@ discrete. The batch is stored under `antigravity_usage` in the Antigravity part 
 and generation of the proved Antigravity record, and guarded by its own lock, `.antigravity-usage.lock`. Accepted
 limits, not guarantees: `agy` and the plugin are assumed to use the same Google account, and nothing checks it. When
 the plugin file lists several usable accounts, neither source supplies ranking meters; the plugin file still gates quota across the usable accounts, as before. The `gemini-flash` group keeps the plugin-file
-reading, because `agy` does not list it. A plugin-file 5-hour meter alone no longer boosts; a 5-hour boost needs a
-fresh weekly sibling.
+reading, because `agy` does not list it, and therefore no longer gets a boost. A plugin-file meter has an inferred
+window: it can count a route dearer above 90% used and never boosts.
 
 Stored state. A number such as `1e400` in a stored file decodes as infinity, which the strict write refuses. Before an
 account write, a ranking batch that cannot be written back is dropped. If a ChatGPT usage record still cannot be
@@ -1057,7 +1058,7 @@ stored, the write still fails.
 
 Timing. Each meter's `earliest` is the whole second before the exchange and `latest` the whole second after it
 returns. That interval bounds the exchange, not the age of the provider's accounting, which is unknown. A notification
-never renews a hint. A promotion stands only if the clock at the end of final confirmation is not behind the clock the
+never renews a hint. A move stands only if the clock at the end of final confirmation is not behind the clock the
 readings were ranked at, and is before the first reset or age-out of a reading that supports it; otherwise the
 baseline order is confirmed. In either confirmation pass, a route whose account changed ends its binding (the scope
 and the marker it was given) for every alias that carries it, including one confirmed a moment earlier. A newer marker

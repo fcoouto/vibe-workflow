@@ -1,6 +1,6 @@
 # Quota-Weighted Price
 
-**Status:** Draft for user review, 12 December 2026. Nothing is implemented, installed or activated.
+**Status:** Approved and implemented on branch feat/quota-weighted-price, 12 December 2026. Not yet released.
 
 **Basis:** The user's direction in the 12 December brainstorming session, a review of the proposal by one frontier
 council member (Fable) the same day, and the shipped

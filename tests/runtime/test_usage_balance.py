@@ -224,6 +224,8 @@ class MultiplierTest(unittest.TestCase):
         ordered = [dict(route=name, price=price, score=1.0, released=0) for name, price in (('a', 1.0), ('b', 1.8), ('c', 2.0))]
         result = usage_balance.weigh(ordered, dict(b=usage_balance.PENALTY))  # c is outside 15/8 of a, so m = 1
         self.assertEqual([item['route'] for item in result], ['a', 'c', 'b'])  # 1, 2, 2.25
+        result = usage_balance.weigh(ordered, dict(c=Fraction(3, 2)))
+        self.assertEqual([item['route'] for item in result], ['a', 'b', 'c'])
 
     def test_weigh_does_not_mutate(self):
         ordered = [dict(route='a', price=1.0, score=1.0, released=0), dict(route='b', price=1.2, score=1.0, released=0)]

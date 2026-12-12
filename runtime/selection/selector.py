@@ -351,10 +351,12 @@ def _multiplier(source, item, now):
 
 def _group(ordered, qualifies):
     """Qualifying routes within the baseline's price band, when at least two subscription paths participate."""
-    if qualifies is None or not ordered or not qualifies(ordered[0]):
+    if qualifies is None or not ordered or not usage_balance._number(ordered[0].get('score')) \
+            or not qualifies(ordered[0]):
         return None  # below level, or a near-floor winner: the original baseline behavior
     base = ordered[0]
-    group = [item for item in ordered if qualifies(item) and usage_balance.in_band(item, base)]
+    group = [item for item in ordered if usage_balance._number(item.get('score')) and qualifies(item)
+             and usage_balance.in_band(item, base)]
     return group if len({item['path'] for item in group}) >= 2 else None
 
 
