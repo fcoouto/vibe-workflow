@@ -262,7 +262,38 @@ class QuotaGateTest(unittest.TestCase):
                 self.write(account(cache=cache))
                 self.assertEqual(self.gate(CLAUDE), (None, None))
         self.write(account(cache=quota("claude", 0, NOW + 3600), updated=NOW - 1801))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 3600))
+        self.write(account(cache=quota("claude", 0.05, NOW + 3600), updated=NOW - 1801))
         self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_zero_without_reset(self):
+        zero = {"claude": dict(remainingFraction=0)}
+        self.write(account(cache=zero, updated=NOW))
+        before = self.path.read_bytes()
+        self.assertEqual(self.gate(CLAUDE, NOW + 1801), ("quota_exhausted", 12599))
+        self.assertEqual(self.gate(CLAUDE, NOW + 14399), ("quota_exhausted", 1))
+        self.assertEqual(self.gate(CLAUDE, NOW + 14400), (None, None))
+        self.assertEqual(self.gate(NEON), (None, None))
+        self.assertEqual(antigravity.meters(antigravity.read_pool(self.path), dict(model_id=CLAUDE), NOW), {})
+        self.assertEqual(self.path.read_bytes(), before)
+        healthy = account(cache=quota("claude", 0.8, NOW + 600), updated=NOW)
+        self.write(account(cache=zero), healthy)
+        self.assertEqual(self.gate(CLAUDE), (None, None))
+        for row in (healthy, account(cache=zero, updated=None), account(cache=zero, updated=NOW + 1),
+                    account(cache={"claude": dict(remainingFraction=0.01)}),
+                    account(cache=quota("claude", 0, NOW - 60)), account(cache=quota("claude", 0, NOW - 1))):
+            self.write(row)
+            self.assertEqual(self.gate(CLAUDE), (None, None))
+
+    def test_mark_expiry_only_releases_its_own_older_zero(self):
+        zero = {"gemini-pro": dict(remainingFraction=0, resetTime="invalid")}
+        marks = {"gemini-antigravity:gemini-4-neon-high": at(NOW + 100)}
+        self.write(account(cache=zero, updated=NOW, marks=marks))
+        self.assertEqual(self.gate(NEON), ("quota_exhausted", 100))
+        self.assertEqual(self.gate(NEON, NOW + 100), (None, None))
+        self.assertEqual(self.gate(CARBON, NOW + 100), ("quota_exhausted", 14300))
+        self.write(account(cache=zero, updated=NOW + 100, marks=marks))
+        self.assertEqual(self.gate(NEON, NOW + 100), ("quota_exhausted", 14400))
 
     def test_fresh_low_blocks_group_only(self):
         self.write(account(cache=quota("claude", 0.05, NOW + 3600)))
@@ -318,6 +349,8 @@ class QuotaGateTest(unittest.TestCase):
         self.write(account(marks={"claude": at(NOW + 7 * day)}))
         self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 7 * day))
         self.write(account(cache=quota("claude", 0, NOW + 9 * day), updated=NOW - 60))
+        self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 14340))
+        self.write(account(cache=quota("claude", 0.05, NOW + 9 * day), updated=NOW - 60))
         self.assertEqual(self.gate(CLAUDE), (None, None))
         self.write(account(cache=quota("claude", 0, NOW + 7 * day), updated=NOW - 60))
         self.assertEqual(self.gate(CLAUDE), ("quota_exhausted", 7 * day))

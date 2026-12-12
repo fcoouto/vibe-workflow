@@ -11,6 +11,7 @@ MAX_FILE = 1 << 20
 READ_ATTEMPTS = 3  # a writer's atomic replacement may land between the named check and the open
 FRESH_SECONDS = 900
 EXHAUSTED_RECHECK_SECONDS = 60
+QUOTA_FALLBACK_SECONDS = 4 * 3600
 CLOCK_MARGIN = 60
 WINDOW_UNIT = 'utilization_thousandths'
 WINDOW_UNITS = 1000

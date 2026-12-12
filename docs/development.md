@@ -602,6 +602,29 @@ at `data.error`, keeping the top-level and `properties` fallbacks. An event stre
 is not re-subscribed if it ends, so later limits go unmarked until the plugin reloads.
 Other OpenCode versions are unverified.
 
+### Quota cooldowns for every plan
+
+Each subscription adapter must identify the authoritative exhaustion signal, its
+observation time, its scope and what proves recovery. Use the provider's valid
+reset. When confirmed exhaustion has no usable reset, use the observation time
+plus `storage.QUOTA_FALLBACK_SECONDS` (four hours). Never restart a pause by
+rereading the same evidence or treating an elapsed reset as missing. A newer
+confirmation starts a new interval; keep a longer active stored deadline.
+Only newer confirmed recovery clears a pause early. Missing usage alone,
+expired access and low headroom do not start fallback pauses. Estimated
+deadlines are neither ranking hints nor billing proof.
+
+Claude applies limits to account windows, families or models. Go applies
+workspace windows across models. Antigravity uses a timestamped zero per
+account and group, even after the 30-minute soft guard expires. A route is
+blocked only if all usable accounts are blocked for it. Google AI and ChatGPT
+use their existing limit events. Google's queued-event comparisons use the
+same four hours; account ineligibility is a separate one-hour pause.
+
+For each new path in `config/routes.json`, add a real adapter case to
+`tests/runtime/test_quota_cooldown.py` and tests for scope and recovery.
+Selection and council must agree. Reuse existing reads; never poll.
+
 ### On-demand ChatGPT cooldown recheck
 
 The local Codex login remains the reference for the cooldown estimate. Smart
