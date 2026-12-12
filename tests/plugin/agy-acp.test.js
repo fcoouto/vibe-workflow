@@ -94,7 +94,10 @@ for line in sys.stdin:
                 update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"I'll check the file."})
                 update(sessionUpdate="tool_call", toolCallId="cmd", kind="execute", status="in_progress")
                 ask_permission(sid, {"kind":"execute", "name":"run_command", "rawInput":{"CommandLine":"ls"}})
-                update(sessionUpdate="tool_call_update", toolCallId="cmd", status="failed")
+                if "ALT_EVENT" in text:
+                    update(type="tool_call", toolCallId="cmd", status="failed")
+                else:
+                    update(sessionUpdate="tool_call_update", toolCallId="cmd", status="failed")
             if "BLANK_TEXT" in text:
                 update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"  \\n"})
             if "RECOVER" in text:
@@ -243,7 +246,8 @@ test("empty or interrupted reviews are not successes; only the caller resumes th
   t.after(() => runner.close())
   const context = { directory, sessionID: "parent" }
   const review = (prompt, session_id) => runner.run({ prompt, session_id, read_only: true }, context)
-  for (const prompt of ["NO_TEXT", "BLANK_TEXT", "FAILED_TOOL", "FAILED_TOOL BLANK_TEXT"]) {
+  const interrupted = ["NO_TEXT", "BLANK_TEXT", "FAILED_TOOL", "FAILED_TOOL BLANK_TEXT", "FAILED_TOOL ALT_EVENT"]
+  for (const prompt of interrupted) {
     const result = await review(prompt)
     assert.equal(result.status, "error", prompt)
     assert.equal(result.error, "agy_no_final_reply")
@@ -256,7 +260,7 @@ test("empty or interrupted reviews are not successes; only the caller resumes th
   assert.equal(recovered.status, "completed")
   assert.match(recovered.reply, /Use >=/)
   assert.equal((await runner.run({ prompt: "NO_TEXT" }, context)).status, "error")
-  assert.equal((await readFile(log, "utf8")).match(/session\/prompt/g)?.length, 10)
+  assert.equal((await readFile(log, "utf8")).match(/session\/prompt/g)?.length, interrupted.length * 2 + 2)
 })
 
 test("resume requires the original parent, directory and mode, even for an unknown session", async (t) => {

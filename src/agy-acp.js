@@ -539,8 +539,8 @@ export function createAgySubagent({
     let effectivePrompt = prompt
     if (readOnly) {
       effectivePrompt = "Read-only task. Use the supplied context first. If needed, use only built-in file read " +
-        "and search tools. Never run shell commands, edit files or delegate. Reply with your findings directly, " +
-        "not a plan. If blocked, explain what you could not verify.\n\n" + prompt
+        "and search tools. Never run shell commands, edit files or delegate. Return the requested result directly, " +
+        "without progress updates. If blocked, explain what you could not verify.\n\n" + prompt
     } else if (!sessionId) {
       const notes = []
       if (typeof primaryNote === "function") {
@@ -588,7 +588,10 @@ export function createAgySubagent({
       let hasAnswer = false
       const unlisten = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         // AGY can end a turn right after a denied command, leaving only a progress message.
-        if (readOnly && update?.sessionUpdate === "tool_call_update" && update.status === "failed") hasAnswer = false
+        const kind = update?.sessionUpdate ?? update?.type
+        if (readOnly && (kind === "tool_call" || kind === "tool_call_update") && update.status === "failed") {
+          hasAnswer = false
+        }
         const text = extractChunkText(update)
         if (!text) return
         const bytes = Buffer.byteLength(text)
