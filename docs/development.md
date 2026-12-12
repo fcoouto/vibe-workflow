@@ -895,17 +895,19 @@ accounts files and clocks in isolated homes):**
   the same base; the plain ID is the target whenever it offers the effort. The pick returns the
   concrete ID with no `#effort` in `model_ref`.
 - Scores each base by its own lab's OpenRouter entry. An unrecognised base model never borrows
-  another lab's score: it is unscored, but a dated `<key>-MMDD` OpenRouter row of the same key
-  still scores it.
+  another lab's score: only a family-borrowed score is dropped; a unique exact-key or dated
+  `<key>-MMDD` OpenRouter row of the same key still scores it.
 - Proves the account from the credential row alone (an API-key `google` row, another method, a
   missing account ID or two active rows are refused). It reads the accounts file only for quota:
-  bounded, no symlink, at most 1 MiB, and only the fields the gate needs.
+  bounded, no symlink, owned by the current user, at most 1 MiB, and only the fields the gate
+  needs. A relative `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` is skipped for the next source; a
+  relative final path reads as missing.
 - Blocks a quota group only when every usable account (enabled, no verification required) is
-  blocked for it: a future rate-limit mark, or a cache under 30 minutes old at 10% or less
-  remaining with a future reset. It reports `quota_exhausted` with the earliest known reset.
-  A stale cache never blocks; a future rate-limit mark does, whatever the cache's age. Other
-  groups stay eligible. A model-scoped rate-limit mark matches by base model, so a mark on
-  one effort blocks the whole model.
+  blocked for it: a rate-limit mark, or a cache under 30 minutes old at 10% or less remaining
+  with a reset still ahead. It reports `quota_exhausted` with the earliest known reset.
+  A stale cache never blocks; a rate-limit mark does, whatever the cache's age. A mark or reset
+  more than 8 days ahead is ignored, as if absent. Other groups stay eligible. A model-scoped
+  rate-limit mark matches by base model, so a mark on one effort blocks the whole model.
 - A readable file with no usable account excludes the route as `billing_unverified`. A missing or
   unreadable file, or a missing cache, blocks nothing. A malformed account entry (not an object)
   makes the whole file count as unreadable, so nothing blocks; this can hide a real
@@ -914,8 +916,8 @@ accounts files and clocks in isolated homes):**
   Gemini models on this route). The rule applies only between copies of one model.
 - `smart_router_select` can then move a tie by usage balancing; the Council keeps the home-plan
   rule only. Balancing meters need a cache under 900 s old and exactly one usable account. The
-  window is inferred from the time to reset: 5 hours if it is within 5 hours, else 7 days if
-  within 7 days, else no meter.
+  window is inferred from the cache reading to the reset, not from now: 5 hours if the reset is
+  within 5 hours of the reading, else 7 days if within 7 days of it, else no meter.
 
 **Not verified:**
 
@@ -930,7 +932,11 @@ accounts files and clocks in isolated homes):**
 - Whether the model-scoped mark key is sent with or without the `antigravity-` prefix; both are
   matched.
 - Behaviour after switching the `google` connection to an API key. The credential check refuses
-  the route.
+  the route once its proof expires. The proof stays valid up to 900 s, so the route can stay
+  eligible for up to 15 minutes (the same freshness as the other plans).
+- The Gemini home tie between the Google AI plan and Antigravity depends on `released`, which
+  sorts before `home`. Tests set both to 0. If the host reports a non-zero release time for a
+  Google AI plan model, the timestamp decides the tie.
 - Other OpenCode and plugin versions.
 - `scripts/live_check.py` never probes this route.
 
