@@ -1062,7 +1062,8 @@ stays.
 Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh`, a list of the plans (`antigravity`,
 `chatgpt`) whose read is due, only when a route of that plan is the baseline winner or one of its comparable, qualifying
 rivals, another subscription is in that same group, and the read is due. Only `claude` and `gemini-pro` Antigravity
-routes ask. Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
+routes ask, and only when another subscription in that group has a usage score (an expiry scorer); ChatGPT keeps the
+rule as stated. Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
 review that fell back to its unbalanced order, aliases of one login, a council pick and a setup check ask for nothing.
 `index.js` strips the field and starts one `--usage-refresh` child with exactly `{"plans": [...]}` on stdin, naming the
 listed plans, at most one at a time per plugin instance, apart from the score refresh guard, with a 15-second stop. The
