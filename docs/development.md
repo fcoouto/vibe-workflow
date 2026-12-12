@@ -877,9 +877,7 @@ The route (`agy-acp-subscription`, provider `agy-acp`) uses the local official `
 delegated subagents and Council seats via `agy_subagent` (`src/agy-acp.js`), alongside OpenCode's
 native `google-ai-plan` connection.
 
-**Observed live on 12 December 2026** (`agy` 1.5.30, read-only, zero inference: `agy models`,
-`agy usage --json`, and `agy acp --stdio` `initialize` / `session/new` / `session/set_config_option`
-/ `session/close`):
+**Observed live on 12 December 2026** (`agy` 1.5.30):
 
 - `agy models` prints tab-separated `<id>\t<Name>` rows covering Gemini 4 and Claude models with
   effort suffixes (`-low`, `-medium`, `-high`, `-xhigh`). `src/agy-acp.js` caches and folds them
@@ -889,6 +887,16 @@ native `google-ai-plan` connection.
 - `agy acp --stdio --process-per-session` accepts JSON-RPC 2.0 `initialize`, `session/new`,
   `session/load`, `session/set_config_option` (`model`, `thought_level`, `mode`), `session/prompt`,
   `session/cancel`, and `session/request_permission`.
+- With live inference authorized, OpenCode 2.3.2 in a disposable clone checked a named Council
+  seat and called `agy_subagent` through Code Mode. The returned model reference, completion
+  status and arithmetic answer matched. The test session was deleted.
+- With a local tool harness and the real CLI, Gemini and Claude each read a scratch file,
+  recalled a random code on resume and answered a writable-mode prompt. A different parent
+  could not resume either session. A cancelled Gemini turn was followed by a successful new
+  session. A read-only edit attempt and an edit denied by the harness left scratch files intact.
+  Approving an edit for one exact path changed the expected text in that file.
+- With only the local CLI catalog, Smart Router selected an `agy_subagent` route and the Council
+  returned both named and automatic seats. All three responses kept the authority flags false.
 
 **What Vibe Workflow does (verified by synthetic tests and fake ACP/CLI harnesses in isolated homes):**
 
@@ -912,8 +920,9 @@ native `google-ai-plan` connection.
 
 **Not verified:**
 
-- Live `session/prompt` inference through `agy_subagent` (requires explicit user authorization).
-- `scripts/live_check.py` never probes this route.
+- A real quota exhaustion or a change of signed-in account during a session. The account key
+  identifies the local CLI home, not an individual Google login.
+- `scripts/live_check.py --injection` checks the native paths only.
 
 ## Claude subscription limits: what is known
 
