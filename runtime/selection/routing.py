@@ -113,6 +113,14 @@ def order(candidates, level, anchor):
     return _home_first(sorted(picked, key=_cheapest_first), _tier)
 
 
+def by_effective_price(ordered, effective):
+    """`ordered` sorted by `effective[route]`, then the `_tier` tie-breaks; home copies lead within each run of equal
+    effective price and tie-breaks. The effective price replaces the raw price, so home first applies only to ties."""
+    def tier(item):
+        return (effective[item['route']], *_tier(item)[1:])
+    return _home_first(sorted(ordered, key=lambda item: (*tier(item), item['route'])), tier)
+
+
 def strongest(candidates):
     return _home_first(sorted(candidates, key=_strongest_first), lambda item: (-item['score'], *_tier(item)))
 

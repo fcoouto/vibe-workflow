@@ -1,3 +1,4 @@
+from fractions import Fraction
 import unittest
 
 from runtime.selection import routing
@@ -191,6 +192,16 @@ class HomeTest(unittest.TestCase):
         # Council seats prefer the home copy of one model.
         self.assertEqual(routes(routing.seats([copy_away, copy_home])), ['z-claude'])
         self.assertEqual(routes(routing.seats([copy_home, unlike, copy_away])), ['m-sonnet', 'z-claude'])
+
+    def test_by_effective_price_keeps_tier_and_home_order(self):
+        a = dict(route='a-copy', key='k', price=8.0, score=60, released=0)
+        b = dict(route='z-home', key='k', price=8.0, score=60, released=0, home=True)
+        c = dict(route='m-other', key='o', price=4.0, score=60, released=0)
+        effective = {'a-copy': Fraction(5), 'z-home': Fraction(5), 'm-other': Fraction(6)}
+        result = routing.by_effective_price([c, a, b], effective)
+        self.assertEqual([item['route'] for item in result], ['z-home', 'a-copy', 'm-other'])  # home beats name
+        effective['a-copy'] = Fraction(4)  # strictly cheaper effective price beats home
+        self.assertEqual(routing.by_effective_price([c, a, b], effective)[0]['route'], 'a-copy')
 
     def test_home_plans(self):
         self.assertEqual(routing.HOME, {'anthropic': 'opencode-claude-subscription',

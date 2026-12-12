@@ -342,47 +342,38 @@ def _clock(pool):
     return int(time.time()) if pool['fixed'] is None else pool['fixed']
 
 
-def _expiry(source, item, now):
-    """`(expiry priority, end)` from the route's own hints at `now`. The priority is None when it has no usable one;
-    `end` is the first second at which one of the readings the scorer used has reset or aged out."""
+def _multiplier(source, item, now):
+    """The route's multiplier and, when non-neutral, the first supporting reading's expiry."""
     hints = _hints(source, item, now)
-    score = usage_balance.expiry_score(opencode_account.family(item), hints, now=now)
-    return (None, None) if score is None else (score, usage_balance.expires_at(hints, now=now))
+    value = usage_balance.multiplier(opencode_account.family(item), hints, now=now)
+    return value, usage_balance.expires_at(hints, now=now) if value != 1 else None
 
 
 def _group(ordered, qualifies):
-    """`(baseline winner, its comparable qualifying rivals)` when at least one rival is on another subscription: the
-    only group balancing may reorder. None below level, for a near-floor winner or when one subscription is alone."""
-    if qualifies is None or not ordered or not qualifies(ordered[0]):
+    """Qualifying routes within the baseline's price band, when at least two subscription paths participate."""
+    if qualifies is None or not ordered or not usage_balance._number(ordered[0].get('score')) \
+            or not qualifies(ordered[0]):
         return None  # below level, or a near-floor winner: the original baseline behavior
     base = ordered[0]
-    rivals = [item for item in ordered[1:] if qualifies(item) and usage_balance.comparable(item, base)]
-    return (base, rivals) if any(item['path'] != base['path'] for item in rivals) else None
+    group = [item for item in ordered if usage_balance._number(item.get('score')) and qualifies(item)
+             and usage_balance.in_band(item, base)]
+    return group if len({item['path'] for item in group}) >= 2 else None
 
 
 def _balance(ordered, pool, qualifies):
-    """The baseline order, with the slots of comparable qualifying routes refilled by expiry priority when another
-    subscription beats the baseline winner by the minimum gain. Hints are read and scored at the clock of this
-    decision, after any score fetch. A changed account among the reordered routes (the baseline included, even past
-    `_confirm`'s limit) restores the baseline order without them. Optional: any failure returns the baseline order,
-    and `_confirm` remains the final binding check."""
+    """Order by quota-weighted price within the band, retaining account and reading-expiry safety."""
     try:
         found, now = _group(ordered, qualifies), _clock(pool)
         if found is None:
             return ordered  # fewer than two subscriptions can compete: read nothing
-        base, rivals = found
-        base_expiry, end = _expiry(pool['source'], base, now)
-        if base_expiry is None:
-            return ordered
-        expiry, ends = {base['route']: base_expiry}, [end]
-        for item in rivals:
-            score, end = _expiry(pool['source'], item, now)
-            if score is not None:
-                expiry[item['route']] = score
+        multipliers, ends = {}, []
+        for item in found:
+            value, end = _multiplier(pool['source'], item, now)
+            if value != 1:
+                multipliers[item['route']] = value
                 ends.append(end)
-        group = [base] + [item for item in rivals if item['route'] in expiry]
-        balanced = usage_balance.reorder(ordered, subscriptions={item['route']: item['path'] for item in group},
-                                         expiry=expiry)
+        group = [item for item in found if item is ordered[0] or item['route'] in multipliers]
+        balanced = usage_balance.weigh(ordered, multipliers)
         if [item['route'] for item in balanced] == [item['route'] for item in ordered]:
             return ordered
         # One current marker per participating scope (path, account, pool); every candidate in a drifted scope is changed.
@@ -432,11 +423,7 @@ def _settle(ordered, pool, qualifies):
 
 
 def _usage_refresh(group, pool, qualifies):
-    """The plans, sorted by name, whose usage read is wanted and due for a decided group: after the routes whose
-    account changed are removed, a route of the plan must still be the baseline winner or one of its comparable
-    rivals, beside another subscription. A plan is asked route by route, in group order, until one read is due.
-    Antigravity asks only beside another subscription that has a usage score: beside one without, no reading could
-    move the order. Decided before any score, so an unknown slot can ask. Never changes the pick."""
+    """Sorted plans with a due read among band routes beside another subscription; never changes the pick."""
     try:
         changed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
         found = _group([item for item in group if item['route'] not in changed], qualifies)
@@ -444,11 +431,8 @@ def _usage_refresh(group, pool, qualifies):
         if found is None or not callable(due):
             return []
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
-        members = (found[0], *found[1])
-        scored = {opencode_account.family(item) for item in members}.intersection(usage_balance.SIBLINGS)
         return [plan for plan in ('antigravity', 'chatgpt')
-                if (plan == 'chatgpt' or scored - {plan})
-                and any(due(copy.deepcopy(item), current) is True for item in members
+                if any(due(copy.deepcopy(item), current) is True for item in found
                         if opencode_account.family(item) == plan)]
     except Exception:
         return []

@@ -1,10 +1,9 @@
-"""Expiry priority for subscription quota, and the comparable slot order it may reorder.
+"""Quota-weighted price ordering for subscription routes.
 
 Pure: the caller supplies the meters, the clock and the route maps. A meter is one whole-second reading of a plan
 window. Only a fresh, verified 5-hour or weekly window with a discrete reset earns a boost, scored from the reading's
-earliest time. Headroom, pace and expected longer siblings suppress a boost. Reordering moves only the slots of
-comparable, known candidates, and only when one from another subscription clears the minimum gain. Inputs are never
-mutated. Account binding, storage and selection belong to the caller.
+earliest time. Headroom, pace and expected longer siblings suppress a boost. Inputs are never mutated. Account
+binding, storage and selection belong to the caller.
 
 A provider's stored ranking batch holds the meters of its latest recognized usage reply and the interval they span.
 `batch_after` applies the one interval rule every provider shares; `batch_meters` re-checks a stored batch on read.
@@ -29,10 +28,10 @@ SAFE_INT = 2 ** 53  # larger integers are invalid input: the scorer never conver
 KEY = re.compile(r'5h|7d|monthly|(?:family|model):.+|duration:[1-9][0-9]*')
 HEADROOM_USED = 90  # more than 90% used leaves under 10 points, and blocks every boost on the route
 SCORE_FLOOR = 0.01  # 1% of the window length, so a score tops out at 100
-MIN_GAIN = 0.25
-PRICE_RATIO = Fraction(3, 2)  # at most 1.5 times the baseline's price, compared exactly
 PRICE_UNITS = 4_000_000  # a price proxy is (3 * input + output) / 4 of six-decimal prices: steps of 0.00000025
-SCORE_RATIO = 0.97
+PENALTY = Fraction(4, 5)  # a fresh reading past HEADROOM_USED counts 1.25 times higher
+BAND = Fraction(15, 8)  # a qualifier priced above this multiple of the cheapest keeps its raw price
+STEPS = ((1.5, Fraction(3, 2)), (1.25, Fraction(5, 4)))  # boost thresholds with their multipliers, highest first
 TOLERANCE = routing.TOLERANCE
 
 
@@ -164,7 +163,7 @@ def _paces_out(meter, name, other):
 def expiry_score(family, meters, *, now):
     """The route's expiry priority: 1.0 when nothing earns a boost, the largest unsuppressed boost otherwise, None
     when no valid, fresh, verified 5-hour or weekly window exists. An unknown or invalid meter is ignored alone."""
-    siblings = SIBLINGS.get(family)
+    siblings = SIBLINGS.get(family) if type(family) is str else None
     if siblings is None:
         return None
     fresh = _scored(meters, now)
@@ -198,50 +197,39 @@ def _price_units(value):
     return round(Fraction(value) * PRICE_UNITS)
 
 
-def comparable(candidate, baseline):
-    """Within the price proxy and adjusted score bounds of the baseline winner. The price bound is inclusive and exact
-    on the catalog's price grid, with no tolerance; the score bound alone uses the tolerance."""
-    if not all(_number(item.get(field)) for item in (candidate, baseline) for field in ('price', 'score')):
+def multiplier(family, meters, *, now):
+    """A route's usage multiplier: PENALTY when a fresh reading is past HEADROOM_USED, else the highest step that its
+    expiry score reaches, else 1. A family that is not a string, and unknown, stale or malformed readings, give 1."""
+    if type(family) is not str:
+        return Fraction(1)
+    if any(value['used_percent'] > HEADROOM_USED for value in _scored(meters, now).values()):
+        return PENALTY
+    score = expiry_score(family, meters, now=now)
+    for threshold, value in STEPS:
+        if score is not None and score >= threshold - TOLERANCE:
+            return value
+    return Fraction(1)
+
+
+def in_band(candidate, cheapest):
+    """True when the candidate's price is at most BAND times the cheapest's, compared exactly. Any price that is not a
+    finite number is never in band."""
+    if not all(_number(item.get('price')) for item in (candidate, cheapest)):
         return False
-    return _price_units(candidate['price']) <= PRICE_RATIO * _price_units(baseline['price']) \
-        and candidate['score'] >= SCORE_RATIO * baseline['score'] - TOLERANCE
+    return _price_units(candidate['price']) <= BAND * _price_units(cheapest['price'])
 
 
-def _identity(subscriptions, route):
-    """A route's subscription path ID: a nonempty string. Absent, null, empty or non-string values are None."""
-    value = subscriptions.get(route) if type(route) is str else None
-    return value if type(value) is str and value else None
-
-
-def _expiry_of(expiry, route):
-    value = expiry.get(route) if type(route) is str else None
-    return value if _number(value) else None
-
-
-def reorder(ordered, *, subscriptions, expiry):
-    """The baseline order, with the slots of comparable, known candidates refilled by expiry priority when a candidate
-    on a different subscription path beats the baseline winner by the minimum gain. Ties keep baseline order.
-    A candidate without a valid path ID or expiry stays in its slot; a baseline without them returns the order."""
-    result = list(ordered)
-    if not ordered:
-        return result
-    base = ordered[0]
-    base_identity = _identity(subscriptions, base.get('route'))
-    base_expiry = _expiry_of(expiry, base.get('route'))
-    if base_identity is None or base_expiry is None or not comparable(base, base):
-        return result
-    slots, lanes = [], {}
-    for index, item in enumerate(ordered):
-        route = item.get('route')
-        identity, value = _identity(subscriptions, route), _expiry_of(expiry, route)
-        if identity is not None and value is not None and comparable(item, base):
-            slots.append(index)
-            lanes[index] = (identity, value)
-    qualifies = any(lanes[index][0] != base_identity and lanes[index][1] >= base_expiry + MIN_GAIN - TOLERANCE
-                    for index in slots)
-    if not qualifies:
-        return result
-    ranked = sorted(slots, key=lambda index: -lanes[index][1])
-    for position, index in zip(slots, ranked):
-        result[position] = ordered[index]
-    return result
+def weigh(ordered, multipliers):
+    """`ordered` sorted by effective price, each price divided by its route's multiplier (missing routes count as 1).
+    Only routes in band of the cheapest take their multiplier; the rest keep their raw price. Every multiplier at 1, or
+    any invalid price or score, keeps `ordered` as given. Inputs are never mutated."""
+    ordered = list(ordered)
+    if all(value == 1 for value in multipliers.values()) \
+            or not all(_number(item.get(field)) for item in ordered for field in ('price', 'score')):
+        return ordered
+    cheapest = min(ordered, key=lambda item: _price_units(item['price']), default=None)
+    effective = {}
+    for item in ordered:
+        share = multipliers.get(item['route'], 1) if in_band(item, cheapest) else 1
+        effective[item['route']] = Fraction(_price_units(item['price'])) / share
+    return routing.by_effective_price(ordered, effective)

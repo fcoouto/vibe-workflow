@@ -56,9 +56,9 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 2. **Pick.** It suggests a model strong enough for that level, or the strongest
    you have when none is. A reviewer comes from a different lab than the code’s
    author when one qualifies.
-3. **Balance.** When two plans offer near-equal picks, the one whose allowance
-   would otherwise reset unused can go first, unless that plan is running low.
-   Only picks that clear the level are reordered.
+3. **Balance.** Usage can reorder picks that clear the level within a small
+   price margin. A plan whose allowance would reset unused counts cheaper; one
+   close to a limit counts dearer.
 4. **Rate.** When the subagent finishes, your agent rates its work, so you don’t have to.
    Once ratings come from 3 sessions, they tune later picks for similar work.
    The more you use vibe-workflow, the more its picks fit the work you do.

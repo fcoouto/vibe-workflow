@@ -1015,8 +1015,13 @@ by synthetic transports only.
 
 ## Subscription usage balance: what is known
 
-The design is `docs/superpowers/specs/2026-11-26-subscription-usage-balance-design.md`; this section records what
-the code does and what it does not prove. Balancing only reorders comparable, qualifying picks. It never excludes a
+The designs are `docs/superpowers/specs/2026-11-26-subscription-usage-balance-design.md` and
+`docs/superpowers/specs/2026-12-12-quota-weighted-price-design.md`; this section records what the code does and
+what it does not prove. Qualifiers within 15/8 of the cheapest qualifier's price are sorted by price divided by
+their usage multiplier when at least two subscription paths are in the band. In a review, the band is measured from
+the cheapest qualified independent route. The multiplier is 4/5 when any fresh applicable meter has under 10 points left, 5/4 or
+3/2 from the expiry score, and 1 otherwise. The worst swing is 1.875 times the cheapest qualifier's price.
+Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
 `admission`, `reservation` and `spend_permit` as false.
 
@@ -1026,7 +1031,7 @@ test-home refusal as the pause reader). It reads only the bucket whose `limitId`
 `rateLimitsByLimitId` when present, else the single view when that view names the bucket. A window is keyed by its
 explicit `windowDurationMins`, never by the `primary` or `secondary` slot. A 300-minute or 10,080-minute window is a
 `5h` or `7d` meter that can earn a boost. Another plausible length is stored as `duration:<seconds>` with no discrete
-reset: it can block a promotion through low headroom and never scores. A reset that is not in the future, an invalid
+reset: it can count a route dearer through low headroom and never scores. A reset that is not in the future, an invalid
 length or percentage, or two readings of one window that disagree drop that meter alone. No usable meter is a failed
 read; a partial answer is a success, and a 5-hour window without its weekly sibling still earns no boost. Other
 buckets, credit fields, plan labels and raw replies are not read into the store. A cached Go meter must pass the Go
@@ -1042,8 +1047,8 @@ discrete. The batch is stored under `antigravity_usage` in the Antigravity part 
 and generation of the proved Antigravity record, and guarded by its own lock, `.antigravity-usage.lock`. Accepted
 limits, not guarantees: `agy` and the plugin are assumed to use the same Google account, and nothing checks it. When
 the plugin file lists several usable accounts, neither source supplies ranking meters; the plugin file still gates quota across the usable accounts, as before. The `gemini-flash` group keeps the plugin-file
-reading, because `agy` does not list it. A plugin-file 5-hour meter alone no longer boosts; a 5-hour boost needs a
-fresh weekly sibling.
+reading, because `agy` does not list it, and therefore no longer gets a boost. A plugin-file meter has an inferred
+window: it can count a route dearer above 90% used and never boosts.
 
 Stored state. A number such as `1e400` in a stored file decodes as infinity, which the strict write refuses. Before an
 account write, a ranking batch that cannot be written back is dropped. If a ChatGPT usage record still cannot be
@@ -1053,17 +1058,16 @@ stored, the write still fails.
 
 Timing. Each meter's `earliest` is the whole second before the exchange and `latest` the whole second after it
 returns. That interval bounds the exchange, not the age of the provider's accounting, which is unknown. A notification
-never renews a hint. A promotion stands only if the clock at the end of final confirmation is not behind the clock the
+never renews a hint. A move stands only if the clock at the end of final confirmation is not behind the clock the
 readings were ranked at, and is before the first reset or age-out of a reading that supports it; otherwise the
 baseline order is confirmed. In either confirmation pass, a route whose account changed ends its binding (the scope
 and the marker it was given) for every alias that carries it, including one confirmed a moment earlier. A newer marker
 stays.
 
 Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh`, a list of the plans (`antigravity`,
-`chatgpt`) whose read is due, only when a route of that plan is the baseline winner or one of its comparable, qualifying
-rivals, another subscription is in that same group, and the read is due. Only `claude` and `gemini-pro` Antigravity
-routes ask, and only when another subscription in that group has a usage score (an expiry scorer); ChatGPT keeps the
-rule as stated. Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
+`chatgpt`) whose read is due, only when a route of that plan is a qualifier within 15/8 of the cheapest qualifier's
+price and another subscription is in that same band. Only `claude` and `gemini-pro` Antigravity routes ask.
+Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
 review that fell back to its unbalanced order, aliases of one login, a council pick and a setup check ask for nothing.
 `index.js` strips the field and starts one `--usage-refresh` child with exactly `{"plans": [...]}` on stdin, naming the
 listed plans, at most one at a time per plugin instance, apart from the score refresh guard, with a 15-second stop. The
@@ -1101,6 +1105,7 @@ Accepted limits, not guarantees:
 - Identity. Codex and OpenCode are assumed to be signed in to the same ChatGPT account, as the user accepted. Nothing
   checks it: OpenCode's token cannot read Codex limits (`docs/chatgpt-quota-spike.md`) and Codex's auth files are
   never opened. With different accounts a pick can be misordered; it cannot be paused or authorized by a hint.
+  A wrong-account reading over 90% can let a boosted rival up to 1.875 times pricier win.
 - Proxy. A Codex plan window is not OpenCode's allowance. It cannot see an app-specific cap, so OpenCode's own limit
   error stays the only source of a ChatGPT pause, and a hint at 100% creates none.
 - Detection. A host login change that the account reader has not observed yet is not detectable by this cache. The
@@ -1110,12 +1115,12 @@ Accepted limits, not guarantees:
 - Go resets. The discrete 5-hour, weekly and monthly resets rest on OpenCode's public documentation as the design
   cites it (`https://opencode.ai/docs/go/#usage-limits`, `https://opencode.ai/docs/go/#usage`), not on an observed
   reset.
-- Overlap and overflow. How often Claude and Go readings are fresh at the same time is unmeasured; with no fresh
-  comparison the baseline order stands. Paid overflow is reported as before and is not part of the comparison.
-- Calibration. The thresholds (15-minute age, 60-second spacing, 15-minute cooldown, 1.5 times the price, 97% of the
-  score, a 0.25 gain, 10 points of headroom) are approved starting values. None was tuned against live usage. The
-  price bound is inclusive and exact: prices are compared in whole steps of 0.00000025, the grid of the price proxy,
-  so a candidate at exactly 1.5 times the baseline is comparable and one step above it is not.
+- Overlap and overflow. How often Claude and Go readings are fresh at the same time is unmeasured.
+  Paid overflow is reported as before and is not part of the comparison.
+- Calibration. The thresholds (15-minute age, 60-second spacing, 15-minute cooldown, band 15/8, boost steps
+  5/4 and 3/2, penalty 4/5, 10 points of headroom) are approved starting values. None was tuned against live usage.
+  Prices are compared exactly in whole steps of 0.00000025: a candidate is in the band when its price-grid units
+  are at most 15/8 times the cheapest qualifier's units.
 
 Live qualification (26 November 2026, `a4bb5f6`): one usage-only read per provider in isolated router state. Go
 returned 5-hour, weekly and monthly meters. Codex returned a weekly meter in the `codex` bucket; both the single
