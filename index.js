@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { registerAdvice } from "./src/advice.js"
+import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
@@ -136,11 +137,6 @@ function failureAdvice(answer) {
       `${message} ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.`]
   }
   return [cause, message]
-}
-// True for a provider a route rule serves and, when the rule names a model_prefix, for ids that start with it.
-export function makeRoutable(rules) {
-  return (provider, id) => rules.some((rule) => rule?.provider === provider
-    && (rule.model_prefix === undefined || (typeof id === "string" && id.startsWith(rule.model_prefix))))
 }
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
 // A pick whose effort is already in its id (effort_in_id) keeps that id as it is.

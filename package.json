@@ -51,6 +51,7 @@
     "src/google-limit-events.js",
     "src/security-partners.js",
     "src/rating-reminder.js",
+    "src/routes.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",
