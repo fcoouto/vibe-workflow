@@ -13,7 +13,7 @@ from runtime import storage
 FILE = 'google-limit.json'
 LOCK = '.google-limit.lock'
 MIN_RESET = 300  # matches OpenCode's threshold separating burst retries from monthly or daily pauses
-FALLBACK = {'quota': 4 * 3600, 'ineligible': 3600}  # Google omitted a usable countdown, or the account is ineligible
+FALLBACK = {'quota': storage.QUOTA_FALLBACK_SECONDS, 'ineligible': 3600}  # Google omitted a usable countdown, or the account is ineligible
 MAX_PAUSE = 31 * 86400 + storage.CLOCK_MARGIN
 KINDS = ('quota', 'ineligible')
 PAUSE_FIELDS = {'version', 'cleared', 'kind', 'source', 'marked_at', 'until', 'observed_at_ms', 'event_id', 'binding'}

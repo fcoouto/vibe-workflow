@@ -9,7 +9,7 @@ from runtime import storage
 from runtime.selection import usage_balance
 
 FILE = 'chatgpt-limit.json'
-FALLBACK = 4 * 3600
+FALLBACK = storage.QUOTA_FALLBACK_SECONDS
 MAX_PAUSE = 8 * 86400  # the longest Codex window plus a margin; a longer reset is a corrupt answer
 
 

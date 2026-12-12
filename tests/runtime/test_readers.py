@@ -761,6 +761,37 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.quota_problem(self.settings, self.go_route, reset - 1), "quota_exhausted")
         self.assertIsNone(self.openc.quota_problem(self.settings, self.go_route, reset))
 
+    def test_go_rate_limited_without_reset(self):
+        limited = dict(status="rate-limited", percent=80)
+        with mock.patch("time.time", return_value=self.now):
+            for name in ("rolling", "weekly", "monthly"):
+                for row in (limited, dict(limited, resetsAt="later"), dict(limited, resetsAt=iso(self.now + 32 * 86400))):
+                    with self.subTest(name=name, row=row):
+                        _, meters, (_, hints) = self.go.sample("unused", 0, reader=lambda *_: dict(usage={name: row}))
+                        self.assertEqual(hints, {})
+                        self.assertEqual(self.go.active(meters, self.now + 14399).keys(), {name})
+                        self.assertEqual(self.go.active(meters, self.now + 14400), {})
+            for row in (dict(limited, resetsAt=iso(self.now)), dict(limited, percent=True),
+                        dict(limited, status="unknown"), dict(status="ok", percent=100), dict(status="ok", percent=20)):
+                self.assertEqual(self.go.sample("unused", 0, reader=lambda *_: dict(usage=dict(weekly=row)))[1], {})
+            self.opencode("go", usage=dict(weekly=limited))
+        other = dict(self.go_route, route="opencode-go-subscription:second", model="second")
+        for route in (self.go_route, other):
+            self.assertEqual(self.openc.quota_retry_after(self.settings, route, self.now), 14400)
+            self.assertEqual(self.openc.quota_retry_after(self.settings, route, self.now + 61), 14339)
+        for elapsed, row, end in (
+            (61, limited, 14461),
+            (62, go_meter(self.now + 600, 100, "rate-limited"), 14461),
+            (63, dict(status="ok", percent=20), 14461),
+            (64, go_meter(self.now + 20000, 100, "rate-limited"), 20000),
+            (65, limited, 20000),
+            (66, go_meter(self.now + 600, 20), None),
+        ):
+            now = self.now + elapsed
+            with mock.patch("time.time", return_value=now):
+                self.publish_go_sample(dict(weekly=row), now)
+            self.assertEqual(self.openc.quota_retry_after(self.settings, self.go_route, now), end and end - elapsed)
+
     def test_go_only_newer_valid_meter_evidence_clears_its_own_pause(self):
         short, long = self.now + 500, self.now + 800
         limited = {"rolling": go_meter(short, 100, "rate-limited"), "weekly": go_meter(long, 100, "rate-limited")}
@@ -1202,9 +1233,12 @@ class ReaderTest(unittest.TestCase):
                         self.opencode("go", force=True, usage={})
                     self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + elapsed))
                 with mock.patch("time.time", return_value=start + 660):
+                    self.opencode("go", force=True, usage=dict(weekly=dict(status="rate-limited", percent=100)))
+                self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
+                with mock.patch("time.time", return_value=start + 960):
                     self.opencode("go", force=True, weekly=20)
-                self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
-                start += 720
+                self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 960))
+                start += 1020
 
     def test_go_full_refusal_table_admits_a_fresh_binding_without_forgetting_denials(self):
         names = [f"DENIED-SYNTHETIC-{i}" for i in range(8)]
