@@ -329,7 +329,7 @@ class SelectionTest(unittest.TestCase):
                 self.assertIn(dict(route=paused, reason="quota_exhausted"), result["excluded"])
                 self.assertEqual([route for route, _ in source.due_reads], [paused])
                 self.assertIsInstance(source.due_reads[0][1], str)  # asked for the paused binding's marker
-                self.assertEqual(result.get("usage_refresh"), True if due else None)
+                self.assertEqual(result.get("usage_refresh"), ["chatgpt"] if due else None)
         source = self.source = DueRecheckFacts()
         result = self.run_select(self.request(constraints={"excluded_models": ["gpt-6-2-sol"]}))
         self.assertNotIn("usage_refresh", result)  # a route the caller excluded is never read for
