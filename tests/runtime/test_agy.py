@@ -128,13 +128,21 @@ class AgyTest(unittest.TestCase):
 
     def test_several_plugin_accounts_use_no_source(self):
         self.assertEqual(self.prove(), 'stored')
-        config = self.pool(2)
-        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
-        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'stored')
+        settings, config = self.root / 'router.json', self.pool()
         with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
-            self.assertEqual(opencode_account.ranking_meters(self.root / 'router.json', self.candidate(), NOW,
-                                                            marker=self.marker()), {})
-            self.assertFalse(agy.due(self.root / 'router.json', self.candidate(), NOW, marker=self.marker()))
+            # Nothing is stored yet, so only the number of plugin accounts decides whether a read is due.
+            self.assertTrue(agy.due(settings, self.candidate(), NOW, marker=self.marker()))
+            self.pool(2)
+            self.assertFalse(agy.due(settings, self.candidate(), NOW, marker=self.marker()))
+            command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+            self.assertEqual(agy.refresh(settings, environ=self.env, command=command), 'stored')
+            at = self.usage()['ranking']['latest']  # the second the stored batch was read at: fresh by construction
+            marker = self.marker(at)
+            self.pool()
+            self.assertEqual(set(opencode_account.ranking_meters(settings, self.candidate(), at, marker=marker)),
+                             {'5h', '7d'})
+            self.pool(2)
+            self.assertEqual(opencode_account.ranking_meters(settings, self.candidate(), at, marker=marker), {})
 
     def test_plugin_file_fallback_when_the_group_has_no_fresh_batch(self):
         self.assertEqual(self.prove(), 'stored')
@@ -234,12 +242,47 @@ class AgyTest(unittest.TestCase):
         changes = [('id', 'other-5h'), ('window', 'daily'), ('remaining_fraction', 1.2),
                    ('remaining_fraction', -0.1), ('remaining_fraction', '0.5'),
                    ('reset_time', iso(NOW + 2)), ('reset_time', iso(NOW + 3 + 18000 + storage.CLOCK_MARGIN)),
-                   ('reset_time', '2026-12-12T12:00:00')]
+                   ('reset_time', iso(NOW + 7200)[:-1])]  # valid but for its missing timezone
         for field, value in changes:
             with self.subTest(field=field, value=value):
                 answer = copy.deepcopy(SAMPLE)
                 answer['command']['data']['groups'][0]['buckets'][3][field] = value
                 self.assertEqual(set(agy.parse(answer, NOW, NOW + 2)), KEYS - {'claude:5h'})
+
+    def test_hostile_fractions_drop_their_bucket_alone(self):
+        text = json.dumps(SAMPLE)
+        literal = json.dumps(SAMPLE['command']['data']['groups'][0]['buckets'][3]['remaining_fraction'])
+        self.assertEqual(text.count(literal), 1)
+        for hostile in ('NaN', 'Infinity', '-Infinity', '1e400', '1' + '0' * 400, '-1' + '0' * 400, 'true', 'false',
+                        'null', '"0.5"', '[0.5]', '{"value": 0.5}'):
+            with self.subTest(hostile=hostile[:12]):
+                answer = json.loads(text.replace(literal, hostile))  # as the reader decodes it
+                self.assertEqual(set(agy.parse(answer, NOW, NOW + 2)), KEYS - {'claude:5h'})
+                command = self.fake('print(' + repr(text.replace(literal, hostile)) + ')')
+                self.assertEqual(set(agy.read_meters(environ=self.env, command=command)), KEYS - {'claude:5h'})
+
+    def test_deeply_nested_output_is_a_failed_read(self):
+        # Within the size bound. An interpreter with a recursion limit on decoding raises RecursionError; one without
+        # decodes a value of the wrong shape. Neither may raise out of the reader or yield a meter from that value.
+        text = json.dumps(SAMPLE)
+        literal = json.dumps(SAMPLE['command']['data']['groups'][0]['buckets'][3]['remaining_fraction'])
+        lists, objects = '[' * 100_000 + ']' * 100_000, '{"a":' * 40_000 + '1' + '}' * 40_000
+        for raw in (lists, objects):
+            with self.subTest(raw=raw[:5]):
+                self.assertLessEqual(len(raw), agy.MAX_OUTPUT)
+                command = self.fake('import sys\nsys.stdout.write(' + repr(raw) + ')')
+                self.assertEqual(agy.read_meters(environ=self.env, command=command), {})
+        nested = text.replace(literal, lists)
+        self.assertLessEqual(len(nested), agy.MAX_OUTPUT)
+        command = self.fake('import sys\nsys.stdout.write(' + repr(nested) + ')')
+        self.assertIn(set(agy.read_meters(environ=self.env, command=command)), (set(), KEYS - {'claude:5h'}))
+        command = self.fake('print(' + repr(text) + ')')
+        with mock.patch.object(agy.json, 'loads', side_effect=RecursionError):  # the limit, on any interpreter
+            self.assertEqual(agy.read_meters(environ=self.env, command=command), {})
+        self.assertEqual(self.prove(), 'stored')
+        command = self.fake('import sys\nsys.stdout.write(' + repr(lists) + ')')
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'failed')
+        self.assertEqual((self.usage()['ok'], self.usage()['ranking']), (False, None))
 
     def test_disagreeing_duplicates_are_dropped(self):
         answer = copy.deepcopy(SAMPLE)
@@ -261,15 +304,24 @@ class AgyTest(unittest.TestCase):
         raw = json.dumps(SAMPLE)
         command = self.fake('import sys\nfor c in ' + repr(raw) + ':\n sys.stdout.write(c); sys.stdout.flush()')
         self.assertEqual(set(agy.read_meters(environ=self.env, command=command)), KEYS)
-        command = self.fake('import sys\nsys.stdout.write("x" * ' + str((256 << 10) + 1) + ')')
-        self.assertEqual(agy.read_meters(environ=self.env, command=command), {})
+        # Valid JSON padded with whitespace: only the size bound can refuse it.
+        for size, expected in ((agy.MAX_OUTPUT, KEYS), (agy.MAX_OUTPUT + 1, set())):
+            with self.subTest(size=size):
+                command = self.fake('import sys\nraw = ' + repr(raw) + '\nsys.stdout.write(raw + " " * ('
+                                    + str(size) + ' - len(raw)))')
+                self.assertEqual(set(agy.read_meters(environ=self.env, command=command)), expected)
 
     def test_a_command_that_never_exits_is_killed_at_the_bound(self):
         marker = self.root / 'pgid'
         command = self.fake('import os, time\nopen(' + repr(str(marker)) + ', "w").write(str(os.getpgrp()))\ntime.sleep(60)')
-        start = time.monotonic()
-        self.assertEqual(agy.read_meters(timeout=0.5, environ=self.env, command=command), {})
-        self.assertLess(time.monotonic() - start, 3)
+        # The bound also covers interpreter startup. A slow start that never wrote its group gets a longer bound;
+        # every attempt must still end within its own bound.
+        for timeout in (0.5, 2.0, 8.0):
+            start = time.monotonic()
+            self.assertEqual(agy.read_meters(timeout=timeout, environ=self.env, command=command), {})
+            self.assertLess(time.monotonic() - start, timeout + 2.5)
+            if marker.exists() and marker.read_text():
+                break
         with self.assertRaises(ProcessLookupError):
             os.killpg(int(marker.read_text()), 0)
 
