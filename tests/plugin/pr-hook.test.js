@@ -236,7 +236,8 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
   assert.match(array.content[1].text, /^\n\nvibe-workflow: your human partner's declared integration choice/)
   assert.match(array.content[1].text, /You may merge it yourself once it is \[READY\]/)
   assert.match(array.content[1].text, /native question tool \(`question` in OpenCode\)/)
-  assert.ok(array.content[1].text.includes("\n" + TEST_FINISH + "\nvibe-workflow: before you open or ready the pull request"))
+  assert.ok(array.content[1].text.includes("\n" + TEST_FINISH + "\nvibe-workflow: before Step 1, if this branch changes anything a person sees"))
+  assert.match(array.content[1].text, /Add a `UI polish` section to the PR body.*Findings do not block \[READY\]\. An explicit request from your human partner in this session overrides this\.\nvibe-workflow: before you open or ready the pull request/)
   assert.match(await skill(hooks, "finishing-a-development-branch", "menu"), /^menu\n\nvibe-workflow: your human partner's declared integration choice/)
   const untouched = () => ({ content: [{ type: "text", text: "menu" }] })
   assert.deepEqual(await skill(hooks, "superpowers:finishing-a-development-branch", untouched(), "error"), untouched())
@@ -247,9 +248,10 @@ test("a finishing-skill load gets the onboarding decision and ship check; failed
   const off = await fixture(t, { settings: { enabled: false, agent_merge: false } })
   const offResult = await skill(off.hooks, "superpowers:finishing-a-development-branch", untouched())
   assert.deepEqual(offResult.content[0], { type: "text", text: "menu" })
-  assert.equal(offResult.content[1].text, "\n\n" + TEST_FINISH + "\nvibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
+  assert.ok(offResult.content[1].text.startsWith("\n\n" + TEST_FINISH + "\nvibe-workflow: before Step 1, if this branch changes"))
+  assert.ok(offResult.content[1].text.endsWith("\nvibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
     "check covers the current head and its Security section is in the body; run it if not. " +
-    "An explicit request from your human partner in this session overrides this.")
+    "An explicit request from your human partner in this session overrides this."))
 })
 
 test("a Creative Tim or Impeccable load gets the foundation note only when main turns Creative Tim on", async (t) => {
