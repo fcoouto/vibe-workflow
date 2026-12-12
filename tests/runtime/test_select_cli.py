@@ -121,8 +121,18 @@ print(json.dumps(dict(id=2, result=dict(rateLimitsByLimitId=dict(codex=dict(limi
 """
 
 
+AGY = """#!%s
+import json
+open(%r, "a").write("agy\\n")
+print(json.dumps(dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[dict(
+    buckets=[dict(id="3p-weekly", window="weekly", remaining_fraction=0.75, reset_time=%r)])])))))
+"""
+CHATGPT_ONLY = b'{"plans": ["chatgpt"]}'
+
+
 class UsageRefreshCliTest(unittest.TestCase):
-    """The private `--usage-refresh` mode: exact `{}` in, one fixed state out, never beside another mode."""
+    """The private `--usage-refresh` mode: exactly `{"plans": [...]}` in, one fixed state per plan out, never beside
+    another mode."""
     def setUp(self):
         from runtime.accounts import opencode_account
         self.tmp = tempfile.TemporaryDirectory()
@@ -130,15 +140,21 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.state = self.root / "state"
         self.entered = self.root / "entered.log"
-        tools = self.root / "bin"
-        tools.mkdir()
-        (tools / "codex").write_text(CODEX % (sys.executable, str(self.entered), int(time.time()) + 7200))
-        (tools / "codex").chmod(0o700)
-        # Only the fake `codex` is on PATH, in a private home, without the test-home refusal: a read would be seen.
-        self.env = dict(PATH=str(tools), HOME=str(self.root))
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        self.tool("codex", CODEX % (sys.executable, str(self.entered), int(time.time()) + 7200))
+        # Only the fake commands are on PATH, in a private home, without the test-home refusal: a read would be seen.
+        self.env = dict(PATH=str(self.tools), HOME=str(self.root))
         self.account = opencode_account
+        self.bind(self.state, "chatgpt")
+
+    def tool(self, name, text):
+        (self.tools / name).write_text(text)
+        (self.tools / name).chmod(0o700)
+
+    def bind(self, state, family):
         binding = dict(key="a" * 32, generation="b" * 32)
-        opencode_account._transition(self.state / "router.json", "chatgpt", lambda part: dict(
+        self.account._transition(state / "router.json", family, lambda part: dict(
             identity=binding, account=dict(binding, observed_at=int(time.time()))))
 
     def run_process(self, raw, *flags, state=None):
@@ -152,8 +168,11 @@ class UsageRefreshCliTest(unittest.TestCase):
         return json.loads((self.state / self.account.STORE_FILE).read_text())["chatgpt"].get("chatgpt_usage")
 
     def test_malformed_stdin_fails_before_the_codex_reader_is_entered(self):
-        for raw in (b"", b"not json", b"[]", b"null", b'{"a": 1}', b'{"wanted": []}', b"{} ", b"{}\n", b"{}{}",
-                    b"x" * 65537):
+        for raw in (b"", b"not json", b"[]", b"null", b'{"a": 1}', b'{"wanted": []}', b"{}", b"{}{}", b'{"plans": []}',
+                    b'{"plans": ["chatgpt", "chatgpt"]}', b'{"plans": ["go"]}', b'{"plans": ["chatgpt", "go"]}',
+                    b'{"plans": "chatgpt"}', b'{"plans": [true]}', b'{"plans": [["chatgpt"]]}', b'{"plans": null}',
+                    b'{"plans": ["chatgpt"], "extra": 1}', CHATGPT_ONLY + CHATGPT_ONLY, b"x" * 65537,
+                    CHATGPT_ONLY + b" " * 65536):  # the last is valid but for its size
             with self.subTest(raw=raw[:24]):
                 self.assertEqual(self.run_cli(raw), b'{"state":"failed"}\n')
         self.assertFalse(self.entered.exists())
@@ -164,7 +183,7 @@ class UsageRefreshCliTest(unittest.TestCase):
                       ["--allow-fetch"], ["--refresh"], ["--chatgpt-limit"], ["--claude-limit"], ["--feedback"],
                       ["--allow-fetch", "--refresh"], ["--allow-fetch", "--council-pick"]):
             with self.subTest(flags=flags):
-                done = self.run_process(b"{}", "--usage-refresh", *flags)
+                done = self.run_process(CHATGPT_ONLY, "--usage-refresh", *flags)  # valid input: only the mode fails
                 self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
         self.assertFalse(self.entered.exists())
         self.assertIsNone(self.usage())
@@ -184,26 +203,53 @@ class UsageRefreshCliTest(unittest.TestCase):
                          [self.account.STORE_FILE])  # refused before any mode's work, as before
 
     def test_exact_stdin_runs_one_bound_read_and_answers_only_its_state(self):
-        self.assertEqual(self.run_cli(b"{}"), b'{"state":"stored"}\n')
+        self.assertEqual(self.run_cli(CHATGPT_ONLY), b'{"states":{"chatgpt":"stored"}}\n')
         self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
-        self.assertEqual(self.run_cli(b"{}"), b'{"state":"not_due"}\n')
+        self.assertEqual(self.run_cli(CHATGPT_ONLY), b'{"states":{"chatgpt":"not_due"}}\n')
         self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
         self.assertEqual(self.usage()["ok"], True)
 
+    def test_both_plans_run_once_each(self):
+        self.tool("agy", AGY % (sys.executable, str(self.entered),
+                                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))))
+        self.bind(self.state, "antigravity")
+        self.assertEqual(self.run_cli(b'{"plans": ["chatgpt", "antigravity"]}'),
+                         b'{"states":{"chatgpt":"stored","antigravity":"stored"}}\n')
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered", "agy"])  # ChatGPT first, each once
+        stored = json.loads((self.state / self.account.STORE_FILE).read_text())["antigravity"]["antigravity_usage"]
+        self.assertEqual((stored["ok"], set(stored["ranking"]["meters"])), (True, {"claude:7d"}))
+        self.assertEqual(self.run_cli(b'{"plans": ["antigravity"]}'), b'{"states":{"antigravity":"not_due"}}\n')
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered", "agy"])
+        # A failed ChatGPT read does not cost the Antigravity one, whatever order the plans are named in.
+        other = self.root / "other"
+        for family in ("chatgpt", "antigravity"):
+            self.bind(other, family)
+        self.tool("codex", "#!%s\nopen(%r, 'a').write('entered\\n')\nraise SystemExit(1)\n"
+                  % (sys.executable, str(self.entered)))
+        self.entered.unlink()
+        self.assertEqual(self.run_cli(b'{"plans": ["antigravity", "chatgpt"]}', state=other),
+                         b'{"states":{"chatgpt":"failed","antigravity":"stored"}}\n')
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered", "agy"])
+
     def test_an_unbound_or_unsafe_state_answers_without_a_read(self):
         missing = self.root / "missing"
-        self.assertEqual(self.run_cli(b"{}", state=missing), b'{"state":"unbound"}\n')
+        self.assertEqual(self.run_cli(CHATGPT_ONLY, state=missing), b'{"states":{"chatgpt":"unbound"}}\n')
+        self.assertEqual(self.run_cli(b'{"plans": ["antigravity"]}'), b'{"states":{"antigravity":"unbound"}}\n')
         self.assertFalse(missing.exists())
         link = self.root / "link"
         link.symlink_to(self.state)
         for unsafe in (link, Path("state"), self.state / ".." / "state"):
             with self.subTest(unsafe=unsafe):
-                self.assertEqual(self.run_cli(b"{}", state=unsafe), b'{"state":"failed"}\n')
+                self.assertEqual(self.run_cli(b'{"plans": ["chatgpt", "antigravity"]}', state=unsafe),
+                                 b'{"states":{"chatgpt":"failed","antigravity":"failed"}}\n')
         self.assertFalse(self.entered.exists())
 
     def test_the_test_home_refuses_the_read(self):
+        self.tool("agy", AGY % (sys.executable, str(self.entered), "2100-01-01T00:00:00Z"))
+        self.bind(self.state, "antigravity")
         self.env["VCW_TEST_HOME"] = str(self.root)
-        self.assertEqual(self.run_cli(b"{}"), b'{"state":"failed"}\n')
+        self.assertEqual(self.run_cli(b'{"plans": ["chatgpt", "antigravity"]}'),
+                         b'{"states":{"chatgpt":"failed","antigravity":"failed"}}\n')
         self.assertFalse(self.entered.exists())
 
 
@@ -292,7 +338,7 @@ class GoogleLimitCliTest(unittest.TestCase):
     def test_google_modes_refuse_to_combine_with_the_usage_worker(self):
         for flags in (["--usage-refresh", "--google-limit"], ["--usage-refresh", "--google-limit-clear"]):
             with self.subTest(flags=flags):
-                done = self.run_cli(b"{}", *flags)  # valid worker input: only the combination can fail it
+                done = self.run_cli(CHATGPT_ONLY, *flags)  # valid worker input: only the combination can fail it
                 self.assertEqual((done.returncode, done.stdout), (0, b'{"state":"failed"}\n'))
         self.assertFalse((self.state / "google-limit.json").exists())
 

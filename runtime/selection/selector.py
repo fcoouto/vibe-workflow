@@ -432,20 +432,22 @@ def _settle(ordered, pool, qualifies):
 
 
 def _usage_refresh(group, pool, qualifies):
-    """Whether a ChatGPT usage read is wanted and due for a decided group: after the routes whose account changed are
-    removed, a ChatGPT route must still be the baseline winner or one of its comparable rivals, beside another
-    subscription. Decided before any score, so an unknown ChatGPT slot can ask. Never changes the pick."""
+    """The plans, sorted by name, whose usage read is wanted and due for a decided group: after the routes whose
+    account changed are removed, a route of the plan must still be the baseline winner or one of its comparable
+    rivals, beside another subscription. A plan is asked route by route, in group order, until one read is due.
+    Decided before any score, so an unknown slot can ask. Never changes the pick."""
     try:
         changed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
         found = _group([item for item in group if item['route'] not in changed], qualifies)
         due = getattr(pool['source'], 'usage_refresh_due', None)
         if found is None or not callable(due):
-            return False
-        wanted = [item for item in (found[0], *found[1]) if opencode_account.family(item) == 'chatgpt']
+            return []
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
-        return bool(wanted) and due(copy.deepcopy(wanted[0]), current) is True
+        return [plan for plan in ('antigravity', 'chatgpt')
+                if any(due(copy.deepcopy(item), current) is True for item in (found[0], *found[1])
+                       if opencode_account.family(item) == plan)]
     except Exception:
-        return False
+        return []
 
 
 def _paused_usage_refresh(held, pool):
@@ -604,8 +606,11 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
         answer['size_group'] = size
     if reviewing is not None:
         answer['reviewer_independent'] = independent and bool(chosen)
-    if (chosen and group is not None and _usage_refresh(group, pool, qualifies)) or _paused_usage_refresh(held, pool):
-        answer['usage_refresh'] = True  # internal: the plugin strips it and schedules one bounded background read
+    plans = _usage_refresh(group, pool, qualifies) if chosen and group is not None else []
+    if 'chatgpt' not in plans and _paused_usage_refresh(held, pool):
+        plans = sorted(plans + ['chatgpt'])
+    if plans:
+        answer['usage_refresh'] = plans  # internal: the plugin strips it and schedules one bounded background read
     return _refresh_flag(answer, pool)
 
 

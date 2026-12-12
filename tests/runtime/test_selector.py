@@ -1214,7 +1214,7 @@ class Hinted(Facts):
 
 
 class Due(Hinted):
-    """A hinted source that also answers whether the on-demand ChatGPT usage read is due, and logs each question."""
+    """A hinted source that also answers whether a route's on-demand usage read is due, and logs each question."""
     def __init__(self, hints=None, *, due=True, **options):
         super().__init__(hints, **options)
         self.due, self.due_reads, self.due_markers = due, [], []
@@ -1532,7 +1532,7 @@ class ReviewBalanceTest(unittest.TestCase):
         source = Due({"opencode-claude-subscription:b-small": CLAUDE_PLAIN})
         result = self.review(source, models, raw)
         self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
-        self.assertIs(result["usage_refresh"], True)
+        self.assertEqual(result["usage_refresh"], ["chatgpt"])
         self.assertEqual(source.due_reads, ["opencode-chatgpt-subscription:d-x"])
         alone = self.review(Due(), [model("opencode-go", "a-small"), model("openai", "d-x")], raw)
         self.assertEqual((alone["route"]["model"], alone["reviewer_independent"]), ("d-x", True))
@@ -1670,8 +1670,60 @@ class MovingClockTest(unittest.TestCase):
         self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
 
 
-class UsageRefreshTest(unittest.TestCase):
-    """`usage_refresh` marks a due ChatGPT read only for the group that could actually be balanced."""
+class PluginStore:
+    """A proved Antigravity login in the real local account store and the plugin's accounts file, at the fixed clock."""
+    def plugin_home(self):
+        self.config = self.root / "config"
+        self.config.mkdir()
+        for patch in (mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(self.config)}),
+                      mock.patch("time.time", return_value=NOW)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def sign_in(self, account_id):
+        """`(command, environ)` for a synthetic `opencode` reader that answers one Antigravity credential."""
+        fixture = self.root / "credential.json"
+        row = dict(id="invented-antigravity", integrationID="google", active=True,
+                   value=dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL",
+                              refresh="REFRESH-SENTINEL", metadata=dict(antigravityAccountId=account_id)))
+        fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
+                                           answers={"/api/credential": dict(data=[row])})))
+        command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(fixture)]
+        return command, dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+
+    def prove(self, account_id="ACCOUNT-1", force=False):
+        command, environ = self.sign_in(account_id)
+        return opencode_account.refresh(self.root / "router.json", families=("antigravity",), force=force,
+                                        command=command, environ=environ)["state"]
+
+    def accounts(self, *records):
+        (self.config / "antigravity-accounts.json").write_text(json.dumps(dict(version=4, activeIndex=0,
+                                                                              accounts=list(records))))
+
+
+class Beside(routing_observations.LocalSource):
+    """The real local source for Antigravity routes, beside invented facts for every other path, so a second
+    subscription needs no login of its own. Nothing is acquired, and each due question is logged."""
+    def __init__(self, settings_path):
+        super().__init__(settings_path)
+        self.other, self.due_reads = Facts(), []
+
+    def acquire_billing(self, routes, now):
+        return None
+
+    def billing(self, route, now):
+        return super().billing(route, now) if route["path"] == AG_PATH else self.other.billing(route, now)
+
+    def quota_for_billing(self, route, now, fact):
+        return super().quota_for_billing(route, now, fact) if route["path"] == AG_PATH else None
+
+    def usage_refresh_due(self, route, now):
+        self.due_reads.append(route["route"])
+        return super().usage_refresh_due(route, now)
+
+
+class UsageRefreshTest(PluginStore, unittest.TestCase):
+    """`usage_refresh` names the plans whose usage read is due, only for the group that could actually be balanced."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -1687,8 +1739,12 @@ class UsageRefreshTest(unittest.TestCase):
         for field in ("admission", "reservation", "spend_permit"):
             self.assertIs(result[field], False)
         self.assertNotIn("used_percent", json.dumps(result))
-        self.assertIn(result.get("usage_refresh"), (None, True))  # present only as true
+        self.assertIn(result.get("usage_refresh"), (None, ["antigravity"], ["chatgpt"], ["antigravity", "chatgpt"]))
         return result
+
+    def copies(self):
+        """The Claude plan's and the Antigravity pool's copy of one model."""
+        return [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("antigravity-claude-opus-5-5-high")]
 
     def test_the_hint_decides_the_order_and_a_reset_is_never_imputed(self):
         without = self.select(Due(self.weekly))
@@ -1704,14 +1760,14 @@ class UsageRefreshTest(unittest.TestCase):
         source = Due(self.weekly)
         result = self.select(source, raw=balance_body(gpt=(3, 11, 78)))  # ChatGPT (5) is the baseline; Claude costs 6
         self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
-        self.assertIs(result["usage_refresh"], True)
+        self.assertEqual(result["usage_refresh"], ["chatgpt"])
         self.assertEqual(source.due_reads, [CHATGPT_ROUTE])
         self.assertEqual(source.due_markers, [result["route"]["account_marker"]])  # asked for this binding only
 
     def test_a_chatgpt_rival_at_exactly_the_price_bound_asks_for_a_read(self):
         source = Due(self.weekly)
         result = self.select(source, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.225, 0.225, 78)))
-        self.assertEqual((result["route"]["route"], result.get("usage_refresh")), (CLAUDE_ROUTE, True))
+        self.assertEqual((result["route"]["route"], result.get("usage_refresh")), (CLAUDE_ROUTE, ["chatgpt"]))
         above = Due(self.weekly)
         result = self.select(above, raw=balance_body(claude=(0.15, 0.15, 76), gpt=(0.225, 0.225001, 78)))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
@@ -1730,7 +1786,7 @@ class UsageRefreshTest(unittest.TestCase):
     def test_a_comparable_chatgpt_rival_of_another_baseline_asks_for_a_read(self):
         source = Due(self.weekly)
         result = self.select(source)
-        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_ROUTE, True))
+        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_ROUTE, ["chatgpt"]))
         beyond = Due(self.weekly)
         self.assertNotIn("usage_refresh", self.select(beyond, raw=balance_body(gpt=(5, 25, 78))))  # 10 > 1.5 x 6
         self.assertEqual(beyond.due_reads, [])
@@ -1803,7 +1859,69 @@ class UsageRefreshTest(unittest.TestCase):
         pair = Due(dict(self.weekly, **{GO_ROUTE: GO_HEALTHY}), drift={"opencode-go-subscription"})
         result = self.select(pair, models=three)
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
-        self.assertIs(result["usage_refresh"], True)
+        self.assertEqual(result["usage_refresh"], ["chatgpt"])
+
+    def test_an_antigravity_route_in_the_group_asks_for_its_read(self):
+        # Claude and Antigravity copies of one model at an exact tie: the Claude plan's copy is the baseline.
+        source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
+        result = self.select(source, models=self.copies(), raw=TIE_BODY)
+        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_OPUS, ["antigravity"]))
+        self.assertEqual(source.due_reads, [AG_OPUS])  # the Claude plan has no on-demand read: it is never asked
+        self.assertEqual(source.due_markers, [result["alternatives"][0]["account_marker"]])
+        self.assertNotIn("usage_refresh", self.select(Due({CLAUDE_OPUS: CLAUDE_PLAIN}, due=False),
+                                                      models=self.copies(), raw=TIE_BODY))
+
+    def test_both_plans_due_ask_once_each(self):
+        raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("anthropic/claude-sonnet-5-5", 10, 4, 20, 60),
+                   ("openai/gpt-6-2-sol", 10, 4, 20, 60), ("openai/gpt-6-2-terra", 10, 4, 20, 60),
+                   ("google/gemini-4-neon", 10, 4, 20, 60))
+        models = [*self.copies(), *ag_models("antigravity-claude-sonnet-5-5-high"),
+                  model("openai", "gpt-6-2-sol", released=0), model("openai", "gpt-6-2-terra", released=0)]
+        source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
+        result = self.select(source, models=models, raw=raw)
+        self.assertEqual(result["usage_refresh"], ["antigravity", "chatgpt"])
+        # One question per plan, for its first route in the group, however many of its routes take part.
+        self.assertEqual(sorted(routing_paths.path_of(route) for route in source.due_reads),
+                         [AG_PATH, "opencode-chatgpt-subscription"])
+
+    def test_antigravity_demand_needs_one_plugin_account(self):
+        self.plugin_home()
+        self.assertEqual(self.prove(), "stored")
+        account = pool_account("claude", 0.8, NOW + 7200)
+        self.accounts(account)
+        one = Beside(self.root / "router.json")
+        result = self.select(one, models=self.copies(), raw=TIE_BODY)
+        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_OPUS, ["antigravity"]))
+        self.assertEqual(one.due_reads, [AG_OPUS])
+        alone = Beside(self.root / "router.json")  # an Antigravity-only roster has nothing to be balanced against
+        models = ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high")
+        self.assertNotIn("usage_refresh", self.select(alone, models=models, raw=TIE_BODY))
+        self.assertEqual(alone.due_reads, [])
+        self.accounts(account, account)  # the plugin rotates between two accounts; the read would see only one
+        two = Beside(self.root / "router.json")
+        result = self.select(two, models=self.copies(), raw=TIE_BODY)
+        self.assertEqual(result["route"]["route"], CLAUDE_OPUS)
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(two.due_reads, [AG_OPUS])
+
+    def test_flash_never_asks(self):
+        self.plugin_home()
+        self.assertEqual(self.prove(), "stored")
+        self.accounts(pool_account("gemini-flash", 0.8, NOW + 7200))
+        # The flash route is the cheapest, so it leads the group; the other two cost 8, within 1.5 times its 6.
+        raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-flash", 10, 3, 15, 60))
+        flash = AG_PATH + ":antigravity-gemini-4-flash"
+        claude = model("claude-agent", "claude-opus-5-5", released=0)
+        alone = Beside(self.root / "router.json")
+        result = self.select(alone, models=[claude, *ag_models("antigravity-gemini-4-flash-high")], raw=raw)
+        self.assertEqual(result["route"]["route"], flash)
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(alone.due_reads, [flash])
+        ahead = Beside(self.root / "router.json")
+        result = self.select(ahead, raw=raw, models=[
+            claude, *ag_models("antigravity-gemini-4-flash-high", "antigravity-claude-opus-5-5-high")])
+        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (flash, ["antigravity"]))
+        self.assertEqual(ahead.due_reads, [flash, AG_OPUS])  # the supported route after it still asks
 
     def test_a_council_pick_never_asks_for_a_read(self):
         source = Due(self.weekly)
@@ -2013,38 +2131,13 @@ def pool_account(group, fraction, reset, updated=NOW - 60):
                 cachedQuotaUpdatedAt=updated * 1000)
 
 
-class AntigravityQuotaTest(unittest.TestCase):
+class AntigravityQuotaTest(PluginStore, unittest.TestCase):
     """The plugin's accounts file gates each quota group, read through the real local account store."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.config = self.root / "config"
-        self.config.mkdir()
-        for patch in (mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(self.config)}),
-                      mock.patch("time.time", return_value=NOW)):
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def sign_in(self, account_id):
-        """`(command, environ)` for a synthetic `opencode` reader that answers one Antigravity credential."""
-        fixture = self.root / "credential.json"
-        row = dict(id="invented-antigravity", integrationID="google", active=True,
-                   value=dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL",
-                              refresh="REFRESH-SENTINEL", metadata=dict(antigravityAccountId=account_id)))
-        fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
-                                           answers={"/api/credential": dict(data=[row])})))
-        command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(fixture)]
-        return command, dict(PATH="/usr/bin:/bin", HOME=str(self.root))
-
-    def prove(self, account_id="ACCOUNT-1", force=False):
-        command, environ = self.sign_in(account_id)
-        return opencode_account.refresh(self.root / "router.json", families=("antigravity",), force=force,
-                                        command=command, environ=environ)["state"]
-
-    def accounts(self, *records):
-        (self.config / "antigravity-accounts.json").write_text(json.dumps(dict(version=4, activeIndex=0,
-                                                                              accounts=list(records))))
+        self.plugin_home()
 
     def run_select(self, source=None):
         source = routing_observations.LocalSource(self.root / "router.json") if source is None else source

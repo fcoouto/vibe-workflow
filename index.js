@@ -339,13 +339,16 @@ export default {
       runRouter({ wanted: refresh.wanted }, { directory, stateDir: state, operation: "refresh" })
         .catch(() => {}).finally(() => { refreshing = false })
     }
-    // One background ChatGPT usage read at a time, with its own guard so a score refresh in flight never delays it.
-    // Only an ordinary pick's exact `true` starts it; the pick never waits, and the read's state is not used.
+    // One background usage read at a time, with its own guard so a score refresh in flight never delays it.
+    // Only an ordinary pick's list of known plans starts it, as one child for all of them; the pick never waits,
+    // and the read's state is not used.
     let readingUsage = false
     function usageLater(wanted, signal) {
-      if (wanted !== true || readingUsage || closed || signal?.aborted) return
+      if (!Array.isArray(wanted) || readingUsage || closed || signal?.aborted) return
+      const plans = ["antigravity", "chatgpt"].filter((name) => wanted.includes(name))
+      if (!plans.length) return
       readingUsage = true
-      runRouter({}, { directory, stateDir: state, operation: "usage_refresh" })
+      runRouter({ plans }, { directory, stateDir: state, operation: "usage_refresh" })
         .catch(() => {}).finally(() => { readingUsage = false })
     }
     // Host fields are coerced, not trusted: one odd model must not fail the whole request.

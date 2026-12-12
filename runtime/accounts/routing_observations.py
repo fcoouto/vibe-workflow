@@ -122,12 +122,15 @@ class LocalSource:
 
     def usage_refresh_due(self, route, now):
         """Whether the on-demand usage read behind this candidate's hints is due, asked for the binding its
-        `account_marker` names and no other. Only ChatGPT has one; the answer schedules a background read and never
-        changes a pick."""
+        `account_marker` names and no other. Only ChatGPT and Antigravity have one; the answer schedules a background
+        read and never changes a pick."""
         from runtime.accounts import opencode_account
+        from runtime.plans.antigravity import agy
         try:
-            return opencode_account.chatgpt_usage_due(self.settings_path, route, now,
-                                                      marker=route.get('account_marker'))
+            family = opencode_account.family(route)
+            due = opencode_account.chatgpt_usage_due if family == 'chatgpt' else agy.due if family == 'antigravity' \
+                else None
+            return due is not None and due(self.settings_path, route, now, marker=route.get('account_marker')) is True
         except Exception:
             return False
 

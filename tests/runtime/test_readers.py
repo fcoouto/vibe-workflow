@@ -3811,7 +3811,7 @@ class ChatgptUsageTest(unittest.TestCase):
         aliases = self.selection(self.now, models=[model("openai", "gpt-6-2-sol"), model("openai", "gpt-6-2-terra")])
         self.assertNotIn("usage_refresh", aliases)  # one login's aliases only: nothing to compare, so no read
         first = self.selection(self.now)  # no ChatGPT hint: its slot is unknown, and a read is due
-        self.assertEqual((first["route"]["route"], first.get("usage_refresh")), (claude, True))
+        self.assertEqual((first["route"]["route"], first.get("usage_refresh")), (claude, ["chatgpt"]))
         self.assertEqual(self.read(self.now, self.meters(self.now)), "stored")  # weekly 90% with two hours left: 8.4
         hinted = self.selection(self.now)
         self.assertEqual(hinted["route"]["route"], gpt)
@@ -3819,14 +3819,14 @@ class ChatgptUsageTest(unittest.TestCase):
         later = self.now + 7200  # the weekly window reset and was not reread: unknown again, never an imputed zero
         self.accounts(later)
         unread = self.selection(later)
-        self.assertEqual((unread["route"]["route"], unread.get("usage_refresh")), (claude, True))
+        self.assertEqual((unread["route"]["route"], unread.get("usage_refresh")), (claude, ["chatgpt"]))
         self.assertEqual(self.read(later, self.meters(later, weekly=(0, self.WEEK), five=(0, self.FIVE))), "stored")
         reset = self.selection(later)  # a fresh reset scores 1.0: Claude's expiring quota keeps first place
         self.assertEqual(reset["route"]["route"], claude)
         self.assertNotIn("usage_refresh", reset)
         self.assertEqual(self.chatgpt("another-subject", force=True, at=later)["state"], "stored")
         rotated = self.selection(later)  # the hint belonged to the previous login
-        self.assertEqual((rotated["route"]["route"], rotated.get("usage_refresh")), (claude, True))
+        self.assertEqual((rotated["route"]["route"], rotated.get("usage_refresh")), (claude, ["chatgpt"]))
 
 
 class ClaudeLimitCliTest(unittest.TestCase):

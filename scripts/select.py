@@ -16,6 +16,7 @@ if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime.accounts import continuity, opencode_account
 from runtime.selection import council
+from runtime.plans.antigravity import agy
 from runtime.plans.google import limit as google_limit
 from runtime.selection.selector import check_setup, feedback_submit, refresh, result, select
 
@@ -120,16 +121,32 @@ def google_limit_clear(state_dir, raw):
 
 
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
+USAGE_PLANS = ("chatgpt", "antigravity")  # the order the reads run in
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
                "council_pick", "feedback", "google_limit", "google_limit_clear")
 
 
 def usage_refresh(args, raw):
-    """The internal ChatGPT usage read: exactly `{}` in and no other mode beside it, only its fixed state out."""
-    if raw != b"{}" or any(getattr(args, mode) for mode in OTHER_MODES):
+    """The internal usage reads: exactly `{"plans": [...]}` in, a nonempty list of distinct plan names, and no other
+    mode beside it; only each named plan's fixed state out. One plan's failed read never costs the other's."""
+    if len(raw) > MAX_BYTES or any(getattr(args, mode) for mode in OTHER_MODES):
         raise ValueError()
-    state = opencode_account.background_chatgpt_usage(Path(args.state_dir) / "router.json")
-    return dict(state=state if state in USAGE_STATES else "failed")
+    request = json.loads(raw)
+    plans = request["plans"] if type(request) is dict and set(request) == {"plans"} else None
+    if type(plans) is not list or not plans \
+            or not all(type(plan) is str and plan in USAGE_PLANS for plan in plans) or len(set(plans)) != len(plans):
+        raise ValueError()
+    settings = Path(args.state_dir) / "router.json"
+    readers = dict(chatgpt=opencode_account.background_chatgpt_usage, antigravity=agy.refresh)
+    states = {}
+    for plan in USAGE_PLANS:
+        if plan in plans:
+            try:
+                state = readers[plan](settings)
+            except Exception:
+                state = "failed"
+            states[plan] = state if state in USAGE_STATES else "failed"
+    return dict(states=states)
 
 
 def main():
