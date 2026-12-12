@@ -34,7 +34,7 @@
 ## Review Focus
 
 1. Every multiplier is 1 (no readings, all on pace): the pick and alternatives must be exactly today's `routing.order` output, home-plan ties included. Test: Task 1 `test_all_ones_is_identity`, Task 2 `test_unknown_everywhere_keeps_the_raw_order`.
-2. A boundary reading (exactly 90% used; an expiry score that computes to 1.2499999 for an exact 1.25) must land on the documented side. Test: Task 1 `test_boundaries`.
+2. A boundary reading (exactly 90% used; an expiry score of exactly 1.25, and one that computes to 1.2499999999999998 for an intended 1.25) must land on the documented side. Test: Task 1 `test_boundaries`.
 3. A qualifier priced just outside the band must not be read or moved, and must not trigger a ChatGPT refresh. Test: Task 2 `test_an_out_of_band_qualifier_is_never_read`, updated refresh boundary test.
 4. A move caused only by a penalty must still be undone when that reading ages out during confirmation. Test: Task 2 `test_a_penalty_that_ages_out_during_confirmation_restores_the_raw_order`.
 5. An invalid price (infinite, NaN, not a number) inside the band must leave the raw order, never fail the pick. Test: Task 1 `test_in_band_rejects_invalid_prices`, Task 2 `test_an_invalid_price_keeps_the_raw_order`.
@@ -46,15 +46,17 @@
 **Files:**
 - Modify: `runtime/selection/usage_balance.py` (add constants and three functions; keep `comparable`/`reorder` for now)
 - Modify: `runtime/selection/routing.py:104-146` (add `by_effective_price` next to `order`)
-- Test: `tests/runtime/test_usage_balance.py` (new class `MultiplierTest`), `tests/runtime/test_routing.py`
+- Modify: `runtime/plans/antigravity/route.py:254-258` (`meters`: plugin-file meters get `discrete=False`)
+- Test: `tests/runtime/test_usage_balance.py` (new class `MultiplierTest`), `tests/runtime/test_routing.py`, `tests/runtime/test_antigravity.py`
 
 **Interfaces:**
 - Produces:
   - `usage_balance.PENALTY = Fraction(4, 5)`, `usage_balance.BAND = Fraction(15, 8)`, `usage_balance.STEPS = ((1.5, Fraction(3, 2)), (1.25, Fraction(5, 4)))`
   - `usage_balance.multiplier(family, meters, *, now) -> Fraction`: `PENALTY` if any meter in `_scored(meters, now)` has `used_percent > HEADROOM_USED`; else the first step whose threshold `expiry_score(family, meters, now=now)` reaches (`>= threshold - TOLERANCE`); else `Fraction(1)`. `None` score is 1. Never raises on malformed input.
   - `usage_balance.in_band(candidate, cheapest) -> bool`: both prices pass `_number`, and `_price_units(candidate['price']) <= BAND * _price_units(cheapest['price'])`. False on any invalid price.
-  - `usage_balance.weigh(ordered, multipliers) -> list`: `list(ordered)` when every value in `multipliers` equals 1 (missing routes count as 1); otherwise `routing.by_effective_price(ordered, {route: Fraction(_price_units(price)) / m})` over every item. Inputs are not mutated.
+  - `usage_balance.weigh(ordered, multipliers) -> list`: `list(ordered)` when every value in `multipliers` equals 1 (missing routes count as 1); otherwise `routing.by_effective_price(ordered, {route: Fraction(_price_units(price)) / m})` over every item. Routes outside the band have `m = 1`: they keep their raw price and their order among themselves, not fixed slots, so a penalized in-band route can sort behind them. Inputs are not mutated.
   - `routing.by_effective_price(ordered, effective) -> list`: sort by `(effective[route], *_tier(item)[1:], route)`, then `_home_first` with tier `(effective[route], *_tier(item)[1:])`.
+  - `route.meters(pool, route, now)` (Antigravity plugin file): same output as today but `discrete=False`. Its window is inferred, so it may protect headroom but never boost: today an inferred weekly meter alone scores 3.5 and boosts, against the spec. Named `agy` meters keep `discrete=True`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/runtime/test_usage_balance.py` (reuse `meter`, `go_example`, `NOW`, `HOUR`, `SCOPE`):
 
@@ -70,10 +72,13 @@ class MultiplierTest(unittest.TestCase):
         self.assertEqual(self.m('chatgpt', {'7d': meter(50, 70, 168)}), 1)                   # 1.2: no step
 
     def test_boundaries(self):
-        self.assertEqual(self.m('chatgpt', {'7d': meter(50, 67.2, 168)}), Fraction(5, 4))    # computes to ~1.25
+        self.assertEqual(self.m('chatgpt', {'7d': meter(50, 67.2, 168)}), Fraction(5, 4))    # exactly 1.25
+        self.assertEqual(self.m('chatgpt', {'7d': meter(65, 47.04, 168)}), Fraction(5, 4))   # 1.2499999999999998
         self.assertEqual(self.m('chatgpt', {'7d': meter(25, 84, 168)}), Fraction(3, 2))      # exactly 1.5
-        self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5)}), Fraction(3, 2))  # 90 is not > 90
-        self.assertEqual(self.m('antigravity', {'5h': meter(90.5, 1000 / HOUR, 5)}), usage_balance.PENALTY)
+        weekly = meter(30, 96, 168)  # a healthy weekly sibling: the 5h boost needs one
+        self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5), '7d': weekly}), Fraction(3, 2))  # 90 is not > 90
+        self.assertEqual(self.m('antigravity', {'5h': meter(90.5, 1000 / HOUR, 5), '7d': weekly}), usage_balance.PENALTY)
+        self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5)}), 1)  # no weekly sibling: no boost
 
     def test_headroom_penalty_wins_and_covers_every_window_kind(self):
         healthy = {'7d': meter(90, 2, 168)}
@@ -122,6 +127,11 @@ class MultiplierTest(unittest.TestCase):
         self.assertEqual(first(penalty, 1.9, boost), 'a')
         self.assertEqual(first(penalty, 1.875, boost, rival_score=0.9), 'a')  # exact tie: score decides
 
+    def test_out_of_band_routes_keep_raw_price_and_relative_order(self):
+        ordered = [dict(route=name, price=price, score=1.0, released=0) for name, price in (('a', 1.0), ('b', 1.8), ('c', 2.0))]
+        result = usage_balance.weigh(ordered, dict(b=usage_balance.PENALTY))  # c is outside 15/8 of a, so m = 1
+        self.assertEqual([item['route'] for item in result], ['a', 'c', 'b'])  # 1, 2, 2.25
+
     def test_weigh_does_not_mutate(self):
         ordered = [dict(route='a', price=1.0, score=1.0, released=0), dict(route='b', price=1.2, score=1.0, released=0)]
         snapshot = copy.deepcopy(ordered)
@@ -143,22 +153,24 @@ Add `from fractions import Fraction` to the imports of both test files. In `test
         self.assertEqual(routing.by_effective_price([c, a, b], effective)[0]['route'], 'a-copy')
 ```
 
+In `tests/runtime/test_antigravity.py`, add `test_plugin_file_meters_never_boost`: a fresh single-account plugin cache whose reset is 24 hours away gives `route.meters(...) == {'7d': {..., 'discrete': False}}`; `usage_balance.expiry_score('antigravity', that, now=NOW)` is `None`, and `usage_balance.multiplier` is 1, or `PENALTY` when the cached fraction is 0.05. Update the existing assertion at about line 440 to `discrete=False`.
+
 - [ ] **Step 2: Run the tests and confirm they fail**
 
-Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing -v`
-Expected: FAIL with `AttributeError` on `multiplier`, `in_band`, `weigh`, `by_effective_price`.
+Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_antigravity -v`
+Expected: FAIL with `AttributeError` on `multiplier`, `in_band`, `weigh`, `by_effective_price`, and on the plugin-file `discrete` value.
 
-- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/routing.py` and `runtime/selection/usage_balance.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
+- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/routing.py`, `runtime/selection/usage_balance.py` and `runtime/plans/antigravity/route.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
 
 - [ ] **Step 4: Run the tests and confirm they pass**
 
-Run: `python3 -B scripts/validate.py && python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_selector`
+Run: `python3 -B scripts/validate.py && python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_antigravity tests.runtime.test_selector tests.runtime.test_readers tests.runtime.test_agy`
 Expected: `validation: passed`; PASS (the selector tests are unchanged in this task and must still pass).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add runtime/selection/usage_balance.py runtime/selection/routing.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py
+git add runtime/selection/usage_balance.py runtime/selection/routing.py runtime/plans/antigravity/route.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py tests/runtime/test_antigravity.py
 git commit -m "feat(router): add quota multiplier, price band and effective-price sort"
 ```
 
@@ -174,7 +186,7 @@ git commit -m "feat(router): add quota multiplier, price band and effective-pric
 - Produces:
   - `selector._multiplier(source, item, now) -> tuple[Fraction, int | None]`: replaces `_expiry`. `(m, end)`; `end` is `expires_at(hints, now=now)` when `m != 1`, else `None`.
   - `selector._group(ordered, qualifies) -> list | None`: `None` when `qualifies` is `None`, `ordered` is empty or `ordered[0]` does not qualify (near-floor or below level). Otherwise the qualifying items with `in_band(item, ordered[0])`, `ordered[0]` first; `None` unless at least two distinct `path` values are among them.
-  - `selector._balance(ordered, pool, qualifies)`: read `_multiplier` for each band route once, keep `m != 1` in `multipliers`, `balanced = usage_balance.weigh(ordered, multipliers)`. Unchanged order returns `ordered`. Participants are `ordered[0]` plus every route with `m != 1`: run the existing per-scope account-change check over them, and set `pool['reordered']`, `pool['ranked'] = now`, `pool['expires'] = min(ends)` as today. Any exception returns `ordered`.
+  - `selector._balance(ordered, pool, qualifies)`: read `_multiplier` for each band route once, keep `m != 1` in `multipliers`, `balanced = usage_balance.weigh(ordered, multipliers)`. Unchanged order returns `ordered`. Participants are `ordered[0]` (the baseline winner, as today, so a changed baseline account still restores the raw order) plus every route with `m != 1`: run the existing per-scope account-change check over them, and set `pool['reordered']`, `pool['ranked'] = now`, `pool['expires'] = min(ends)` as today. Any exception returns `ordered`.
   - `selector._usage_refresh(group, pool, qualifies) -> list[str]`: the sorted plans among `('antigravity', 'chatgpt')` with a route in the `_group` band (after removing routes whose account changed) whose read is due, asked route by route in group order as today. Drop the `scored` condition: any other subscription in the band is enough for Antigravity. `_paused_usage_refresh` and the answer code that merges it stay as they are.
   - `_settle` and `_choose` keep their code.
 
@@ -191,7 +203,7 @@ Change these expectations:
 - `test_a_comparable_chatgpt_rival_of_another_baseline_asks_for_a_read`: the `beyond` case uses `gpt=(6, 30, 78)` (12 > 11.25).
 - `test_antigravity_beside_a_plan_without_usage_scores_asks_for_nothing` becomes `test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it`. In both orders (Google AI plan first, Antigravity first) `usage_refresh == ["antigravity"]` and `due_reads` names the Antigravity route. Add: with a fresh Antigravity reading that gives 3/2 (`{"5h": fresh(20, 3600, 18000), "7d": fresh(30, 4 * 86400, 604800)}`) in the Google-first order, the Antigravity route goes first (8 / 1.5 < 6). The third-plan case at the end stays as it is.
 - `test_flash_never_asks`: only its comment changes ("within 1.5 times its 6" becomes "within 15/8 of its 6").
-- `tests/runtime/test_readers.py` picks that assert `usage_refresh` (around lines 3805-3830): change an expectation only where the band or a multiplier changes it, and put the arithmetic in a comment.
+- `tests/runtime/test_readers.py` `test_selection_follows_the_bound_hint_and_asks_for_a_read_only_when_one_is_due` (about line 3807): its stored ChatGPT reading (8.4) and Claude's reading both cap at 3/2, so Claude would now win the `hinted` pick (6 / 1.5 = 4 < 7 / 1.5 = 4.67) and the test would stop proving that the stored ChatGPT reading changes the pick. Change Claude's stored reading to one that scores between 1.25 and 1.5 (for example weekly 40% used with 72 hours left: 1.4, so `m = 5/4`): then `hinted` picks ChatGPT (4.67 < 6 / 1.25 = 4.8) and every other assertion stays. Any other changed expectation in this file gets its arithmetic in a comment.
 
 Add to `BalanceTest`:
 
@@ -221,10 +233,28 @@ Add to `BalanceTest`:
         self.assertEqual(result["route"]["route"], GO_ROUTE)
         self.assertEqual(set(source.hint_reads), {CLAUDE_ROUTE, GO_ROUTE})
 
+    def test_a_scoped_meter_penalizes_only_the_route_it_covers(self):
+        # Two routes of one subscription; only one carries a model-scoped meter at 98%: only it counts 1.25x dearer.
+        # Use alias_body's Claude pair: sonnet 5-5 (6) with the scoped meter, sonnet 5-6 (6.5) without.
+        scoped = dict(CLAUDE_PLAIN, **{"family:sonnet": fresh(98, 2 * 86400, 604800)})
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("claude-agent", "claude-sonnet-5-6"),
+                  model("opencode-go", "kimi-x-1")]
+        result = self.select(Hinted({CLAUDE_ROUTE: scoped, SONNET_56: CLAUDE_PLAIN}), models=models, raw=alias_body())
+        self.assertEqual(result["route"]["route"], SONNET_56)  # 6.5 < 6 x 1.25 = 7.5; kimi 1 (7) has no reading
+
     def test_an_invalid_price_keeps_the_raw_order(self):
         with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
             result = self.select(Hinted(self.hints))
         self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
+```
+
+Add to `HomePlanTest`, using `hinted(used, 9000, weekly=fresh(0, 7 * 86400, 604800))` (the weekly sibling scores 1.0):
+
+```python
+    def test_a_small_expiry_lead_keeps_the_home_plan_and_a_step_moves_it(self):
+        weekly = fresh(0, 7 * 86400, 604800)
+        self.assertEqual(self.routes(self.balance(self.hinted(49.5, 9000, weekly=weekly)))[0], CLAUDE_OPUS)  # 1.01: m = 1
+        self.assertEqual(self.routes(self.balance(self.hinted(35, 9000, weekly=weekly)))[0], AG_OPUS)  # 1.3: m = 5/4
 ```
 
 Add to `MovingClockTest`. Claude's reading at 93% is penalized and then ages out during the final confirmation. ChatGPT (price 7) has no reading.
@@ -251,7 +281,7 @@ Also fix the comments that describe the old rule. Do not change these tests' ass
 Run: `python3 -B -m unittest tests.runtime.test_selector tests.runtime.test_readers`
 Expected: FAIL on the tests above; every other test passes.
 
-- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/selector.py`. Then remove the retired names from `runtime/selection/usage_balance.py`, and rewrite the docstrings of `_group`, `_balance` and `_usage_refresh` for the band. `grep -rn "comparable\|\.reorder(\|MIN_GAIN\|PRICE_RATIO\|SCORE_RATIO" runtime tests index.js src` must print nothing.
+- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/selector.py`. Then remove the retired names from `runtime/selection/usage_balance.py`, and rewrite the docstrings of `_group`, `_balance` and `_usage_refresh` for the band. `grep -rnE "usage_balance\.(comparable|reorder)\b|\b(MIN_GAIN|PRICE_RATIO|SCORE_RATIO)\b|def (comparable|reorder)\b" runtime tests` must print nothing (test names that only contain the word "comparable" are fine).
 
 - [ ] **Step 4: Run the affected tier**
 
@@ -276,10 +306,10 @@ git commit -m "feat(router): order qualifying picks by quota-weighted price"
   - qualifiers within 15/8 of the cheapest qualifier are sorted by price ÷ m;
   - m is 4/5 under 10 points left on any fresh meter, 5/4 or 3/2 from the expiry score, else 1;
   - the worst swing is 1.875×.
-  Point to the new spec. In "Demand and bounds" (near line 1062), replace "comparable, qualifying rivals" with "a qualifier within 15/8 of the cheapest qualifier's price", and drop the sentence that Antigravity asks only beside a subscription with a usage score. Add to the accepted limits: a wrong-account ChatGPT reading over 90% can push a pick at most 1.25× pricier.
+  Point to the new spec. In "Demand and bounds" (near line 1062), replace "comparable, qualifying rivals" with "a qualifier within 15/8 of the cheapest qualifier's price", and drop the sentence that Antigravity asks only beside a subscription with a usage score. In "Calibration" (near line 1116), replace the 1.5-times price, 97% score and 0.25 gain values and the inclusive-bound sentence with the band (15/8), the steps (5/4, 3/2), the penalty (4/5) and the exact comparison on the price grid. Remove any remaining sentence about an unknown baseline keeping the order. Add to the accepted limits: a wrong-account ChatGPT reading over 90% can let a boosted rival up to 1.875× pricier win.
 - [ ] **Step 2:** Load the `impeccable` skill. Rewrite README step 3 so it says three things: usage moves a pick only among models that clear the level and within a small price margin; a plan whose allowance would reset unused counts cheaper; a plan close to a limit counts dearer. Keep the GIF alt text accurate: it says the plans are "nearly equal", which still holds.
 - [ ] **Step 3:** Add to the 26 November design's status line: "Ranking guardrails superseded by [Quota-Weighted Price](2026-12-12-quota-weighted-price-design.md), 12 December 2026."
-- [ ] **Step 4:** Run `python3 -B scripts/validate.py`. Expected: `validation: passed`.
+- [ ] **Step 4:** Run `python3 -B scripts/validate.py && node --test tests/skills/council-skill.test.js`. Expected: `validation: passed`; tests pass.
 - [ ] **Step 5: Commit**
 
 ```bash

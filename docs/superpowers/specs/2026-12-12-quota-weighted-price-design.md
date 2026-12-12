@@ -137,7 +137,8 @@ pace), and use a few exact steps instead of a continuous value.
 
 Keep the shipped safety around a reorder (`_balance`, `_settle`):
 
-- Participants are the routes whose `m` is not 1. A changed account among them restores the raw order without them.
+- Participants are the baseline winner, as today, plus the routes whose `m` is not 1. A changed account among them
+  restores the raw order without them.
 - The readings that set a non-1 `m` support the order from the clock they were ranked at until the first of them
   resets or ages out. If that passes, or the clock steps back, before the final confirmation ends, confirm the raw
   order instead.
@@ -195,6 +196,6 @@ through headroom, never boost, which keeps that route's "a wrong guess only unde
 One reading is not a forecast. Concurrent picks share one cached reading and can favor the same plan for up to 15
 minutes, bounded by the price cap. Usage outside OpenCode changes the next reading. The ChatGPT same-account
 assumption still applies, but a ChatGPT reading can now penalize as well as promote; a wrong-account reading at more
-than 90% could push a pick to a pricier route by at most 1.25×. Plans without a meter are never protected by this rule;
+than 90% could let a boosted rival up to 1.875× pricier win. Plans without a meter are never protected by this rule;
 their pause-on-limit behavior is unchanged. The 10-point threshold and the step values are starting values, not live
 calibration.
