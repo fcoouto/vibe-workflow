@@ -35,16 +35,22 @@ const SHIP_FINAL = "vibe-workflow: your human partner asks for a security check 
   "whole-branch review, follow the vibe-security-review skill's ship check once for the whole branch, not per task. " + LAST
 const SHIP_FINISH = "vibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
   "check covers the current head and its Security section is in the body; run it if not. " + LAST
+const UI_FINISH = "vibe-workflow: before Step 1, if this branch changes anything a person sees or interacts with, " +
+  "dispatch one fresh agent that loads impeccable and any UI foundation skill this project requires, and runs `polish` on " +
+  "the changed surfaces only, with `harden` first when the branch adds input, data display or network calls. It may " +
+  "start the project's documented dev command with the existing local env, never adds secrets, and stops it after. " +
+  "It commits its fixes and runs their affected tests. Add a `UI polish` section to the PR body: surfaces checked, " +
+  "what was fixed, what stayed open or unverified and why. Findings do not block [READY]. " + LAST
 const WORKTREE = "vibe-workflow: your human partner's declared worktree preference, set during onboarding: always work " +
   "in a worktree, never in the primary checkout. Do not ask for consent. " + LAST
 test("skillNote states the onboarding decision for the finishing and worktree skills only", async () => {
   const merges = advisor({ state: "on", agent_merge: true, worktree_cleanup: true })
   assert.equal(await merges.skillNote("superpowers:finishing-a-development-branch"), LEAD +
     "You may merge it yourself once it is [READY] and its evidence is current. " +
-    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+    "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   assert.equal(await user.skillNote("finishing-a-development-branch"), LEAD +
-    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
+    "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
   assert.equal(await merges.skillNote("superpowers:using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   assert.equal(await user.skillNote("using-git-worktrees"), WORKTREE + "\n" + TEST_WORKTREE)
   const { skillNote, calls } = advisor()
@@ -113,6 +119,25 @@ const TEST_FINISH = SIZED + "Step 1's full suite is the plan's full gate, run on
   "partner; never edit CI yourself. " + FAILED + LAST
 const MODEL_NAME = /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i
 
+test("skillNote asks for a UI polish pass when finishing a branch in an onboarded project only", async () => {
+  assert.doesNotMatch(UI_FINISH, MODEL_NAME)
+  assert.equal(await advisor({ state: "off" }).skillNote("superpowers:finishing-a-development-branch"),
+    TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor({ state: "off" }, { isOnboarded: false, shipCheck: async () => true })
+    .skillNote("finishing-a-development-branch"), SHIP_FINISH)
+  const failing = advisor(on, { onboarded: async () => { throw new Error("boom") }, shipCheck: async () => false })
+  const note = await failing.skillNote("finishing-a-development-branch")
+  assert.ok(note.startsWith(LEAD))
+  assert.ok(!note.includes(UI_FINISH))
+  const { skillNote } = advisor(on)
+  for (const key of ["verification-before-completion", "requesting-code-review", "subagent-driven-development",
+    "finishing-a-development-branch-old"]) {
+    assert.ok(!((await skillNote(key)) ?? "").includes(UI_FINISH), key)
+  }
+  assert.match(await advisor(on, { creativeTimOn: async () => true }).skillNote("finishing-a-development-branch"),
+    /UI polish.*vibe-security-review ship.*creative-tim-ui load/s)
+})
+
 test("skillNote sends the ship check on review and final-review skills only when the security review is on", async () => {
   for (const note of [SHIP_REVIEW, SHIP_FINAL, SHIP_FINISH]) assert.doesNotMatch(note, MODEL_NAME)
   for (const settings of [on, { state: "off" }, null]) {
@@ -165,13 +190,13 @@ test("Creative Tim off, unreadable or failing adds no Creative Tim note to any s
 })
 
 test("finishing gets the security note alone when the git workflow is off, and after the workflow note when on", async () => {
-  assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor({ state: "off" }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   const workflow = LEAD + "Stop at [READY] and tell your human partner it awaits their merge. Keep the worktree after the merge. " + QUESTION + LAST
-  assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH + "\n" + SHIP_FINISH)
-  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), TEST_FINISH)
-  assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + SHIP_FINISH)
-  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH)
+  assert.equal(await user.skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor({ state: "off" }, { shipCheck: async () => false }).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + UI_FINISH)
+  assert.equal(await advisor(new Error("boom")).skillNote("finishing-a-development-branch"), TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
+  assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), workflow + "\n" + TEST_FINISH + "\n" + UI_FINISH)
   assert.equal(await advisor({ state: "off" }, { onboarded: async () => { throw new Error("boom") } }).skillNote("finishing-a-development-branch"), SHIP_FINISH)
 })
 

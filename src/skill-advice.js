@@ -172,6 +172,16 @@ const SHIP_NOTES = {
   "finishing-a-development-branch": "vibe-workflow: before you open or ready the pull request, confirm the vibe-security-review ship " +
     "check covers the current head and its Security section is in the body; run it if not. " + OVERRIDE,
 }
+// Onboarded projects only: a fresh Impeccable polish pass over the branch's changed user-facing surfaces.
+const UI_NOTES = {
+  "finishing-a-development-branch": "vibe-workflow: before Step 1, if this branch changes anything a person sees or " +
+    "interacts with, dispatch one fresh agent that loads impeccable and any UI foundation skill this project " +
+    "requires, and runs `polish` on the changed surfaces only, with `harden` first when the branch adds input, data display or " +
+    "network calls. It may start the project's documented dev command with the existing local env, never adds " +
+    "secrets, and stops it after. It commits its fixes and runs their affected tests. Add a `UI polish` section to " +
+    "the PR body: surfaces checked, what was fixed, what stayed open or unverified and why. Findings do not block " +
+    "[READY]. " + OVERRIDE,
+}
 
 const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creative Tim as its UI foundation. Identity comes from the project: " +
   "its DESIGN.md and tokens set colors, fonts and themes, and its named rules (such as \"The ... Rule.\") and approved exceptions win; " +
@@ -207,9 +217,10 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
       const key = skill.split(/[:/]/).pop()
       const entry = Object.hasOwn(SKILL_NOTES, key) && SKILL_NOTES[key]
       const scoped = Object.hasOwn(TEST_NOTES, key)
+      const polish = Object.hasOwn(UI_NOTES, key)
       let note = null, scope = null, ship = null, isOnboarded = false
       try {
-        if (scoped || entry?.gate === "onboarded") isOnboarded = await onboarded() === true
+        if (scoped || polish || entry?.gate === "onboarded") isOnboarded = await onboarded() === true
       } catch {}
       try {
         if (entry?.gate === "onboarded") {
@@ -223,6 +234,7 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
         }
       } catch {}
       if (scoped && isOnboarded) scope = TEST_NOTES[key]
+      const ui = polish && isOnboarded ? UI_NOTES[key] : null
       try {
         if (Object.hasOwn(SHIP_NOTES, key) && await shipCheck() === true) ship = SHIP_NOTES[key]
       } catch {}
@@ -230,7 +242,7 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
       try {
         if (Object.hasOwn(CREATIVE_TIM_NOTES, key) && await creativeTimOn() === true) creative = CREATIVE_TIM_NOTES[key]
       } catch {}
-      return [note, scope, ship, creative].filter(Boolean).join("\n") || null
+      return [note, scope, ui, ship, creative].filter(Boolean).join("\n") || null
     },
   }
 }

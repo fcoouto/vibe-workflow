@@ -76,8 +76,8 @@ When `finishing-a-development-branch` loads in an onboarded project, the plugin
 appends this note (wording may be tightened):
 
 > vibe-workflow: before Step 1, if this branch changes anything a person sees or
-> interacts with, dispatch one fresh agent that loads impeccable (and
-> creative-tim-ui when this project uses it) and runs `polish` on the changed
+> interacts with, dispatch one fresh agent that loads impeccable and any UI
+> foundation skill this project requires, and runs `polish` on the changed
 > surfaces only, with `harden` first when the branch adds input, data display or
 > network calls. It may start the project's documented dev command with the
 > existing local env, never adds secrets, and stops it after. It commits its
