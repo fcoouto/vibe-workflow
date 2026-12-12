@@ -165,6 +165,15 @@ class ClaudeQuotaTest(unittest.TestCase):
         record = merge(record, 427, 20, stamp(NOW + 600))
         self.assertIsNone(self.quota.remaining(record, 'example', MODELS, now=NOW + 427))
 
+    def test_idle_repeat_preserves_scoped_recovery_without_matching_full_rows(self):
+        prior = self.evidence(usage(model_scoped=[scoped('Claude Example', 100, None)]))
+        record = self.quota.merge({}, prior, now=NOW + 1)
+        for percent, cleared in ((0, True), (100, False)):
+            use = usage(five=window(percent, None), limits=[legacy_row(percent, None)])
+            sample = self.evidence(use, started=NOW + 62, received=NOW + 62)
+            after = self.quota.merge(record, sample, now=NOW + 62)
+            self.assertEqual('family:example' not in after['meters'], cleared)
+
     def test_idle_meter_is_unknown(self):
         use = usage(five=dict(utilization=0, resets_at=None), seven=window(30, stamp(NOW + 3600)),
                     limits=[weekly_all(30, stamp(NOW + 3600))])

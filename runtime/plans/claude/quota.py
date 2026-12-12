@@ -318,7 +318,9 @@ def evidence(use, models, *, started, received, include_usage=False):
             except usage.ReadError:
                 percent, reset = None, _stamp(item)
                 incomplete = True
-            hits = [window for window, (_, at) in windows.items() if reset is not None and at == reset]
+            # Only an explicit idle repeat can match a window without a reset.
+            hits = [window for window, (used, at) in windows.items()
+                    if at == reset and (reset is not None or used == percent == 0)]
             if len(hits) != 1:
                 incomplete = True
             else:
