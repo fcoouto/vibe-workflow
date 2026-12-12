@@ -2931,6 +2931,17 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("models() sends only routable google models", async () => {
+  const f = await fixture(selected, listed(
+    info({ id: "antigravity-gemini-4-neon-high", modelID: "antigravity-gemini-4-neon-high", providerID: "google", variants: [] }),
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" })))
+  try {
+    await f.execute()
+    const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
+    assert.deepEqual(models.map((m) => [m.provider, m.id, m.variants]), [["google", "antigravity-gemini-4-neon-high", []]])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
 test("a google-ai-plan 402 records a pause that the next pick waits for", async () => {
   const f = await fixture(googleSelect)
   try {

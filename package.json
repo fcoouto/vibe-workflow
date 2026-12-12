@@ -97,6 +97,7 @@
     "runtime/claude_probe.py",
     "runtime/claude_quota.py",
     "runtime/opencode_account.py",
+    "runtime/antigravity.py",
     "runtime/opencode_credentials.py",
     "runtime/opencode_go.py",
     "runtime/scores.py",

@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 
-from runtime import routing, routing_observations, routing_paths, scores, selector
+from runtime import antigravity, routing, routing_observations, routing_paths, scores, selector
 
 MAX_SEATS = 5
 
@@ -13,9 +13,11 @@ def roster(request, *, state_dir, source=None, now=None, cancelled=None):
             or not 1 <= len(request['models']) <= MAX_SEATS:
         raise ValueError('invalid_request')
     models = request['models']
-    found = routing_paths.routes(models)
-    if len(found) != len(models):
-        raise ValueError('invalid_request')  # A provider that is not on the plan has no seat.
+    # Each seat keeps the route of its own model: several named models can fold into one route.
+    found = [routing_paths.routes([model]) for model in models]
+    if any(len(own) != 1 for own in found):
+        raise ValueError('invalid_request')  # A model that is not on a plan has no seat.
+    found = [own[0] for own in found]
     state_dir, fixed = Path(state_dir), now
     if not state_dir.is_absolute() or state_dir.is_symlink():
         raise ValueError('invalid_request')
@@ -76,9 +78,15 @@ def pick(request, *, state_dir, source=None, fetch=None, now=None, cancelled=Non
             chosen = selector._confirm(routing.seats(chosen + added), pool, count)
     reason = pool['reason'] or (None if len(chosen) == count else 'fewer_seats' if chosen
                                 else selector._empty_reason(pool))
-    seats = [dict(provider=item['provider'], id=item['model'], variant=item['effort'], score=item['score'],
-                  score_source=item['score_source'], creator=item['creator'], paid_overflow=item['paid_overflow'])
-             for item in chosen]
+    def seat(item):
+        # An Antigravity seat names the concrete id that already carries its effort, so it has no variant.
+        name, variant = item['model'], item['effort']
+        if item['path'] == antigravity.PATH:
+            name, variant = antigravity.target(item, variant), None
+        return dict(provider=item['provider'], id=name, variant=variant, score=item['score'],
+                    score_source=item['score_source'], creator=item['creator'], paid_overflow=item['paid_overflow'])
+
+    seats = [seat(item) for item in chosen]
     answer = dict(state='picked', reason=reason, seats=seats, excluded=pool['excluded'],
                    attribution=scores.ATTRIBUTION, admission=False, reservation=False, spend_permit=False)
     answer.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), selector._clock(pool),

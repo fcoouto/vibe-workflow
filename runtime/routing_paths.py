@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from runtime import routing
+from runtime import antigravity, routing
 
 SUBSCRIPTION = 'included_subscription'
 MODEL_DEMAND = 'per_model'
@@ -22,7 +22,7 @@ def routes(models):
     if type(models) is not list or len(models) > 512:
         raise ValueError('invalid_request')
     rules = {rule['provider']: rule for rule in load_rules()['paths']}
-    found = []
+    found, folded = [], []
     for item in models:
         if type(item) is not dict or not routing._text(item.get('provider')) or not routing._text(item.get('id')) \
                 or not routing._optional(item.get('model'), routing._text) \
@@ -34,8 +34,10 @@ def routes(models):
         if type(variants) is not list or len(variants) > 32 or not all(routing._text(name) for name in variants):
             raise ValueError('invalid_request')
         rule = rules.get(item['provider'])
-        if rule:
-            found.append(dict(rule, route=rule['path'] + ':' + item['id'], model=item['id'], model_id=item['model'],
-                              family=item['family'], variants=list(variants), context_limit=item['context'],
-                              released=item['released'] or 0, demand=None))
-    return found
+        # A rule with a model_prefix serves only the ids that start with it.
+        if rule and item['id'].startswith(rule.get('model_prefix', '')):
+            target = folded if rule['path'] == antigravity.PATH else found
+            target.append(dict(rule, route=rule['path'] + ':' + item['id'], model=item['id'], model_id=item['model'],
+                               family=item['family'], variants=list(variants), context_limit=item['context'],
+                               released=item['released'] or 0, demand=None))
+    return found + antigravity.fold(folded)

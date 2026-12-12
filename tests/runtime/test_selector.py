@@ -1827,5 +1827,127 @@ class GoogleAiPlanTest(unittest.TestCase):
                          dict(state="refused", reason="self_rating"))
 
 
+AG_PATH = "opencode-antigravity-subscription"
+# Labelled examples of the Antigravity plugin's effort-in-id models; the anchor is 59 (two labs).
+AG_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
+               ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-hydrogen", 10, 1, 5, 54),
+               ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12))
+AG_IDS = ("antigravity-claude-opus-5-5-low", "antigravity-claude-opus-5-5-medium", "antigravity-claude-opus-5-5-high",
+          "antigravity-claude-sonnet-5-5-low", "antigravity-claude-sonnet-5-5-medium",
+          "antigravity-gemini-4-neon-medium", "antigravity-gemini-4-neon-high", "antigravity-gemini-4-neon-xhigh",
+          "antigravity-gemini-4-hydrogen-low", "antigravity-gemini-4-hydrogen-high",
+          "antigravity-gemini-4-hydrogen-tiered-high", "antigravity-gemini-3.5-flash-lite")
+
+
+def ag_models(*names):
+    return [model("google", name, variants=[], released=0) for name in names or AG_IDS]
+
+
+class AntigravityTest(unittest.TestCase):
+    """`google/antigravity-*` routes: folded per backend model, picked as a concrete id, named by any concrete id."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.source = Facts()
+
+    def run_select(self, models=None, work_kind="implementation", **extra):
+        request = dict(v=2, work_kind=work_kind, task=dict(TASK), models=ag_models() if models is None else models,
+                       **extra)
+        return select(request, state_dir=self.root, source=self.source, fetch=Fetch(AG_BODY), now=NOW)
+
+    def test_plain_google_model_never_routes(self):
+        plain = model("google", "gemini-4-neon")
+        self.assertEqual(routing_paths.routes([plain]), [])
+        alone = self.run_select([plain])
+        self.assertEqual((alone["state"], alone["reason"], alone["excluded"]), ("no_selection", "no_models", []))
+        self.assertEqual(self.source.calls, [])
+        result = self.run_select([plain, *ag_models("antigravity-gemini-4-neon-high")])
+        self.assertEqual((result["state"], result["route"]["route"], result["alternatives"], result["excluded"]),
+                         ("selected", AG_PATH + ":antigravity-gemini-4-neon", [], []))
+        self.assertEqual(result["route"]["model"], "antigravity-gemini-4-neon-high")
+
+    def test_antigravity_pick_is_concrete(self):
+        from runtime import antigravity
+        folded = {item["route"]: item for item in routing_paths.routes(ag_models())}
+        for work_kind, level in (("implementation", 1), ("writing", 1), ("planning", 3)):
+            with self.subTest(work_kind=work_kind):
+                result = self.run_select(work_kind=work_kind)
+                self.assertEqual((result["state"], result["level"], result["below_level"]), ("selected", level, False))
+                picks = [result["route"], *result["alternatives"]]
+                self.assertGreater(len(picks), 1)
+                for pick in picks:
+                    route = folded[pick["route"]]
+                    effort = routing.effort_for(level, route["variants"], work_kind=work_kind)
+                    self.assertIn(effort, route["variants"])
+                    self.assertEqual((pick["provider"], pick["effort"], pick["model"]),
+                                     ("google", effort, antigravity.target(route, effort)))
+                    self.assertTrue(pick["model"].endswith("-" + effort))
+                    self.assertIs(pick["effort_in_id"], True)
+                    self.assertEqual(pick["model_id"], route["model_id"])
+                    self.assertFalse(set(antigravity.PRIVATE) & set(pick))
+                self.assertFalse(set(antigravity.PRIVATE) & set(result))
+                self.assertNotIn("tiered", json.dumps(result))
+
+    def test_a_base_without_efforts_is_picked_by_its_only_id(self):
+        result = self.run_select(ag_models("antigravity-gemini-3.5-flash-lite"))
+        self.assertEqual((result["state"], result["below_level"]), ("selected", True))
+        pick = result["route"]
+        self.assertEqual((pick["model"], pick["effort"], pick["effort_in_id"], pick["score_source"]),
+                         ("antigravity-gemini-3.5-flash-lite", None, True, "openrouter"))
+
+    def test_other_plans_keep_their_model_and_carry_no_effort_in_id(self):
+        result = self.run_select([model("claude-agent", "claude-opus-5-5")])
+        self.assertEqual((result["route"]["model"], result["route"]["effort"]), ("claude-opus-5-5", "high"))
+        self.assertNotIn("effort_in_id", result["route"])
+
+    def test_excluding_concrete_id_excludes_base(self):
+        cases = (("google/antigravity-claude-opus-5-5-high", "claude-opus-5-5"),
+                 ("antigravity-claude-opus-5-5-low", "claude-opus-5-5"),
+                 ("google/antigravity-gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+                 ("antigravity-gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+                 ("google/antigravity-gemini-4-hydrogen-low#high", "gemini-4-hydrogen"),
+                 (AG_PATH + ":antigravity-gemini-4-neon", "gemini-4-neon"), ("gemini-4-neon", "gemini-4-neon"))
+        for entry, base in cases:
+            with self.subTest(entry=entry):
+                result = self.run_select(constraints=dict(excluded_models=[entry]))
+                route = f"{AG_PATH}:antigravity-{base}"
+                self.assertEqual(result["state"], "selected")
+                self.assertEqual([item for item in result["excluded"] if item["reason"] == "constraint"],
+                                 [dict(route=route, reason="constraint")])
+                self.assertNotIn(route, [item["route"] for item in [result["route"], *result["alternatives"]]])
+                self.assertNotIn("unmatched", result)
+        other = self.run_select(constraints=dict(excluded_models=["openai/antigravity-claude-opus-5-5-high"]))
+        self.assertEqual((other["excluded"], other["unmatched"]), ([], ["openai/antigravity-claude-opus-5-5-high"]))
+
+    def test_concrete_id_identity_is_base(self):
+        sonnet = dict(provider="google", id="antigravity-claude-sonnet-5-5-low")
+        for warmed in (False, True):
+            with self.subTest(warmed=warmed):
+                if warmed:
+                    self.assertEqual(scores.refresh(self.root, [], NOW, fetch=Fetch(AG_BODY)), "stored")
+                self.assertEqual(selector.rater_id(None, state_dir=self.root, model=sonnet),
+                                 dict(creator="anthropic", key="claude-sonnet-5-5"))
+                self.assertEqual(selector.rater_id(ag_models(sonnet["id"])[0], state_dir=self.root),
+                                 dict(creator="anthropic", key="claude-sonnet-5-5"))
+                self.assertEqual(selector.rater_id(None, state_dir=self.root, model=dict(
+                    provider="google", id="antigravity-gemini-4-hydrogen-tiered-high")),
+                    dict(creator="google", key="gemini-4-hydrogen"))
+                for models in ([], ag_models()):
+                    self.assertEqual(selector.review_lab("google/antigravity-claude-opus-5-5-high", models,
+                                                         state_dir=self.root), "anthropic")
+                    self.assertEqual(selector.review_lab("google/antigravity-gemini-4-neon-xhigh", models,
+                                                         state_dir=self.root), "google")
+
+    def test_a_claude_model_from_this_pool_is_not_an_independent_reviewer_of_the_claude_plan(self):
+        models = ag_models("antigravity-claude-opus-5-5-high", "antigravity-gemini-4-neon-high")
+        result = self.run_select(models, work_kind="review", reviewing="claude-agent/claude-opus-5-5")
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]),
+                         ("antigravity-gemini-4-neon-high", True))
+        result = self.run_select(models[:1], work_kind="review", reviewing="claude-agent/claude-opus-5-5")
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]),
+                         ("antigravity-claude-opus-5-5-high", False))
+
+
 if __name__ == "__main__":
     unittest.main()

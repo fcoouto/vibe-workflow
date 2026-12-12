@@ -461,6 +461,16 @@ class PathTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authorized"):
             live_check.authorized_paths(dup)
 
+    def test_antigravity_plugin_route_is_accepted_but_never_probed(self):
+        config = json.loads(live_check.ROUTES.read_text())
+        rule = next((rule for rule in config["paths"] if rule["provider"] == "google"), None)
+        self.assertIsNotNone(rule)
+        self.assertEqual((rule["path"], rule["model_prefix"], rule["billing_class"]),
+                         ("opencode-antigravity-subscription", "antigravity-", "included_subscription"))
+        self.assertNotIn("google", live_check.authorized_paths(config))
+        self.assertNotIn("google", live_check.PATHS)
+        self.assertNotIn("google", live_check.AUTHORIZED)
+
     def test_each_malformed_route_config_refuses_for_its_own_reason(self):
         # Every case keeps all three authorized routes, so only the one named defect can make the check refuse.
         good = json.loads(live_check.ROUTES.read_text())["paths"]
