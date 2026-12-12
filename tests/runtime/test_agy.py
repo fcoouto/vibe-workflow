@@ -148,6 +148,23 @@ class AgyTest(unittest.TestCase):
         self.assertEqual(res['families']['antigravity'], 'agy_unavailable')
         self.assertIsNone(opencode_account._account(self.root / 'router.json', 'antigravity', NOW))
 
+    def test_transport_failure_suspends_billing_but_keeps_live_pause_on_reproof(self):
+        settings = self.root / 'router.json'
+        self.assertEqual(self.prove(), 'stored')
+        with mock.patch('time.time', return_value=NOW):
+            self.assertEqual(agy.record_limit(settings, group='claude', observed_at_ms=NOW * 1000)['state'], 'marked')
+            for error in (agy.processes.ReadError('agy_timeout'), ValueError('bad json')):
+                with mock.patch.object(agy, '_exchange', side_effect=error):
+                    self.assertEqual(self.prove(force=True), 'failed')
+                self.assertIsNone(self.marker())
+                self.assertEqual(self.prove(force=True), 'stored')
+                self.assertEqual(opencode_account.quota_problem(settings, self.candidate(), NOW), 'quota_exhausted')
+
+    def test_unreadable_quota_state_cannot_verify_a_producer(self):
+        with mock.patch.object(opencode_account.observations, '_read', side_effect=ValueError):
+            self.assertEqual(opencode_account.quota_problem(self.root / 'router.json', self.candidate(), NOW, 'prior'),
+                             'billing_unverified')
+
     def test_unbound_without_a_proved_account(self):
         self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=['/not-run']), 'unbound')
 

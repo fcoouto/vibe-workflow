@@ -912,11 +912,15 @@ native `google-ai-plan` connection.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
-- `agy_subagent` runs `agy acp --stdio --process-per-session` (adding `--sandbox` and `mode: "plan"`
-  when `read_only: true`), denies writes, edits, subagents and sensitive paths (such as `.env`)
-  in read-only mode, and denies writable permission requests if `ctx.permission.assert` is unavailable.
-  Resume requires the same OpenCode session, directory and mode. An abort or prompt timeout sends
-  `session/cancel` and retires the session ID. Finished runs link to Smart Router's rating reminder.
+- `agy_subagent` checks OpenCode's `subagent` permission before launch. The working directory must
+  be the parent session directory or a descendant. For requests AGY forwards, OpenCode checks
+  `read`, `edit` or `shell` against the paths or command text. This does not run OpenCode's
+  native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
+  edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:
+  the CLI read a synthetic `.env.example` in the workspace without requesting permission.
+- Each turn closes its ACP session to release the worker. Loading the history requires the same
+  OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
+  retires the session ID. Finished runs link to Smart Router's rating reminder.
 
 **Not verified:**
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../index.js"
@@ -78,6 +78,9 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"configOptions": []}})
     elif method == "session/cancel":
         log({"cancelled": params.get("sessionId")})
+    elif method == "session/close":
+        sessions.pop(params["sessionId"], None)
+        send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
     elif method == "session/prompt":
         sid = params["sessionId"]
         text = params["prompt"][0]["text"]
@@ -100,9 +103,11 @@ for line in sys.stdin:
             r1 = ask_permission(sid, {"kind": "read", "name": "read_file", "title": "Read src/app.js", "rawInput": {"Path": "src/app.js"}})
             r2 = ask_permission(sid, {"kind": "edit", "name": "edit_file", "title": "Edit file", "rawInput": {"TargetFile": "src/app.js", "Content": "private text"}})
             r3 = ask_permission(sid, {"kind": "read", "name": "read_file", "title": "Read .env", "rawInput": {"Path": "/repo/.env"}})
+            shell = ask_permission(sid, {"kind": "execute", "name": "run_command", "title": "Run", "rawInput": {"CommandLine": "git status"}})
+            other = ask_permission(sid, {"kind": "other", "name": "custom"})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": json.dumps({"read": r1, "edit": r2, "env": r3})},
+                "content": {"type": "text", "text": json.dumps({"read": r1, "edit": r2, "env": r3, "shell": shell, "other": other})},
             }}})
             send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
             continue
@@ -148,6 +153,8 @@ test("parseModelRef and groupOf normalize refs and map quota groups", () => {
 test("readOnlyAllows permits normal reads and denies writes, subagents, unknown tools, and sensitive paths", () => {
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read src/index.js" }), true)
   assert.equal(readOnlyAllows({ kind: "search", name: "grep_search", title: "Search routes" }), true)
+  assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read src/agent/run.js" }), true)
+  assert.equal(readOnlyAllows({ kind: "search", name: "grep_search", title: "Search for fetch calls" }), true)
   assert.equal(readOnlyAllows({ kind: "edit", name: "edit_file", title: "Edit src/index.js" }), false)
   assert.equal(readOnlyAllows({ kind: "other", name: "write_file", title: "src/app.js" }), false)
   assert.equal(readOnlyAllows({ kind: "tool", name: "write_to_file", title: "src/app.js" }), false)
@@ -176,6 +183,11 @@ async function fakeCommand(t) {
 
 test("plugin passes raw file targets to host permissions and denies without a host", async (t) => {
   const { directory, command } = await fakeCommand(t)
+  const saved = process.env.VCW_TEST_HOME
+  process.env.VCW_TEST_HOME = directory
+  t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
+  await symlink("/", join(directory, "outside"))
+  const context = { sessionID: "parent", agent: "build", messageID: "msg", id: "call" }
   for (const available of [true, false]) {
     const calls = []
     const tools = new Map()
@@ -185,17 +197,29 @@ test("plugin passes raw file targets to host permissions and denies without a ho
       skill: { transform: async () => {} }, session: { hook: async () => {} },
       permission: available ? { assert: async (request) => {
         calls.push(request)
-        if (request.resources.includes("src/app.js")) throw new Error("denied")
+        if (request.resources.includes("src/app.js") || request.action === "shell") throw new Error("denied")
       } } : undefined,
     })
     t.after(cleanup)
-    const result = await tools.get("agy_subagent").execute({ prompt: "CHECK_PERMS" }, { sessionID: "parent" })
-    const perms = JSON.parse(JSON.parse(result.content).reply)
+    const run = async (input = {}) => JSON.parse((await tools.get("agy_subagent").execute(
+      { prompt: "CHECK_PERMS", ...input }, context)).content)
+    const result = await run()
+    if (!available) {
+      assert.equal(result.status, "error")
+      continue
+    }
+    const perms = JSON.parse(result.reply)
     assert.equal(perms.edit.optionId, "reject_once")
     assert.equal(perms.read.optionId, "reject_once")
-    if (available) {
-      assert.deepEqual(calls.find((call) => call.action === "edit").resources, ["Edit file", "src/app.js"])
-    }
+    assert.equal(perms.shell.optionId, "reject_once")
+    assert.equal(perms.other.optionId, "reject_once")
+    assert.deepEqual(calls.map(c => [c.action, c.resources]), [
+      ["subagent", ["agy_subagent"]], ["read", ["src/app.js"]], ["edit", ["src/app.js"]], ["shell", ["git status"]],
+    ])
+    assert.ok(calls.every(c => c.agent === "build" && c.source.messageID === "msg" && c.source.id === "call"))
+    assert.equal(JSON.parse((await run({ read_only: true })).reply).read.optionId, "reject_once")
+    assert.equal((await run({ cwd: join(directory, "outside") })).error, "invalid_cwd")
+    assert.equal((await run({ cwd: "/" })).error, "invalid_cwd")
   }
 })
 
@@ -214,7 +238,8 @@ test("resume requires the original parent, directory and mode, even for an unkno
   }
   assert.equal((await runner.run(resume, context)).status, "completed")
   const messages = await readFile(log, "utf8")
-  assert.doesNotMatch(messages, /session\/load/)
+  assert.equal(messages.match(/session\/load/g)?.length, 1)
+  assert.match(messages, /session\/close/)
   assert.equal(messages.match(/session\/prompt/g).length, 2)
 })
 
@@ -232,7 +257,9 @@ test("timeout and abort settle as cancelled even if ACP never acknowledges cance
     assert.ok(Date.now() - start < 1500)
     assert.equal((await runner.run({ prompt: "next" }, context)).status, "completed")
   }
-  assert.equal((await readFile(log, "utf8")).match(/"cancelled":/g).length, 2)
+  const messages = await readFile(log, "utf8")
+  assert.equal(messages.match(/"cancelled":/g).length, 2)
+  assert.equal(messages.match(/"method": "session\/close", "params": \{"sessionId": "agy-ses-1"/g)?.length, 2)
 })
 
 test("model discovery deadline and clear release inherited stdout and discard pending results", async () => {

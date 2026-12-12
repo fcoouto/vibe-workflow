@@ -1,7 +1,7 @@
 // Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
 import { spawn } from "node:child_process"
-import { accessSync, constants, statSync } from "node:fs"
-import { isAbsolute, join, normalize } from "node:path"
+import { accessSync, constants, realpathSync, statSync } from "node:fs"
+import { isAbsolute, join, normalize, relative, resolve } from "node:path"
 
 export const PROVIDER = "agy-acp"
 export const RUNNER = "agy_subagent"
@@ -19,7 +19,7 @@ const MAX_SESSIONS = 64
 
 const READ_ONLY_ALLOW_KIND = /^(?:read|search|grep|find|list|glob|view|inspect|fetch_docs)$/i
 const READ_ONLY_ALLOW_NAME = /^(?:read_file|view_file|view_file_outline|view_code_item|list_dir|find_by_name|grep_search|glob|search|ls|stat)$/i
-const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser)$/i
+const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser|web|url)$/i
 const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
 const QUOTA_ERROR = /(?:RESOURCE_EXHAUSTED|\b429\b|quota[ _-]?exhausted|rate[ _-]?limit)/i
 const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
@@ -183,7 +183,7 @@ function selectOption(options, wantedKinds) {
   return null
 }
 
-export function toolPaths(toolCall) {
+function toolPaths(toolCall) {
   const paths = []
   for (const loc of Array.isArray(toolCall?.locations) ? toolCall.locations : []) {
     paths.push(typeof loc === "string" ? loc : loc?.path)
@@ -191,9 +191,34 @@ export function toolPaths(toolCall) {
   const input = toolCall?.rawInput
   if (typeof input === "string") paths.push(input)
   else for (const [key, value] of Object.entries(input ?? {})) {
-    if (/(?:paths?|files?|dir|directory|cwd)$/i.test(key)) paths.push(...[value].flat())
+    if (/(?:paths?|files?|dir|directory|cwd)$/i.test(key)) {
+      for (const path of Array.isArray(value) ? value : [value]) paths.push(path)
+    }
   }
   return paths.filter((path) => typeof path === "string" && path)
+}
+
+function inside(root, path) {
+  const local = relative(root, path)
+  return local !== ".." && !local.startsWith("../")
+}
+
+export function hostAction(toolCall, directory, cwd) {
+  const kind = toolCall?.kind
+  if (kind === "execute") {
+    const command = toolCall.rawInput?.CommandLine ?? toolCall.rawInput?.command
+    return typeof command === "string" && command.trim() ? { action: "shell", resources: [command] } : null
+  }
+  const action = ["edit", "delete", "move"].includes(kind) ? "edit"
+    : ["read", "search"].includes(kind) ? "read" : null
+  if (!action) return null
+  const resources = new Set()
+  for (const path of toolPaths(toolCall)) {
+    const absolute = resolve(cwd, path)
+    if (!inside(directory, absolute)) return null
+    resources.add(relative(directory, absolute) || ".")
+  }
+  return resources.size ? { action, resources: [...resources] } : null
 }
 
 function toolCallText(toolCall) {
@@ -215,11 +240,10 @@ export function readOnlyAllows(toolCall) {
   if (!toolCall || typeof toolCall !== "object") return false
   const kind = typeof toolCall.kind === "string" ? toolCall.kind.trim() : ""
   const name = typeof toolCall.name === "string" ? toolCall.name.trim() : ""
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : ""
   // Fail closed unless the tool kind or name explicitly matches a read-only inspection tool.
   const explicitlySafe = READ_ONLY_ALLOW_KIND.test(kind) || READ_ONLY_ALLOW_NAME.test(name)
   if (!explicitlySafe) return false
-  for (const token of [...tokensOf(kind), ...tokensOf(name), ...tokensOf(title)]) {
+  for (const token of [...tokensOf(kind), ...tokensOf(name)]) {
     if (READ_ONLY_DENY_TOKEN.test(token)) return false
   }
   const text = toolCallText(toolCall)
@@ -265,7 +289,6 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     }
     pending.clear()
     listeners.clear()
-    for (const session of sessions.values()) session.loaded = false
     child = null
     ready = null
   }
@@ -317,7 +340,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         const sessionId = params?.sessionId
         const turn = listeners.get(sessionId)
         const proc = child
-        const allowed = turn && await onPermission({ readOnly, sessionID: sessions.get(sessionId)?.parent, toolCall: params?.toolCall })
+        const allowed = turn && await onPermission({ ...turn.context, toolCall: params?.toolCall })
         if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
         const optionId = selectOption(params?.options, allowed && listeners.get(sessionId) === turn
@@ -360,8 +383,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
       return
     }
     if (msg.method === "session/update" && typeof msg.params?.sessionId === "string") {
-      const fn = listeners.get(msg.params.sessionId)
-      if (fn) fn(msg.params.update)
+      listeners.get(msg.params.sessionId)?.update(msg.params.update)
     }
   }
 
@@ -370,7 +392,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     if (ready) return ready
     ready = (async () => {
       const args = [...cmd.slice(1), ...(readOnly ? ["--sandbox"] : [])]
-      const proc = spawn(cmd[0], args, { cwd: "/", env: cleanEnv(env), stdio: ["pipe", "pipe", "ignore"] })
+      const proc = spawn(cmd[0], args, { cwd: "/", env: cleanEnv(env), detached: true, stdio: ["pipe", "pipe", "ignore"] })
       child = proc
       buffer = ""
       proc.stdin.on("error", () => {})
@@ -411,8 +433,9 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     ready = null
     if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
     try { proc.stdin?.end() } catch {}
-    try { proc.kill("SIGTERM") } catch {}
-    const killTimer = setTimeout(() => { try { proc.kill("SIGKILL") } catch {} }, 2000)
+    if (!proc.pid) return
+    try { process.kill(-proc.pid, "SIGTERM") } catch {}
+    const killTimer = setTimeout(() => { try { process.kill(-proc.pid, "SIGKILL") } catch {} }, 2000)
     killTimer.unref?.()
   }
 
@@ -420,9 +443,10 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     ensureReady,
     request,
     sessions,
-    listen(sessionId, fn) {
-      listeners.set(sessionId, fn)
-      return () => { if (listeners.get(sessionId) === fn) listeners.delete(sessionId) }
+    listen(sessionId, context, update) {
+      const turn = { context, update }
+      listeners.set(sessionId, turn)
+      return () => { if (listeners.get(sessionId) === turn) listeners.delete(sessionId) }
     },
     close() {
       closed = true
@@ -461,14 +485,14 @@ export function createAgySubagent({
       env,
       readOnly,
       initTimeoutMs,
-      onPermission: async ({ readOnly: ro, sessionID, toolCall }) => {
-        if (ro) return readOnlyAllows(toolCall)
+      onPermission: async (request) => {
+        if (readOnly && !readOnlyAllows(request.toolCall)) return false
         if (typeof permission === "function") {
           try {
-            return (await permission({ sessionID, toolCall })) !== false
+            return (await permission(request)) !== false
           } catch { return false }
         }
-        return !SENSITIVE_PATH.test(toolCallText(toolCall))
+        return !SENSITIVE_PATH.test(toolCallText(request.toolCall))
       },
     })
     workers.set(readOnly, worker)
@@ -484,9 +508,17 @@ export function createAgySubagent({
     if (hasCwd && (typeof input.cwd !== "string" || !isAbsolute(input.cwd))) {
       return { status: "error", error: "invalid_cwd" }
     }
-    const cwd = hasCwd ? input.cwd : context.directory
+    let cwd = hasCwd ? input.cwd : context.directory
     if (typeof cwd !== "string" || !isAbsolute(cwd) || SENSITIVE_PATH.test(cwd) || SENSITIVE_PATH.test(normalize(cwd))) {
       return { status: "error", error: "invalid_cwd" }
+    }
+    if (hasCwd) {
+      try {
+        cwd = realpathSync(cwd)
+        if (!inside(realpathSync(context.directory), cwd) || SENSITIVE_PATH.test(cwd)) {
+          return { status: "error", error: "invalid_cwd" }
+        }
+      } catch { return { status: "error", error: "invalid_cwd" } }
     }
     const readOnly = input?.read_only === true
     const { base, effort } = parseModelRef(input?.model, input?.effort ?? null)
@@ -525,16 +557,14 @@ export function createAgySubagent({
     try {
       await worker.ensureReady()
       if (sessionId) {
-        if (!session.loaded) {
-          await worker.request("session/load", { sessionId, cwd, mcpServers: [] }, initTimeoutMs)
-          session.loaded = true
-        }
+        await session.closing
+        await worker.request("session/load", { sessionId, cwd, mcpServers: [] }, initTimeoutMs)
       } else {
         const created = await worker.request("session/new", { cwd, mcpServers: [] }, initTimeoutMs)
         sessionId = created?.sessionId
         if (typeof sessionId !== "string" || !sessionId) throw new Error("agy_acp_session_failed")
         if (worker.sessions.has(sessionId)) throw new Error("agy_acp_session_conflict")
-        session = { parent, cwd, loaded: true, busy: true }
+        session = { parent, cwd, busy: true }
         worker.sessions.set(sessionId, session)
       }
       if (base) {
@@ -551,7 +581,7 @@ export function createAgySubagent({
 
       const chunks = []
       let replyBytes = 0
-      const unlisten = worker.listen(sessionId, (update) => {
+      const unlisten = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         const text = extractChunkText(update)
         if (!text) return
         const bytes = Buffer.byteLength(text)
@@ -581,13 +611,17 @@ export function createAgySubagent({
       if (isQuotaError(error)) {
         const group = groupOf(base)
         if (typeof onQuotaError === "function") {
-          try { onQuotaError({ group, model: base }) } catch {}
+          try { await onQuotaError({ group, model: base }) } catch {}
         }
         return { status: "quota_exhausted", session_id: sessionId, model_ref: modelRef, error: error.message }
       }
       return { status: "error", session_id: sessionId, model_ref: modelRef, error: error?.message ?? "agy_acp_failed" }
     } finally {
-      if (session) session.busy = false
+      if (session) {
+        // Release the CLI's per-session process; only the owner may load its history again.
+        session.closing = worker.request("session/close", { sessionId }, initTimeoutMs).catch(() => {})
+        session.busy = false
+      }
       if (worker.sessions.size > MAX_SESSIONS) {
         for (const [id, entry] of worker.sessions) {
           if (!entry.busy) { worker.sessions.delete(id); break }

@@ -142,7 +142,7 @@ def _exchange(command, env, timeout):
 
 
 def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
-    """`(proven, meters, exhausted, confirmed, started, finished)` from one bounded `agy usage --json` call."""
+    """`(proven, meters, exhausted, confirmed, started, finished)`; None proof means transport failure."""
     environ = os.environ if environ is None else environ
     started = math.floor(time.time())
     try:
@@ -156,8 +156,9 @@ def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
         received = math.ceil(time.time())
         proven, meters, exhausted, confirmed = parse_usage(answer, started, received)
         return proven, meters, exhausted, confirmed, started, received
-    except (processes.ReadError, OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        return False, {}, {}, set(), started, math.ceil(time.time())
+    except (processes.ReadError, OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+        refused = isinstance(error, processes.ReadError) and str(error) == 'agy_unavailable'
+        return False if refused else None, {}, {}, set(), started, math.ceil(time.time())
 
 
 def read_meters(*, timeout=TIMEOUT, environ=None, command=None):
@@ -273,13 +274,14 @@ def _keep_marks(limit, confirmed, exhausted, read_started):
     return kept
 
 
-def record_account(settings_path, held, environ, deadline, *, agy_command=None):
+def record_account(settings_path, held, environ, timeout, *, agy_command=None):
     """Prove local `agy` sign-in via zero-token `agy usage --json` and store its bound usage batch."""
     from runtime.accounts import continuity, opencode_account as account
     try:
-        remaining = max(0.1, deadline - time.monotonic())
         proven, found, exhausted, confirmed, started, finished = read_usage(
-            timeout=min(TIMEOUT, remaining), environ=environ, command=agy_command)
+            timeout=min(TIMEOUT, timeout), environ=environ, command=agy_command)
+        if proven is None:
+            raise processes.ReadError('agy_read_failed')
         if not proven:
             raise processes.ReadError('agy_unavailable')
         home = environ.get('HOME') if type(environ.get('HOME')) is str and environ.get('HOME') else str(Path.home())

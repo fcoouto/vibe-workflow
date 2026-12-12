@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, toolPaths, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, hostAction, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -201,8 +201,8 @@ const agySubagentInput = {
     prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
     model: { type: "string", description: "Model ref from Smart Router or Council (e.g. agy-acp/gemini-4-neon#high)." },
     effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Optional thinking level override." },
-    read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: runs in sandboxed plan mode and denies writes and sensitive file reads." },
-    cwd: { type: "string", description: "Absolute working directory for the subagent; defaults to this session's directory." },
+    read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
+    cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
     session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
   },
 }
@@ -371,7 +371,8 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
-    const agyModels = createAgyModels({ ...(ctx.options?.agy_models_command && { command: ctx.options.agy_models_command }) })
+    const testOptions = Object.hasOwn(process.env, "VCW_TEST_HOME") ? ctx.options : null
+    const agyModels = createAgyModels({ command: testOptions?.agy_models_command })
     async function models() {
       const host = (async () => {
         if (!ctx.model) return []
@@ -747,16 +748,12 @@ export default {
     const creativeTim = createProjectSettings(directory, "creative_tim_ui", { atProject: true })
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
-      ...(ctx.options?.agy_acp_command && { command: ctx.options.agy_acp_command }),
-      permission: async ({ sessionID, toolCall }) => {
+      command: testOptions?.agy_acp_command,
+      permission: async ({ toolCall, directory, cwd, assert }) => {
         // Fail closed when the caller session cannot be identified.
-        if (!sessionID || typeof ctx.permission?.assert !== "function") return false
-        const label = toolCall?.title ?? toolCall?.name ?? "agy_subagent"
-        await ctx.permission.assert({
-          sessionID,
-          action: toolCall?.kind ?? toolCall?.name ?? "agy_tool",
-          resources: [...new Set([label, ...toolPaths(toolCall)])],
-        })
+        const check = hostAction(toolCall, directory, cwd)
+        if (!check) return false
+        await assert(check)
         return true
       },
       onQuotaError: async ({ group }) => {
@@ -789,7 +786,15 @@ export default {
             }
           } catch {}
         }
-        const answer = await agySubagent.run(request, { signal: context.signal, sessionID: context.sessionID, directory: dir })
+        const { sessionID, agent, messageID, id, signal } = context
+        if (!sessionID || typeof ctx.permission?.assert !== "function") {
+          return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
+        }
+        const assert = (check) => ctx.permission.assert({
+          sessionID, agent, source: { type: "tool", messageID, id }, ...check,
+        })
+        await assert({ action: "subagent", resources: [AGY_RUNNER] })
+        const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert })
         return { content: JSON.stringify(answer) }
       },
     }))

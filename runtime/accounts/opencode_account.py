@@ -79,7 +79,7 @@ REFUSED = ('opencode_claude_unsupported', 'opencode_chatgpt_unsupported', 'openc
            'agy_unavailable')  # refusal or change: continuity ends
 REASONS = ('reader_busy', 'opencode_unavailable', 'opencode_exited', 'opencode_timeout', 'opencode_output_invalid',
            'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_go_provider_unlisted', *REFUSED,
-           'observation_store_unsafe', 'observation_store_invalid')
+           'observation_store_unsafe', 'observation_store_invalid', 'agy_read_failed')
 ReadError = lifecycle.ReadError
 
 
@@ -731,7 +731,10 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, ea
     if name == 'antigravity':
         if route.get('pool') != POOLS[name]:
             return None, None
-        part = _part(observations._read(_store(settings_path)), name) if settings_path is not None else {}
+        try:
+            part = _part(observations._read(_store(settings_path)), name) if settings_path is not None else {}
+        except (OSError, ValueError):
+            return BILLING_UNVERIFIED, None
         found = _complete(part, now)
         if producer is not None and (found is None or _producer(name, found) != producer):
             return BILLING_UNVERIFIED, None
@@ -910,7 +913,7 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
                     for name in opencode_wanted:
                         outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline)
             if 'antigravity' in wanted:
-                outcome['antigravity'] = agy.record_account(settings_path, held['antigravity'], environ, deadline,
+                outcome['antigravity'] = agy.record_account(settings_path, held['antigravity'], environ, timeout,
                                                             agy_command=agy_command)
             if all(outcome.get(name) for name in wanted) and len(wanted) == 1 and not go_busy:
                 only = outcome[wanted[0]]
