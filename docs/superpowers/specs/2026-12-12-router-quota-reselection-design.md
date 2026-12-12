@@ -18,10 +18,13 @@ alternative would skip current availability checks.
   recovery signals, including early clearance on Google success. Keep previously
   stored one-hour records valid until their original expiry. Google account
   ineligibility is separate and stays at one hour. No polling or new probes.
+  A shorter reset on a later failure does not reduce a longer active pause.
+  Older plugin copies cannot read new four-hour Google fallback records.
 - If quota exhaustion or expired provider access prevents a router-selected
   launch, ask for a new recommendation with the same task and constraints.
   Add the failed `model_ref` to `constraints.excluded_models`. A failed launch
   is not a completed review. This is not a retry of an empty selection or a
   permission denial. Exact model choices and the caller's authority still apply.
+  An expired-access exclusion is per route and request, not a provider-wide pause.
 - No new failure classifier, rating changes, task replay, automatic launches,
   replacement count, or changes to permissions or spending.
