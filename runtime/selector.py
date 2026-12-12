@@ -233,7 +233,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
             pool['labs'][item['route']] = _known_lab(creator)
             target = held if on_hold else pool['candidates']
             target.append(dict(item, effort=effort, score=own['score'], score_source=own['score_source'], price=own['price'],
-                               released=item['released'] or own['released'],
+                               released=item['released'] or own['released'], key=key,
                                home=len(plans[key]) > 1 and routing.HOME.get(pool['labs'][item['route']]) == item['path']))
     if not kept:
         pool['reason'] = 'no_eligible_route'
@@ -519,7 +519,8 @@ def _reconsider(pool, wanted, held, *, needs_more, cancelled):
 def _public(item):
     """A pick as the caller sees it. An Antigravity pick names the concrete id its effort selects, which already
     carries that effort (`effort_in_id`); `effort` stays for display."""
-    shown = {key: value for key, value in item.items() if key != '_quota_evidence' and key not in antigravity.PRIVATE}
+    hidden = ('_quota_evidence', 'key') + antigravity.PRIVATE  # `key` only lets ranking pair copies of one model
+    shown = {key: value for key, value in item.items() if key not in hidden}
     if item['path'] == antigravity.PATH:
         shown.update(model=antigravity.target(item, item['effort']), effort_in_id=True)
     return shown

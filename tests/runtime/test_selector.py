@@ -2064,8 +2064,8 @@ class HomePlanTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
 
-    def select(self, source, models, raw=TIE_BODY):
-        request = dict(v=2, work_kind="review", task=dict(TASK), models=models)
+    def select(self, source, models, raw=TIE_BODY, **extra):
+        request = dict(v=2, work_kind="review", task=dict(TASK), models=models, **extra)
         state = Path(tempfile.mkdtemp(dir=self.root))
         return select(request, state_dir=state, source=source, fetch=Fetch(raw), now=NOW)
 
@@ -2090,6 +2090,25 @@ class HomePlanTest(unittest.TestCase):
         sonnet = model("claude-agent", "claude-sonnet-5-5", released=0)
         result = self.select(Facts(), [sonnet, *ag_models("antigravity-claude-opus-5-5-high")])
         self.assertEqual(self.routes(result), [AG_OPUS, "opencode-claude-subscription:claude-sonnet-5-5"])
+
+    def test_home_flag_does_not_beat_an_unlike_model(self):
+        claude = model("claude-agent", "claude-opus-5-5", released=0)
+        given = [claude, *ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high")]
+        # Opus is on both plans, so the Claude plan's copy is home; the Antigravity copy then takes the name-order slot.
+        result = self.select(Facts(), given)
+        self.assertEqual(self.routes(result), [CLAUDE_OPUS, AG_PATH + ":antigravity-claude-sonnet-5-5", AG_OPUS])
+        self.assertNotIn("key", result["route"])
+        # With the Antigravity copy out of the pick, the Claude plan's opus is flagged home with no copy to beat: the
+        # unlike Antigravity sonnet keeps its route-name place ahead of it.
+        result = self.select(Facts(), given, constraints=dict(excluded_models=["google/antigravity-claude-opus-5-5-high"]))
+        self.assertEqual(self.routes(result), [AG_PATH + ":antigravity-claude-sonnet-5-5", CLAUDE_OPUS])
+
+    def test_google_home_comes_from_the_google_entry(self):
+        gemini = model("google-ai-plan", "gemini-4-neon", released=0)
+        given = [gemini, *ag_models("antigravity-gemini-4-neon-high")]
+        self.assertEqual(self.routes(self.select(Facts(), given))[0], AG_NEON)
+        with mock.patch.dict(routing.HOME, google="opencode-google-subscription"):  # a wrong home flips the pick
+            self.assertEqual(self.routes(self.select(Facts(), given))[:2], [GOOGLE_NEON, AG_NEON])
 
     def hinted(self, used, left=7200, *, claude=CLAUDE_PLAIN):
         hints = {CLAUDE_OPUS: claude}
