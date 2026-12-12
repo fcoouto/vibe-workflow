@@ -54,8 +54,10 @@ const MODEL_NOTE =
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
   "Smart Router is on: when no exact model is named, consult smart_router_select first, describing the task by its " +
-  "facts: files, spec, risk. If it has no recommendation, show its notice in chat when present. Do not retry " +
-  "automatically or override a native denial; routing grants no launch or spending authority."
+  "facts: files, spec, risk. If quota exhaustion or expired provider access blocks a recommended launch before " +
+  "work starts, repeat the same smart_router_select request with the failed model_ref added to " +
+  "constraints.excluded_models. A failed launch does not count as a review. If there is no recommendation, " +
+  "show its notice when present and do not retry. Never override a native denial; routing grants no launch or spending authority."
 const MAX_ANSWER_BYTES = 65536 - 2048 // room left for the notice added after the answer
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
@@ -180,7 +182,8 @@ const feedbackDescription = "Optional. Rate a subagent's finished work for a Sma
   "stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider failed. One " +
   "card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing."
 // Read by the agent where it asks for a model; the stakes design's "Texts" section owns the wording.
-const definitions = "One request per delegated task. Rate risk by what a mistake would cost, not by the task's size; " +
+const definitions = "One request per delegated task unless quota exhaustion or expired provider access prevents launch. " +
+  "Rate risk by what a mistake would cost, not by the task's size; " +
   "give the size in estimate_agentic_effort_hours, the hours the delegated agent will work, not a person's. risk: critical = " +
   "a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a " +
   "revert, including config, flags, helpers or fixtures that feed such a path; shared = it changes code, data or " +

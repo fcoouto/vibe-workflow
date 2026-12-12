@@ -73,15 +73,22 @@ class ChatgptLimitTest(unittest.TestCase):
         self.assertEqual(record, dict(version=1, marked_at=NOW, until=NOW + 7200, source='codex'))
         self.assertEqual(stat.S_IMODE((self.state / chatgpt_limit.FILE).stat().st_mode), 0o600)
 
-    def test_mark_falls_back_to_one_hour(self):
+    def test_mark_falls_back_to_four_hours(self):
         for reset in (None, NOW - 5):
             record = chatgpt_limit.mark(self.state, NOW, reader=lambda reset=reset, **kw: reset)
-            self.assertEqual((record['until'], record['source']), (NOW + 3600, 'fallback'))
+            self.assertEqual((record['until'], record['source']), (NOW + 14400, 'fallback'))
+
+    def test_each_new_limit_gets_four_hours_from_observation(self):
+        chatgpt_limit.record(self.state, NOW, NOW * 1000, '1' * 32)
+        second = NOW + 60
+        chatgpt_limit.record(self.state, second, second * 1000, '2' * 32)
+        self.assertEqual(chatgpt_limit.remaining(self.state, second + 14399), 1)
+        self.assertIsNone(chatgpt_limit.remaining(self.state, second + 14400))
 
     def test_mark_bounds_the_reset(self):
         for reset in (NOW + 9 * 86400, (NOW + 7200) * 1000):
             record = chatgpt_limit.mark(self.state, NOW, reader=lambda reset=reset, **kw: reset)
-            self.assertEqual((record['until'], record['source']), (NOW + 3600, 'fallback'))
+            self.assertEqual((record['until'], record['source']), (NOW + 14400, 'fallback'))
 
     def test_mark_never_shortens_a_valid_pause(self):
         codex = chatgpt_limit.mark(self.state, NOW, reader=lambda **kw: NOW + 2 * 86400)
@@ -100,7 +107,7 @@ class ChatgptLimitTest(unittest.TestCase):
                 path.write_text(old if type(old) is str else json.dumps(old))
                 path.chmod(0o600)
                 record = chatgpt_limit.mark(self.state, NOW, reader=lambda **kw: None)
-                self.assertEqual(record, dict(version=1, marked_at=NOW, until=NOW + 3600, source='fallback'))
+                self.assertEqual(record, dict(version=1, marked_at=NOW, until=NOW + 14400, source='fallback'))
                 self.assertEqual(json.loads(path.read_text()), record)
 
     def test_limited_refuses_an_unbounded_file(self):

@@ -62,8 +62,8 @@ test("skillNote states the onboarding decision for the finishing and worktree sk
   assert.equal(calls.settings, 0)
 })
 
-const PLAN_STEP = "After your self-review and before you ask for theirs, unless the plan's risk is reversible, dispatch one " +
-  "fresh reviewer, once, with the spec and plan paths only. Ask it for, ranked: spec requirements with no task, misordered " +
+const PLAN_STEP = "After your self-review and before you ask for theirs, unless the plan's risk is reversible, get one " +
+  "completed review from a fresh reviewer, with the spec and plan paths only. Ask it for, ranked: spec requirements with no task, misordered " +
   "tasks, failure modes no test covers (for statistics, numerics or calibration, a missing known-answer or reference-value test), and steps a cheap implementer could misread; task test commands that do not cover the task's changes; \"nothing important\" is a valid " +
   "answer. Set its model as planning work (level 3); without Smart Router, the top tier. Fix what it finds yourself, " +
   "without a second review; bring your human partner only what they must decide."

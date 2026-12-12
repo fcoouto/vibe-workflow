@@ -7,7 +7,7 @@ const PROVIDER = "google-ai-plan"
 const FILE = "google-limit.json"
 const MAX_BODY = 65536
 const MIN_RESET = 300
-const FALLBACK = 3600
+const FALLBACK = 4 * 3600
 // The same window as runtime/plans/google/limit.py: 31 days plus CLOCK_MARGIN.
 const MAX_PAUSE = 31 * 86400 + 60
 const EXPIRED = Symbol("expired")

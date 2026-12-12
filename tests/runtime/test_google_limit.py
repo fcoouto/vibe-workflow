@@ -109,14 +109,29 @@ class GoogleLimitTest(unittest.TestCase):
                 self.assertEqual(self.mark(state, NOW, retry=retry)['source'], 'google')
                 self.assertEqual(self.status(state, NOW), ('quota', retry))
 
-    def test_record_falls_back_to_one_hour_when_retry_absent_or_out_of_range(self):
+    def test_record_falls_back_to_four_hours_when_retry_absent_or_out_of_range(self):
         for retry in (None, 0, 299, google_limit.MAX_PAUSE + 1, float(DAY)):
             with self.subTest(retry=retry):
                 state = self.store()
                 record = self.mark(state, NOW, retry=retry)
                 self.assertEqual(record['source'], 'fallback')
-                self.assertEqual(record['until'], record['marked_at'] + 3600)
-                self.assertEqual(self.status(state, NOW), ('quota', 3600))
+                self.assertEqual(record['until'], record['marked_at'] + 14400)
+                self.assertEqual(self.status(state, NOW), ('quota', 14400))
+
+    def test_each_new_quota_failure_gets_four_hours_from_observation(self):
+        state = self.store()
+        self.mark(state, NOW)
+        second = NOW + 60
+        self.mark(state, second, number=2)
+        self.assertEqual(self.status(state, second + 14399), ('quota', 1))
+        self.assertEqual(self.status(state, second + 14400), (None, None))
+
+    def test_legacy_quota_fallback_keeps_its_original_deadline_across_a_shorter_reset(self):
+        state = self.store()
+        self.write_raw(state, dict(self.mark(state, NOW), until=NOW + 3600))
+        self.mark(state, NOW + 60, number=2, retry=600)
+        self.assertEqual(self.status(state, NOW + 3599), ('quota', 1))
+        self.assertEqual(self.status(state, NOW + 3600), (None, None))
 
     def test_record_never_shortens_active_same_kind_pause(self):
         state = self.store()
@@ -152,7 +167,7 @@ class GoogleLimitTest(unittest.TestCase):
         self.mark(state, NOW + 1, number=3, binding=OTHER)
         self.assertEqual(self.stored(state)['binding'], list(OTHER))
         self.assertEqual(self.status(state, NOW + 1, binding=BINDING), (None, None))
-        self.assertEqual(self.status(state, NOW + 1, binding=OTHER), ('quota', 3600))
+        self.assertEqual(self.status(state, NOW + 1, binding=OTHER), ('quota', 14400))
 
     def test_clear_writes_tombstone_and_blocks_older_stale_mark(self):
         state = self.store()
@@ -250,6 +265,8 @@ class GoogleLimitTest(unittest.TestCase):
                      observed_at_ms=NOW * 1000, event_id=event(1), binding=list(BINDING))
         cases = ('{not json', dict(valid, version=2), dict(valid, version=True), dict(valid, cleared='no'),
                  dict(valid, kind='burst'), dict(valid, kind='ineligible'), dict(valid, until=NOW + 10),
+                 dict(valid, kind='ineligible', source='fallback', until=NOW + 14400),
+                 dict(valid, source='fallback', until=NOW + 7200),
                  dict(valid, binding=['A' * 32, 'b' * 32]), dict(valid, extra=1), dict(valid, marked_at=NOW + 1),
                  {key: value for key, value in valid.items() if key != 'until'}, [valid])
         for value in cases:
@@ -261,7 +278,7 @@ class GoogleLimitTest(unittest.TestCase):
         state = self.store()
         self.write_raw(state, '{not json')
         self.mark(state, NOW)
-        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertEqual(self.status(state, NOW), ('quota', 14400))
 
     def future_watermarks(self):
         """An active record and a tombstone whose `observed_at_ms` lies one second past `now`."""
@@ -277,7 +294,7 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertEqual(self.status(state, NOW), (None, None))
         self.assertIs(google_limit.active_pause(state, NOW), False)
         self.mark(state, NOW, number=3)
-        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertEqual(self.status(state, NOW), ('quota', 14400))
         self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
         self.assertEqual(self.status(state, NOW + 1), (None, None))
 
@@ -286,7 +303,7 @@ class GoogleLimitTest(unittest.TestCase):
         self.write_raw(state, self.future_watermarks()[1])
         self.assertEqual(self.status(state, NOW), (None, None))
         self.mark(state, NOW, number=3)
-        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertEqual(self.status(state, NOW), ('quota', 14400))
         self.assertIsNotNone(self.clear(state, NOW + 1, number=4))
         self.assertEqual(self.status(state, NOW + 1), (None, None))
 
@@ -329,7 +346,7 @@ class GoogleLimitTest(unittest.TestCase):
             holder_writes=lambda path: storage._write(path, far),
             wall_after=NOW + 1)
         self.assertEqual(result['event_id'], event(5))
-        self.assertEqual(self.status(state, NOW), ('quota', 3600))
+        self.assertEqual(self.status(state, NOW), ('quota', 14400))
 
     def test_monotonic_advance_does_not_make_future_tombstone_valid(self):
         state = self.store()
