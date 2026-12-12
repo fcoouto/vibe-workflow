@@ -126,7 +126,7 @@ def usage_refresh(args, raw):
     """The internal ChatGPT usage read: exactly `{}` in and no other mode beside it, only its fixed state out."""
     if raw != b"{}" or any(getattr(args, mode) for mode in OTHER_MODES):
         raise ValueError()
-    state = opencode_account.refresh_chatgpt_usage(Path(args.state_dir) / "router.json")
+    state = opencode_account.background_chatgpt_usage(Path(args.state_dir) / "router.json")
     return dict(state=state if state in USAGE_STATES else "failed")
 
 

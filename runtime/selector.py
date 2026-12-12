@@ -446,6 +446,20 @@ def _usage_refresh(group, pool, qualifies):
         return False
 
 
+def _paused_usage_refresh(held, pool):
+    """Whether the usage read of a ChatGPT route this pick held for quota is due. That background read can end the
+    pause when the plan resets early, even when no pick needs the route. Never changes the pick."""
+    try:
+        due = getattr(pool['source'], 'usage_refresh_due', None)
+        wanted = [item for item in held if opencode_account.family(item) == 'chatgpt']
+        if not wanted or not callable(due):
+            return False
+        current = int(time.time()) if pool['fixed'] is None else pool['fixed']
+        return due(copy.deepcopy(wanted[0]), current) is True
+    except Exception:
+        return False
+
+
 def _refresh_flag(answer, pool):
     if pool['had'] and scores.due(pool['cache'], sorted(pool['wanted']), pool['now']):
         answer['refresh'] = dict(wanted=sorted(pool['wanted']))
@@ -586,7 +600,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
         answer['size_group'] = size
     if reviewing is not None:
         answer['reviewer_independent'] = independent and bool(chosen)
-    if chosen and group is not None and _usage_refresh(group, pool, qualifies):
+    if chosen and group is not None and _usage_refresh(group, pool, qualifies) or _paused_usage_refresh(held, pool):
         answer['usage_refresh'] = True  # internal: the plugin strips it and schedules one bounded background read
     return _refresh_flag(answer, pool)
 

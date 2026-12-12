@@ -628,21 +628,48 @@ def record_chatgpt_limit(settings_path, *, observed_at_ms, event_id):
     return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, floor=floor) or original
 
 
+def _revisable_chatgpt_pause(settings_path, now):
+    """`(active Codex-sourced pause, current account, its binding)` when a Codex batch may revise that pause, else
+    None."""
+    original = chatgpt_limit._valid(Path(settings_path).parent, now)
+    if not original or original.get('source') != 'codex':
+        return None
+    account = _account(settings_path, 'chatgpt', now)
+    if account is None:
+        return None
+    binding = (account['key'], account['generation'])
+    if 'binding' in original and original['binding'] != list(binding):
+        return None
+    return original, account, binding
+
+
+def background_chatgpt_usage(settings_path, *, environ=None, command=None):
+    """The plugin's background usage read. A stored batch may also end an active pause early, under every check a
+    pick's inline recheck applies, so a plan that reset early is noticed even when no pick needs it."""
+    state = refresh_chatgpt_usage(settings_path, environ=environ, command=command)
+    if state == 'stored':
+        try:
+            found = _revisable_chatgpt_pause(settings_path, int(time.time()))
+            if found is not None:
+                _apply_chatgpt_snapshot(settings_path, found[0], found[2], time.monotonic() + codex_reset.TIMEOUT)
+        except (OSError, ValueError, TypeError, LookupError, RecursionError):
+            pass  # the original pause stays in force
+    return state
+
+
 def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, cancelled=lambda: False):
     bound = time.monotonic() + codex_reset.TIMEOUT
     deadline = bound if deadline is None else min(deadline, bound)
     try:
         if cancelled() or time.monotonic() >= deadline:
             return False
-        original = chatgpt_limit._valid(Path(settings_path).parent, now)
-        if not original or original.get('source') != 'codex' or family(route) != 'chatgpt' \
-                or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
+        if family(route) != 'chatgpt' or route.get('pool') != POOLS['chatgpt'] or type(marker) is not str:
             return False
-        account = _account(settings_path, 'chatgpt', now)
-        if account is None or subscription_billing.marker(_fact('chatgpt', account, route, 'unknown'), route, now) != marker:
+        found = _revisable_chatgpt_pause(settings_path, now)
+        if found is None:
             return False
-        binding = (account['key'], account['generation'])
-        if 'binding' in original and original['binding'] != list(binding):
+        original, account, binding = found
+        if subscription_billing.marker(_fact('chatgpt', account, route, 'unknown'), route, now) != marker:
             return False
         if _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None:
             return True

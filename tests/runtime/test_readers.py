@@ -2915,6 +2915,28 @@ class ChatgptUsageTest(unittest.TestCase):
         self.chatgpt(sub="another-invented-subject", force=True, at=at + 2)
         self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at + 2), "quota_exhausted")
 
+    def test_a_background_usage_read_ends_a_pause_the_plan_reset_early(self):
+        """The plan's weekly window restarted days early. The background read a pick asked for, not only a pick's
+        inline recheck, must let the paused route back; a read that still shows exhaustion keeps the pause."""
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
+
+        def background(at, meters):
+            self.chatgpt(force=True, at=at)  # the account proof stays current, as billing keeps it
+            with mock.patch("time.time", return_value=at), mock.patch.object(
+                    self.openc.codex_reset, "read_windows", return_value=(meters, meters or None)) as reader:
+                state = self.openc.background_chatgpt_usage(self.settings, environ=self.environ)
+            return state, reader.call_count
+
+        at = start + 900  # the mark's own read was a success: the next background read is due 900 seconds later
+        self.assertEqual(background(at, self.meters(at, weekly=(100, 518_400 - 900), five=None)), ("stored", 1))
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at), "quota_exhausted")
+        at += 900
+        self.assertEqual(background(at, self.meters(at, weekly=(0, self.WEEK), five=None)), ("stored", 1))
+        self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, at))
+        self.assertEqual(background(at + 1, {}), ("not_due", 0))  # still spaced like any other read
+
     def test_a_shorter_five_hour_reference_cannot_replace_the_retained_weekly_reference(self):
         self.chatgpt()
         start = self.now

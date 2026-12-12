@@ -63,6 +63,17 @@ class RecheckFacts(Facts):
         return not self.published_elsewhere
 
 
+class DueRecheckFacts(RecheckFacts):
+    """A paused ChatGPT source that also answers whether its background usage read is due."""
+    def __init__(self, *, due=True):
+        super().__init__()
+        self.due, self.due_reads = due, []
+
+    def usage_refresh_due(self, route, now):
+        self.due_reads.append((route["route"], route.get("account_marker")))
+        return self.due
+
+
 NOW = 2_000_000
 TASK = dict(files="1-2", spec="exact", risk="reversible")
 
@@ -297,6 +308,26 @@ class SelectionTest(unittest.TestCase):
         self.source.billing = lambda route, now: None
         self.assertEqual(self.run_select(self.request(models=self.models[2:]))["reason"], "no_eligible_route")
         self.assertEqual(self.source.rechecks, [])
+
+    def test_a_paused_chatgpt_route_the_pick_does_not_need_asks_for_a_background_read(self):
+        """An early plan reset must be noticed even while other plans cover every pick: no inline recheck runs, so
+        a due background read is requested for the paused route's own binding."""
+        self.warm()
+        paused = PATHS[1] + ":gpt-6-2-sol"
+        for due in (True, False):
+            with self.subTest(due=due):
+                source = self.source = DueRecheckFacts(due=due)
+                result = self.run_select()
+                self.assertEqual((result["state"], result["route"]["provider"]), ("selected", "claude-agent"))
+                self.assertEqual(source.rechecks, [])
+                self.assertIn(dict(route=paused, reason="quota_exhausted"), result["excluded"])
+                self.assertEqual([route for route, _ in source.due_reads], [paused])
+                self.assertIsInstance(source.due_reads[0][1], str)  # asked for the paused binding's marker
+                self.assertEqual(result.get("usage_refresh"), True if due else None)
+        source = self.source = DueRecheckFacts()
+        result = self.run_select(self.request(constraints={"excluded_models": ["gpt-6-2-sol"]}))
+        self.assertNotIn("usage_refresh", result)  # a route the caller excluded is never read for
+        self.assertEqual(source.due_reads, [])
 
     def test_chatgpt_recheck_still_refuses_a_new_limit_at_final_confirmation(self):
         self.warm()
