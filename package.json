@@ -115,6 +115,7 @@
     "runtime/plans/google/__init__.py",
     "runtime/plans/google/limit.py",
     "runtime/plans/antigravity/__init__.py",
-    "runtime/plans/antigravity/route.py"
+    "runtime/plans/antigravity/route.py",
+    "runtime/plans/antigravity/agy.py"
   ]
 }
