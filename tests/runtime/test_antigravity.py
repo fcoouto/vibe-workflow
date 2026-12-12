@@ -57,7 +57,7 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(antigravity.split("antigravity-x-1-max"), ("x-1", "max", False))
         self.assertEqual(antigravity.split("antigravity-x-1-ultra"), ("x-1-ultra", None, False))
         self.assertIsNone(antigravity.split("antigravity-"))
-        # An effort or a tier marker with no model before it names nothing.
+        # A lone effort is kept as the base; a tier marker with no model before it names nothing.
         self.assertEqual(antigravity.split("antigravity-high"), ("high", None, False))
         self.assertIsNone(antigravity.split("antigravity-tiered-high"))
         self.assertIsNone(antigravity.split("antigravity-tiered"))

@@ -357,6 +357,8 @@ class ReaderTest(unittest.TestCase):
                 result = self.opencode(family="antigravity", force=True, credentials=rows)
                 self.assertEqual(result["families"], {"antigravity": "opencode_antigravity_unsupported"})
                 self.assertIsNone(self.openc._account(self.settings, "antigravity", int(time.time())))
+                stored = (self.settings.parent / self.openc.STORE_FILE).read_text()
+                self.assertNotIn("API-SENTINEL", stored)
         self.assertEqual(self.opencode(family="antigravity", force=True, credentials=[self.antigravity()])["state"],
                          "stored")
         self.assertNotEqual(self.openc._account(self.settings, "antigravity", int(time.time()))["generation"], original)
