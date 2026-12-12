@@ -80,7 +80,9 @@ appends this note (wording may be tightened):
 > foundation skill this project requires, and runs `polish` on the changed
 > surfaces only, with `harden` first when the branch adds input, data display or
 > network calls. It may start the project's documented dev command with the
-> existing local env, never adds secrets, and stops it after. It commits its
+> existing local env and stops it after. It never adds secrets, never prints,
+> logs, screenshots or copies environment values, and skips the server when
+> starting it would need credentials. It commits its
 > fixes and runs their affected tests. Add a `UI polish` section to the PR body:
 > surfaces checked, what was fixed, what stayed open or unverified and why.
 > Findings do not block [READY]. An explicit request from your human partner in
