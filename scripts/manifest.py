@@ -2,7 +2,7 @@
 RUNTIME = (
     "__init__", "routing", "routing_paths", "routing_observations",
     "subscription_billing", "selector", "storage", "processes", "continuity",
-    "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "opencode_go", "scores", "codex_reset", "chatgpt_limit", "google_limit",
+    "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "opencode_credentials", "opencode_go", "scores", "codex_reset", "chatgpt_limit", "google_limit",
     "council", "feedback", "usage_balance", "private_folder",
 )
 FILES = (

@@ -140,8 +140,8 @@ class PackageTest(unittest.TestCase):
         expected |= {"runtime/" + name + ".py" for name in [
             "__init__", "routing", "routing_paths", "routing_observations",
             "subscription_billing", "selector", "storage", "processes", "continuity",
-            "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "opencode_go",
-            "scores", "codex_reset", "chatgpt_limit", "google_limit", "council", "feedback", "usage_balance", "private_folder"]}
+            "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "opencode_credentials",
+            "opencode_go", "scores", "codex_reset", "chatgpt_limit", "google_limit", "council", "feedback", "usage_balance", "private_folder"]}
         self.assertEqual(files, expected)
         self.assertEqual(json.loads((output / "package.json").read_text())["name"], "@fcoouto/vibe-workflow")
         self.assertEqual((output / "assets/logo.png").read_bytes(), (ROOT / "assets/logo.png").read_bytes())

@@ -43,6 +43,7 @@ from urllib.parse import urlencode
 
 from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, processes as lifecycle, routing, \
     routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance, google_limit
+from runtime import opencode_credentials as credentials
 
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
              go='opencode-go-subscription', google='opencode-google-subscription')
@@ -229,75 +230,8 @@ def _call(command, path, env, deadline, *, cancelled=None):
         raise ReadError('opencode_output_invalid') from None
 
 
-def _digest(*parts):
-    return hashlib.sha256(json.dumps(['opencode-account', 1, *parts], separators=(',', ':')).encode()).hexdigest()[:32]
-
-
-def _selected(rows, integration):
-    """The single active credential of `integration`, or None (absent, inactive or ambiguous)."""
-    found = [row for row in rows if type(row) is dict and row.get('integrationID') == integration
-             and row.get('active') is True]
-    if len(found) != 1 or not routing._text(found[0].get('id')) or type(found[0].get('value')) is not dict:
-        return None
-    return found[0]
-
-
-def _subject(token):
-    """The `sub` claim of an access JWT, decoded locally (no signature check is possible here or claimed)."""
-    parts = token.split('.') if type(token) is str else []
-    if len(parts) != 3:
-        return None
-    try:
-        claims = json.loads(base64.urlsafe_b64decode(parts[1] + '=' * (-len(parts[1]) % 4)))
-    except (ValueError, TypeError):
-        return None
-    sub = claims.get('sub') if type(claims) is dict else None
-    return sub if routing._text(sub) and sub.strip() else None
-
-
-def _claude(rows, native):
-    row = _selected(rows, 'claude-agent')
-    if row is None or row['value'].get('type') != 'external' or row['value'].get('methodID') != 'claude-login':
-        raise ReadError('opencode_claude_unsupported')
-    if native is None:
-        raise ReadError('opencode_claude_unproved')
-    return _digest('claude', native['key'], native['generation'], row['id']), _native(native)
-
-
-def _native(native):
-    return _digest('claude-native', native['key'], native['generation'])
-
-
-def _google(rows):
-    """The `google-ai-plan` OAuth `sub` as sent (only the blank check strips it) with its row id; never a token."""
-    row = _selected(rows, 'google-ai-plan')
-    value = row['value'] if row else {}
-    metadata = value.get('metadata') if value.get('type') == 'oauth' and value.get('methodID') == 'google' else None
-    sub = metadata.get('sub') if type(metadata) is dict else None
-    if not routing._text(sub) or not sub.strip():
-        raise ReadError('opencode_google_unsupported')
-    return _digest('google', sub, row['id'])
-
-
-def _chatgpt(rows):
-    row = _selected(rows, 'openai')
-    value = row['value'] if row else {}
-    sub = _subject(value.get('access')) if value.get('type') == 'oauth' \
-        and value.get('methodID') == 'chatgpt-token-sharing' else None
-    if sub is None:
-        raise ReadError('opencode_chatgpt_unsupported')
-    return _digest('chatgpt', sub, row['id'])
-
-
-def _console(rows):
-    """(Go key credential, Console account, Console org) when both selected connections are complete."""
-    key, console = _selected(rows, 'opencode-go'), _selected(rows, 'opencode')
-    metadata = console['value'].get('metadata') if console and console['value'].get('type') == 'oauth' else None
-    if key is None or key['value'].get('type') != 'key' or not routing._text(key['value'].get('key')) \
-            or type(metadata) is not dict or not routing._text(metadata.get('accountID')) \
-            or not routing._text(metadata.get('orgID')):
-        raise ReadError('opencode_go_unsupported')
-    return key, metadata['accountID'], metadata['orgID']
+_digest = credentials.digest
+_native = credentials.native
 
 
 def _go_key(found):
@@ -336,7 +270,7 @@ def _go_live(command, environ, deadline, **options):
     rows = answer.get('data') if type(answer) is dict else None
     if type(rows) is not list:
         raise ReadError('opencode_credential_invalid')
-    found = _console(rows)
+    found = credentials.console(rows)
     if not _go(found, provider):
         raise ReadError('opencode_go_unsupported')
     return _go_key(found), found[0]['value']['key']
@@ -436,7 +370,7 @@ def _account(settings_path, family, now):
         return None
     if found is None:
         return None
-    if family == 'claude' and (native is None or found.get('native') != _native(native)):
+    if family == 'claude' and (native is None or found.get('native') != credentials.native(native)):
         return None
     if family == 'go':
         return dict(found, go_quota=opencode_go.bound(part, found['key'], found['generation'])
@@ -473,7 +407,7 @@ def billing_fact(settings_path, route, now):
     crossover = 'unknown'
     if name == 'claude':
         native = _native_account(settings_path, now)
-        if native is None or current.get('native') != _native(native):
+        if native is None or current.get('native') != credentials.native(native):
             return None
         overflow = native.get('overflow')
         crossover = 'provider_blocked' if overflow == 'disabled' else \
@@ -854,13 +788,13 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
     """(key, extra record fields) for one family from the credential rows, or a fixed ReadError. A Go key derived
     from the rows is put in `observed` before the listing is read, so a listing problem still records it (pending)."""
     if name == 'claude':
-        key, native = _claude(rows, claude_usage.account(settings_path, int(time.time())))
+        key, native = credentials.claude(rows, claude_usage.account(settings_path, int(time.time())))
         return key, dict(native=native)
     if name == 'chatgpt':
-        return _chatgpt(rows), {}
+        return credentials.chatgpt(rows), {}
     if name == 'google':
-        return _google(rows), {}
-    found = _console(rows)
+        return credentials.google(rows), {}
+    found = credentials.console(rows)
     observed.append(_go_key(found))
     supported = _go(found, _api(command, PROVIDER, environ, deadline))
     return observed[0], dict(go_usage=supported, usage_key=found[0]['value']['key'] if supported else None)
@@ -990,7 +924,7 @@ def probe_claude_limit(settings_path, *, reset_at, command=None, environ=None, t
         observations._read(_store(settings_path))
         state = observations._read(claude_usage._store(settings_path))
         current = claude_usage._current(state, now)
-        if found is None or current is None or _native(current) != found['native']:
+        if found is None or current is None or credentials.native(current) != found['native']:
             return dict(state='skipped')
         return claude_usage.probe_limit(settings_path, expected=(current['key'], current['generation']),
                                         reset_at=reset_at, command=command, environ=environ, timeout=timeout)
