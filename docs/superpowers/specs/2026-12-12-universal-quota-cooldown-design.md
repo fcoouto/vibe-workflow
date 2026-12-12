@@ -15,7 +15,8 @@ Antigravity cache, with a coverage check for every configured path.
 ## Rules
 
 - For confirmed exhaustion use the provider's usable reset, otherwise
-  14,400 seconds from the observation. A reread never restarts the clock.
+  14,400 seconds from the observation. Rereading stored evidence never
+  restarts the clock. A genuinely newer confirmation starts its own interval.
   Respect longer active deadlines for the same stored meter. Expired known
   resets stay expired. Newer confirmed recovery clears only its own scope.
 - Missing usage, contradictory or unattributable evidence, expired access,
@@ -30,7 +31,8 @@ Antigravity cache, with a coverage check for every configured path.
   Keep account bindings, ordering and existing recheck budgets.
 - Antigravity: zero remaining in a timestamped account/group cache is hard
   exhaustion. Count the fallback from the cache update, even after the
-  ordinary 30-minute freshness period. Keep model-specific marks, the
+  ordinary 30-minute freshness period. A valid reset also lasts beyond
+  that freshness period for zero only. Keep model-specific marks, the
   separate low-balance guard and the rule that every usable account must
   be blocked for that route. Never write the plugin's account file.
 - Apply this to selection and council. No new probes, polling, inference,
