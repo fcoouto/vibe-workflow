@@ -15,7 +15,9 @@ STOPPED_WITHIN = 1.5 if hasattr(os, "waitid") else 3.0
 
 from unittest import mock
 
-from runtime import chatgpt_limit, codex_reset, opencode_account, usage_balance
+from runtime.plans.chatgpt import limit as chatgpt_limit, codex as codex_reset
+from runtime.accounts import opencode_account
+from runtime.selection import usage_balance
 
 NOW = 1_800_000_000
 

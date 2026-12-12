@@ -74,9 +74,9 @@ class ReaderTest(unittest.TestCase):
         self.settings = self.root / "state/router.json"
         try:
             self.storage = importlib.import_module("runtime.storage")
-            self.continuity = importlib.import_module("runtime.continuity")
-            self.native = importlib.import_module("runtime.claude_usage")
-            self.openc = importlib.import_module("runtime.opencode_account")
+            self.continuity = importlib.import_module("runtime.accounts.continuity")
+            self.native = importlib.import_module("runtime.plans.claude.usage")
+            self.openc = importlib.import_module("runtime.accounts.opencode_account")
         except (ImportError, AttributeError):
             self.fail("standalone reader dependencies are missing")
         self.now = int(time.time())
@@ -105,9 +105,9 @@ class ReaderTest(unittest.TestCase):
                                  model="gemini-4-neon", pool="google-ai-subscription", account="google-ai-plan")
         self.antigravity_route = dict(self.route, route="opencode-antigravity-subscription:first", provider="google",
                                       model="invented", pool="antigravity-subscription", account="antigravity-plan")
-        self.observations = importlib.import_module("runtime.routing_observations")
-        self.council = importlib.import_module("runtime.council")
-        self.go = importlib.import_module("runtime.opencode_go")
+        self.observations = importlib.import_module("runtime.accounts.routing_observations")
+        self.council = importlib.import_module("runtime.selection.council")
+        self.go = importlib.import_module("runtime.plans.go.usage")
 
     def freeze(self):
         """Pin the wall clock to this test's `self.now` until the test ends, so no second boundary can flip a result."""
@@ -301,7 +301,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_google_quota_gate_and_retry_at(self):
         self.freeze()
-        google_limit = importlib.import_module("runtime.google_limit")
+        google_limit = importlib.import_module("runtime.plans.google.limit")
         self.assertEqual(self.opencode(family="google")["state"], "stored")
         now = int(time.time())
         account = self.openc._account(self.settings, "google", now)
@@ -313,7 +313,7 @@ class ReaderTest(unittest.TestCase):
                             binding=binding, retry_after_seconds=600)
         self.assertEqual(self.openc._quota_gate(self.settings, route, now, producer), ("quota_exhausted", 600))
         self.assertEqual(source.quota_retry_at(route, now), now + 600)
-        marker = importlib.import_module("runtime.subscription_billing").marker(
+        marker = importlib.import_module("runtime.accounts.subscription_billing").marker(
             self.openc.billing_fact(self.settings, route, now), route, now)
         self.assertEqual(source.ranking_meters(dict(route, account_marker=marker), now), {})
         self.assertIsNone(source.quota_recheck_key(route))
@@ -399,7 +399,7 @@ class ReaderTest(unittest.TestCase):
         with mock.patch("time.time", return_value=self.now):
             self.assertEqual(self.refresh(need=())["state"], "stored")
             self.assertEqual(self.opencode()["state"], "stored")
-        native_catalog = importlib.import_module("runtime.native_catalog")
+        native_catalog = importlib.import_module("runtime.plans.claude.catalog")
         with mock.patch.object(native_catalog, "stored", return_value=None):
             self.assertIsNone(self.openc.quota_problem(self.settings, self.route, self.now))
         self.assertEqual(self.openc.quota_problem(self.settings, self.route, self.now), "quota_exhausted")
@@ -411,7 +411,7 @@ class ReaderTest(unittest.TestCase):
         with mock.patch("time.time", return_value=self.now):
             self.refresh(need=())
             self.opencode()
-        native_catalog = importlib.import_module("runtime.native_catalog")
+        native_catalog = importlib.import_module("runtime.plans.claude.catalog")
         stored = native_catalog.stored(self.settings, "claude-code")
         other = dict(stored, binding=dict(stored["binding"], connection="account:" + "0" * 32 + ":" + "1" * 32))
         direct = dict(self.route, model="invented-current")
@@ -458,7 +458,7 @@ class ReaderTest(unittest.TestCase):
             self.opencode()
         current = self.native.account(self.settings, self.now)
         changed = dict(current, generation="f" * 32)
-        quota = importlib.import_module("runtime.claude_quota")
+        quota = importlib.import_module("runtime.plans.claude.quota")
         evidence = dict(meters={"7d": dict(exhausted=True, reset_at=self.now + 600)}, scopes_complete=False,
                         earliest=self.now - 60, latest=self.now)
         other = quota.merge({}, evidence, now=self.now)
@@ -545,7 +545,7 @@ class ReaderTest(unittest.TestCase):
 
     def gate_source(self, pending):
         """The production LocalSource; `pending` runs right after the quota gate's own account read."""
-        opencode_account = importlib.import_module("runtime.opencode_account")
+        opencode_account = importlib.import_module("runtime.accounts.opencode_account")
 
         class Gate(self.observations.LocalSource):
             def acquire_billing(self, routes, now):
@@ -607,7 +607,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.native._bound_exhaustion(self.settings, self.route, self.now, "0" * 32),
                          (False, None))
         current = self.native.account(self.settings, self.now)
-        quota = importlib.import_module("runtime.claude_quota")
+        quota = importlib.import_module("runtime.plans.claude.quota")
         bad = quota.merge({}, dict(meters={"7d": dict(exhausted=True, reset_at=self.now + 600)},
                                    scopes_complete=False, earliest=self.now - 60, latest=self.now), now=self.now)
         self.native._save(self.settings, quota=dict(key=current["key"], generation=current["generation"],
@@ -921,7 +921,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.quota_retry_after(self.settings, self.go_route, now), 3600 - (now - self.now))
 
     def go_recheck(self, at, marker=None, **options):
-        subscriptions = importlib.import_module("runtime.subscription_billing")
+        subscriptions = importlib.import_module("runtime.accounts.subscription_billing")
         route = self.go_route
         marker = marker or subscriptions.marker(self.openc.billing_fact(self.settings, route, at), route, at)
         with mock.patch("time.time", return_value=at):
@@ -1340,7 +1340,7 @@ class ReaderTest(unittest.TestCase):
 
     def go_hints(self, at, *, route=None):
         route = self.go_route if route is None else route
-        subscription_billing = importlib.import_module("runtime.subscription_billing")
+        subscription_billing = importlib.import_module("runtime.accounts.subscription_billing")
         marker = subscription_billing.marker(self.openc.billing_fact(self.settings, route, at), route, at)
         return self.observations.LocalSource(self.settings).ranking_meters(dict(route, account_marker=marker), at)
 
@@ -1381,7 +1381,7 @@ class ReaderTest(unittest.TestCase):
         self.claude_sample(self.now, 30, scoped=40)
         self.assertIn("family:invented", self.claude_hints(self.now))
         self.assertNotIn("family:invented", self.claude_hints(self.now, model="another-family"))
-        native_catalog = importlib.import_module("runtime.native_catalog")
+        native_catalog = importlib.import_module("runtime.plans.claude.catalog")
         with mock.patch.object(native_catalog, "stored", return_value=None):
             self.assertNotIn("family:invented", self.claude_hints(self.now))
         other = self.claude_hints(self.now, native="0" * 32)
@@ -1461,7 +1461,7 @@ class ReaderTest(unittest.TestCase):
             self.opencode("go")
         old = self.go_hints(self.now)
         self.assertIn("5h", old)
-        subscription_billing = importlib.import_module("runtime.subscription_billing")
+        subscription_billing = importlib.import_module("runtime.accounts.subscription_billing")
         marker = subscription_billing.marker(self.openc.billing_fact(self.settings, self.go_route, self.now),
                                              self.go_route, self.now)
         with mock.patch("time.time", return_value=self.now):
@@ -1513,7 +1513,7 @@ class ReaderTest(unittest.TestCase):
             self.assertIn("5h", self.go_hints(self.now))
 
     def marker_of(self, route, at):
-        subscription_billing = importlib.import_module("runtime.subscription_billing")
+        subscription_billing = importlib.import_module("runtime.accounts.subscription_billing")
         return subscription_billing.marker(self.openc.billing_fact(self.settings, route, at), route, at)
 
     def hints_for(self, route, at, marker):
@@ -1572,7 +1572,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.claude_hints(self.now)["7d"]["used_percent"], 100)
 
     def test_claude_publishes_the_pause_when_ranking_processing_fails(self):
-        usage_balance = importlib.import_module("runtime.usage_balance")
+        usage_balance = importlib.import_module("runtime.selection.usage_balance")
         with mock.patch.object(usage_balance, "batch_after", side_effect=RecursionError), \
                 mock.patch("time.time", return_value=self.now):
             self.assertEqual(self.claude_sample(self.now, 100)["state"], "stored")
@@ -1580,7 +1580,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.quota_problem(self.settings, self.route, self.now), "quota_exhausted")
 
     def test_go_publishes_the_pause_when_ranking_processing_fails(self):
-        usage_balance = importlib.import_module("runtime.usage_balance")
+        usage_balance = importlib.import_module("runtime.selection.usage_balance")
         with mock.patch.object(usage_balance, "batch_after", side_effect=RecursionError), \
                 mock.patch("time.time", return_value=self.now):
             self.assertEqual(self.opencode("go", usage={"weekly": go_meter(self.now + 86400, 100,
@@ -1636,7 +1636,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.native.exhaustion_left(self.settings, self.route, self.now, native=native), 86400)
 
     def test_a_cached_go_month_beyond_the_provider_horizon_is_unknown_and_earns_no_boost(self):
-        usage_balance = importlib.import_module("runtime.usage_balance")
+        usage_balance = importlib.import_module("runtime.selection.usage_balance")
         with mock.patch("time.time", return_value=self.now):
             self.assertEqual(self.opencode("go", usage={
                 "weekly": go_meter(self.now + 86400, 40),  # 60% left with a day of seven to go: 4.2
@@ -1731,7 +1731,7 @@ class ReaderTest(unittest.TestCase):
                                              command=self.command, environ=self.environ)
 
     def recheck(self, at, *, expected=None, current=lambda: True, cancelled=lambda: False, deadline=None):
-        from runtime import claude_probe
+        from runtime.plans.claude import probe as claude_probe
         account = self.native.account(self.settings, at)
         expected = expected or (account["key"], account["generation"])
         with mock.patch("time.time", return_value=at):
@@ -2083,14 +2083,14 @@ class ReaderTest(unittest.TestCase):
         with mock.patch("time.time", return_value=self.now):
             self.assertEqual(self.probe(), dict(state="stored"))
         self.assertEqual(self.native.exhaustion_left(self.settings, dict(self.route, model="other"), self.now), 7200)
-        native_catalog = importlib.import_module("runtime.native_catalog")
+        native_catalog = importlib.import_module("runtime.plans.claude.catalog")
         stored = native_catalog.stored(self.settings, "claude-code")
         self.assertEqual([item["alias"] for item in stored["models"]], ["invented", "other"])
 
     def test_absent_catalog_still_permits_a_valid_weekly_account_wide_mark(self):
         self.baseline()
         self.weekly_only()
-        native_catalog = importlib.import_module("runtime.native_catalog")
+        native_catalog = importlib.import_module("runtime.plans.claude.catalog")
         with mock.patch("time.time", return_value=self.now), \
                 mock.patch.object(native_catalog, "stored", return_value=None):
             self.assertEqual(self.probe(), dict(state="stored"))
@@ -2465,8 +2465,8 @@ class ReaderTest(unittest.TestCase):
 
     def test_a_slow_usage_exchange_blocks_no_second_probe_or_selection(self):
         selector_tests = importlib.import_module("tests.runtime.test_selector")
-        selector = importlib.import_module("runtime.selector")
-        scores = importlib.import_module("runtime.scores")
+        selector = importlib.import_module("runtime.selection.selector")
+        scores = importlib.import_module("runtime.selection.scores")
         faulthandler.dump_traceback_later(60, exit=True)  # watchdog: a missing barrier handshake must not hang the run
         self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.data["initialize"]["models"] = [dict(value="claude-opus-5-5", resolvedModel="claude-opus-5-5",
@@ -2555,7 +2555,7 @@ class ReaderTest(unittest.TestCase):
         before = self.quota_state()
         harness = """
 import json, os, runpy, signal, subprocess, sys
-from runtime import claude_usage
+from runtime.plans.claude import usage as claude_usage
 script, state, stage, signum, *command = sys.argv[1:]
 claude_usage.default_command = lambda environ: command
 children, spawn = [], subprocess.Popen
@@ -2717,7 +2717,7 @@ print(json.dumps([gone, child.returncode is not None]), file=sys.stderr)
         before, real_import = self.quota_state(), __import__
 
         def interrupt_on_catalog(name, globals=None, locals=None, fromlist=(), level=0):
-            if name == "runtime" and "native_catalog" in (fromlist or ()):
+            if name == "runtime.plans.claude" and "catalog" in (fromlist or ()):
                 raise KeyboardInterrupt
             return real_import(name, globals, locals, fromlist, level)
         current = self.native.account(self.settings, self.now)
@@ -2868,7 +2868,7 @@ class ChatgptUsageTest(unittest.TestCase):
 
     def marker(self, at, route=None):
         route = self.gpt_route if route is None else route
-        billing = importlib.import_module("runtime.subscription_billing")
+        billing = importlib.import_module("runtime.accounts.subscription_billing")
         return billing.marker(self.openc.billing_fact(self.settings, route, at), route, at)
 
     def hints(self, at, *, marker=None, route=None):
@@ -3080,7 +3080,7 @@ class ChatgptUsageTest(unittest.TestCase):
     def test_select_cancellation_stops_the_owned_codex_process_and_keeps_backoff(self):
         self.chatgpt()
         fixtures = importlib.import_module("tests.runtime.test_selector")
-        scores = importlib.import_module("runtime.scores")
+        scores = importlib.import_module("runtime.selection.scores")
         self.assertEqual(scores.refresh(self.settings.parent, [], self.now, fetch=fixtures.Fetch()), "stored")
         pause = self.settings.parent / self.openc.chatgpt_limit.FILE
         self.openc.chatgpt_limit.mark(self.settings.parent, self.now - 70,
@@ -3133,7 +3133,7 @@ class ChatgptUsageTest(unittest.TestCase):
 
     def test_persisted_release_still_checks_for_a_new_limit_at_final_confirmation(self):
         fixtures = importlib.import_module("tests.runtime.test_selector")
-        selector = importlib.import_module("runtime.selector")
+        selector = importlib.import_module("runtime.selection.selector")
         for council in (False, True):
             with self.subTest(council=council):
                 start = self.now + (120 if council else 0)
@@ -3382,7 +3382,7 @@ class ChatgptUsageTest(unittest.TestCase):
                     fact = self.openc.billing_fact(self.settings, route, self.now)
                 self.assertEqual(len(seen), 1)
                 self.assertIsNotNone(fact)
-                billing = importlib.import_module("runtime.subscription_billing")
+                billing = importlib.import_module("runtime.accounts.subscription_billing")
                 self.assertEqual(billing.marker(fact, route, self.now), marker)  # never `account_changed`
                 patched, seen = self.racing_store(self.publish_usage, before=before)
                 with patched:
@@ -3425,7 +3425,7 @@ class ChatgptUsageTest(unittest.TestCase):
         codex.chmod(0o700)
         harness = "\n".join((
             "import sys",
-            "from runtime import codex_reset",
+            "from runtime.plans.chatgpt import codex as codex_reset",
             "environ = dict(PATH='/usr/bin:/bin', HOME=sys.argv[1])",
             "print(codex_reset.read_windows(timeout=float(sys.argv[3]), environ=environ, command=[sys.argv[2]]))"))
         root = Path(__file__).resolve().parents[2]
@@ -3537,7 +3537,7 @@ class ChatgptUsageTest(unittest.TestCase):
         harness = "\n".join((
             "import sys",
             "from pathlib import Path",
-            "from runtime import opencode_account",
+            "from runtime.accounts import opencode_account",
             "environ = dict(PATH='/usr/bin:/bin', HOME=sys.argv[2])",
             "print(opencode_account.refresh_chatgpt_usage(Path(sys.argv[1]), environ=environ, command=[sys.argv[3]]))"))
         root = Path(__file__).resolve().parents[2]
@@ -3730,7 +3730,7 @@ class ChatgptUsageTest(unittest.TestCase):
 
     def test_a_healthy_hint_leaves_an_active_pause_unchanged(self):
         self.chatgpt()
-        limit = importlib.import_module("runtime.chatgpt_limit")
+        limit = importlib.import_module("runtime.plans.chatgpt.limit")
         state = self.settings.parent
         limit.mark(state, self.now, reader=lambda **kw: self.now + 7200)
         before = (state / limit.FILE).read_bytes()
@@ -3744,7 +3744,7 @@ class ChatgptUsageTest(unittest.TestCase):
 
     def test_a_full_hint_creates_no_pause(self):
         self.chatgpt()
-        limit = importlib.import_module("runtime.chatgpt_limit")
+        limit = importlib.import_module("runtime.plans.chatgpt.limit")
         self.assertEqual(self.read(self.now, self.meters(self.now, weekly=(100, 7200), five=(100, 3600))), "stored")
         self.assertEqual(self.hints(self.now)["7d"]["used_percent"], 100)
         self.assertFalse((self.settings.parent / limit.FILE).exists())
@@ -3770,7 +3770,7 @@ class ChatgptUsageTest(unittest.TestCase):
     def selection(self, at, *, models=None, codex=None):
         """One ordinary pick at `at` through the real local source; the cached accounts are never reacquired."""
         selector_tests = importlib.import_module("tests.runtime.test_selector")
-        selector = importlib.import_module("runtime.selector")
+        selector = importlib.import_module("runtime.selection.selector")
 
         class Local(self.observations.LocalSource):
             def acquire_billing(self, routes, now):

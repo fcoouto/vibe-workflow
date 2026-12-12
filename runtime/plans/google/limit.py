@@ -5,7 +5,9 @@ from contextlib import contextmanager
 from pathlib import Path
 import time
 
-from runtime import continuity, routing, storage
+from runtime.accounts import continuity
+from runtime.selection import routing
+from runtime import storage
 
 FILE = 'google-limit.json'
 LOCK = '.google-limit.lock'
@@ -155,7 +157,7 @@ def clear(state_dir, now, *, observed_at_ms, event_id, binding, verify=None, rep
 
 def _account_record(settings_path, now, command, environ):
     """The proved `google-ai-plan` account, after at most one bounded credential read when none is proved."""
-    from runtime import opencode_account
+    from runtime.accounts import opencode_account
     account = opencode_account._account(settings_path, 'google', now)
     if account is None:
         opencode_account.refresh(settings_path, families=('google',), command=command, environ=environ)
@@ -166,7 +168,7 @@ def _account_record(settings_path, now, command, environ):
 def _still_proved(settings_path, binding):
     """Whether the proved `google-ai-plan` account is still `binding`. Called under the pause lock, just before a
     write, so a rotation that happened while this writer waited for the lock stops the write."""
-    from runtime import opencode_account
+    from runtime.accounts import opencode_account
     found = opencode_account._account(settings_path, 'google', int(time.time()))
     return found is not None and (found['key'], found['generation']) == binding
 

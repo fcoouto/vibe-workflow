@@ -10,13 +10,16 @@ import tempfile
 import time
 import unittest
 
-from runtime import routing
-from runtime import routing_paths
-from runtime import antigravity, chatgpt_limit, council, feedback, native_catalog, opencode_account, \
-    routing_observations, scores, selector, subscription_billing, usage_balance
+from runtime.selection import routing
+from runtime.selection import routing_paths
+from runtime.plans.antigravity import route as antigravity
+from runtime.plans.chatgpt import limit as chatgpt_limit
+from runtime.selection import council, feedback, scores, selector, usage_balance
+from runtime.plans.claude import catalog as native_catalog
+from runtime.accounts import opencode_account, routing_observations, subscription_billing
 from unittest import mock
 try:
-    from runtime.selector import select
+    from runtime.selection.selector import select
 except ImportError:
     select = None
 
@@ -816,7 +819,7 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
 
     def test_unexpected_internal_error_is_selector_unavailable(self):
-        with mock.patch("runtime.routing_observations.eligible", side_effect=RuntimeError("PRIVATE-SENTINEL")):
+        with mock.patch("runtime.accounts.routing_observations.eligible", side_effect=RuntimeError("PRIVATE-SENTINEL")):
             result = self.run_select()
         self.assertEqual((result["state"], result["reason"]), ("blocked", "selector_unavailable"))
         self.assertNotIn("PRIVATE-SENTINEL", json.dumps(result))
@@ -887,7 +890,7 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(long["size_group"], "long")
 
     def test_check_setup(self):
-        with mock.patch("runtime.opencode_account.refresh", side_effect=AssertionError("reader started")):
+        with mock.patch("runtime.accounts.opencode_account.refresh", side_effect=AssertionError("reader started")):
             self.assertEqual(selector.check_setup(state_dir=self.root, fetch=self.fetch),
                              dict(state="setup_needed", reason="scores_unavailable"))
             self.assertEqual(self.fetch.calls, [])
@@ -1085,7 +1088,7 @@ class RoutesTest(unittest.TestCase):
                 for p, i in [("claude-agent", "opus"), ("openai", "gpt"), ("opencode-go", "glm"), ("anthropic", "x")]]
 
     def eligible(self, source, routes=None, now=1000):
-        from runtime import routing_observations
+        from runtime.accounts import routing_observations
         return routing_observations.eligible(routes or routing_paths.routes(self.models()), source, now)
 
     def test_routes_come_from_models_per_path(self):
@@ -1913,7 +1916,7 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(result["route"]["model"], "antigravity-gemini-4-neon-high")
 
     def test_antigravity_pick_is_concrete(self):
-        from runtime import antigravity
+        from runtime.plans.antigravity import route as antigravity
         folded = {item["route"]: item for item in routing_paths.routes(ag_models())}
         for work_kind, level in (("implementation", 1), ("writing", 1), ("planning", 3)):
             with self.subTest(work_kind=work_kind):

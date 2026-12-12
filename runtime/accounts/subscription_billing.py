@@ -3,8 +3,8 @@ import copy
 import hashlib
 import json
 
-from runtime import routing
-from runtime.routing_paths import path_of
+from runtime.selection import routing
+from runtime.selection.routing_paths import path_of
 
 FIELDS = frozenset({'producer', 'path', 'account', 'pool', 'observed_at', 'valid_until', 'paid_crossover'})
 BLOCKED = 'provider_blocked'

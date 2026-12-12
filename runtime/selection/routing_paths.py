@@ -2,12 +2,13 @@
 import json
 from pathlib import Path
 
-from runtime import antigravity, routing
+from runtime.plans.antigravity import route as antigravity
+from runtime.selection import routing
 
 SUBSCRIPTION = 'included_subscription'
 MODEL_DEMAND = 'per_model'
 WINDOW_UNIT = 'utilization_thousandths'
-RULES = Path(__file__).resolve().parents[1] / 'config/routes.json'
+RULES = Path(__file__).resolve().parents[2] / 'config/routes.json'
 
 
 def path_of(route_id):

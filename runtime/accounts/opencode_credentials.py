@@ -8,7 +8,8 @@ import base64
 import hashlib
 import json
 
-from runtime import processes, routing
+from runtime import processes
+from runtime.selection import routing
 
 ReadError = processes.ReadError
 

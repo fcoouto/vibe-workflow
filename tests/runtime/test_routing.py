@@ -1,6 +1,6 @@
 import unittest
 
-from runtime import routing
+from runtime.selection import routing
 
 FACTS = dict(files='1-2', spec='exact', risk='reversible')
 

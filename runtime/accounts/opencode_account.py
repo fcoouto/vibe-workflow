@@ -41,10 +41,15 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from runtime import antigravity, chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, \
-    processes as lifecycle, routing, routing_observations as observations, routing_paths, storage, \
-    subscription_billing, usage_balance, google_limit
-from runtime import opencode_credentials as credentials
+from runtime.plans.antigravity import route as antigravity
+from runtime.plans.chatgpt import limit as chatgpt_limit, codex as codex_reset
+from runtime.plans.claude import usage as claude_usage
+from runtime.accounts import continuity, routing_observations as observations, subscription_billing
+from runtime.plans.go import usage as opencode_go
+from runtime import processes as lifecycle, storage
+from runtime.selection import routing, routing_paths, usage_balance
+from runtime.plans.google import limit as google_limit
+from runtime.accounts import opencode_credentials as credentials
 
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
              go='opencode-go-subscription', google='opencode-google-subscription', antigravity=antigravity.PATH)
@@ -154,9 +159,9 @@ def read_catalog(command, path, env, deadline, *, directory, max_output=MAX_OUTP
         # A cold location can return an empty provider/model listing before its plugins finish loading.
         _read_command([*command, 'models', '--server', url], env, deadline, cwd=directory, cancelled=cancelled)
         path += '?' + urlencode({'location[directory]': directory})
-        boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_account import _catalog_child; ' \
+        boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.accounts.opencode_account import _catalog_child; ' \
                '_catalog_child(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))'
-        http = [sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[1]),
+        http = [sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[2]),
                 match[1], path, str(max_output)]
         while True:
             # A bounded child covers headers and body. A direct HTTP read does not follow redirects.

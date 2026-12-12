@@ -2,7 +2,9 @@
 from pathlib import Path
 import time
 
-from runtime import antigravity, routing, routing_observations, routing_paths, scores, selector
+from runtime.plans.antigravity import route as antigravity
+from runtime.selection import routing, routing_paths, scores, selector
+from runtime.accounts import routing_observations
 
 MAX_SEATS = 5
 

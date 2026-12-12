@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import stat
 
-from runtime import routing, storage
+from runtime.selection import routing
+from runtime import storage
 
 PATH = 'opencode-antigravity-subscription'
 PREFIX = 'antigravity-'

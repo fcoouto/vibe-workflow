@@ -1,9 +1,13 @@
 """Exact runtime export boundary. Development tools never enter the package."""
-RUNTIME = (
-    "__init__", "routing", "routing_paths", "routing_observations",
-    "subscription_billing", "selector", "storage", "processes", "continuity",
-    "native_catalog", "claude_usage", "claude_probe", "claude_quota", "opencode_account", "antigravity", "opencode_credentials", "opencode_go", "scores", "codex_reset", "chatgpt_limit", "google_limit",
-    "council", "feedback", "usage_balance", "private_folder",
+RUNTIME = (  # paths under runtime/, without .py
+    "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
+    "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
+    "selection/scores", "selection/feedback", "accounts/__init__", "accounts/opencode_account",
+    "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
+    "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
+    "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
+    "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/go/__init__", "plans/go/usage", "plans/google/__init__",
+    "plans/google/limit", "plans/antigravity/__init__", "plans/antigravity/route",
 )
 FILES = (
     "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-titles.js", "src/council.js",

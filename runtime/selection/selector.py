@@ -4,8 +4,10 @@ import copy
 import math
 import time
 
-from runtime import antigravity, feedback, native_catalog, opencode_account, routing, routing_paths, \
-    routing_observations, scores, subscription_billing, usage_balance
+from runtime.plans.antigravity import route as antigravity
+from runtime.selection import feedback, routing, routing_paths, scores, usage_balance
+from runtime.plans.claude import catalog as native_catalog
+from runtime.accounts import opencode_account, routing_observations, subscription_billing
 
 CLAUDE = 'opencode-claude-subscription'
 

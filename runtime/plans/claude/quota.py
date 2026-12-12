@@ -8,7 +8,8 @@ inventory incomplete; it never claims headroom. Account binding, storage and sel
 import math
 import re
 
-from runtime import routing, storage
+from runtime.selection import routing
+from runtime import storage
 
 MAX_SCOPES = 8  # recognized scope IDs beyond this: the inventory cannot be complete
 ACCOUNT = ('5h', '7d')
@@ -16,7 +17,7 @@ LENGTHS = {window: length for window, length in storage.RATE_WINDOWS.values()}
 
 
 def _usage():
-    from runtime import claude_usage  # deferred: the reader may import this module at integration
+    from runtime.plans.claude import usage as claude_usage
     return claude_usage
 
 

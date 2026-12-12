@@ -39,13 +39,13 @@ def validate(root, exported=False):
                     if node.level:
                         raise ValueError("relative_import_invalid")
                     modules = [node.module]
-                    if node.module == "runtime":
-                        modules = ["runtime." + alias.name for alias in node.names]
+                    if node.module == "runtime" or node.module[len("runtime."):].replace(".", "/") + "/__init__" in RUNTIME:
+                        modules = [node.module + "." + alias.name for alias in node.names]  # a package's modules
                 else:
                     continue
                 for module in modules:
                     if module.startswith("runtime."):
-                        if module.split(".")[1:] not in [[item] for item in RUNTIME]:
+                        if module[len("runtime."):].replace(".", "/") not in RUNTIME:
                             raise ValueError("local_import_outside_package")
                     elif module.split(".")[0] not in sys.stdlib_module_names:
                         raise ValueError("third_party_import")

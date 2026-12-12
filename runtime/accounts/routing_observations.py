@@ -2,7 +2,9 @@
 import copy
 import time
 
-from runtime import chatgpt_limit, routing_paths, subscription_billing
+from runtime.plans.chatgpt import limit as chatgpt_limit
+from runtime.selection import routing_paths
+from runtime.accounts import subscription_billing
 from runtime.storage import (FRESH_SECONDS, EXHAUSTED_RECHECK_SECONDS, CLOCK_MARGIN, WINDOW_UNIT,
                              WINDOW_UNITS, RATE_WINDOWS, _resolved, _read, _locked, _write,
                              window_path, store_window, consumed_at, trust_left)
@@ -13,31 +15,32 @@ class LocalSource:
         self.settings_path = settings_path
 
     def acquire_billing(self, routes, now):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         families = tuple(name for name in opencode_account.FAMILIES
                          if any(opencode_account.family(route) == name for route in routes))
         opencode_account.refresh(self.settings_path, families=families)
 
     def billing(self, route, now):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         return opencode_account.billing_fact(self.settings_path, route, now)
 
     def quota(self, route, now):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now)
 
     def quota_for_billing(self, route, now, fact):
         """The quota of the account `fact` proved; a login changed since its billing read is `billing_unverified`."""
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'])
 
     def quota_recheck_key(self, route):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         family = opencode_account.family(route)
         return family if family in ('chatgpt', 'claude', 'go') else None
 
     def recheck_quota(self, route, *, marker, deadline, cancelled):
-        from runtime import claude_probe, claude_usage, opencode_account
+        from runtime.plans.claude import probe as claude_probe, usage as claude_usage
+        from runtime.accounts import opencode_account
 
         now = int(time.time())
         family = self.quota_recheck_key(route)
@@ -62,11 +65,13 @@ class LocalSource:
         return None
 
     def rechecked_quota(self, route, now, fact):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         return opencode_account.quota_problem(self.settings_path, route, now, producer=fact['producer'], rechecked=True)
 
     def quota_recheck_evidence(self, route, now, fact):
-        from runtime import claude_usage, opencode_account, opencode_go
+        from runtime.plans.claude import usage as claude_usage
+        from runtime.accounts import opencode_account
+        from runtime.plans.go import usage as opencode_go
         family = self.quota_recheck_key(route)
         if family not in ('claude', 'go'):
             return ()
@@ -79,7 +84,7 @@ class LocalSource:
         return meters if bound and meters else None
 
     def quota_retry_at(self, route, now):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         if opencode_account.family(route) not in ('claude', 'go', 'google', 'antigravity'):
             return None
         fact = subscription_billing.fact(self, route, now)
@@ -89,14 +94,14 @@ class LocalSource:
         return now + left if reason == 'quota_exhausted' and left is not None else None
 
     def chatgpt_cooldown(self, now):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         account = opencode_account._account(self.settings_path, 'chatgpt', now)
         binding = (account['key'], account['generation']) if account else None
         return chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding)
 
     def chatgpt_pause_revisable(self, now):
         """Whether a Codex batch could revise the active ChatGPT pause; a fallback pause or no pause is never."""
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         try:
             return opencode_account._revisable_chatgpt_pause(self.settings_path, now) is not None
         except Exception:
@@ -109,7 +114,7 @@ class LocalSource:
     def ranking_meters(self, route, now):
         """Ranking hints of one kept candidate, bound to its `account_marker`. Only ranking reads them: a lost or
         corrupt hint is dropped here and never becomes a pick, a pause or a refusal."""
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         try:
             return opencode_account.ranking_meters(self.settings_path, route, now, marker=route.get('account_marker'))
         except Exception:
@@ -119,7 +124,7 @@ class LocalSource:
         """Whether the on-demand usage read behind this candidate's hints is due, asked for the binding its
         `account_marker` names and no other. Only ChatGPT has one; the answer schedules a background read and never
         changes a pick."""
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         try:
             return opencode_account.chatgpt_usage_due(self.settings_path, route, now,
                                                       marker=route.get('account_marker'))

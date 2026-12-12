@@ -45,7 +45,7 @@ def usage(five=None, seven=None, limits=(), model_scoped=()):
 class ClaudeQuotaTest(unittest.TestCase):
     def setUp(self):
         try:
-            self.quota = importlib.import_module('runtime.claude_quota')
+            self.quota = importlib.import_module('runtime.plans.claude.quota')
         except ImportError:
             self.fail('claude_quota parser is missing')
 
@@ -405,7 +405,7 @@ class ClaudeRankingEvidenceTest(unittest.TestCase):
     """The ranking hints come from the same successful parse as the exhaustion meters, with their own bounds."""
 
     def setUp(self):
-        self.quota = importlib.import_module('runtime.claude_quota')
+        self.quota = importlib.import_module('runtime.plans.claude.quota')
 
     def parse(self, use, models=MODELS):
         return self.quota.evidence(use, models, started=NOW + 0.25, received=NOW + 0.75, include_usage=True)
@@ -462,7 +462,7 @@ INVENTED = dict(alias='invented', resolved='claude-example-5-3', efforts=[])
 class ClaudeQuotaRecordTest(unittest.TestCase):
     def setUp(self):
         try:
-            self.quota = importlib.import_module('runtime.claude_quota')
+            self.quota = importlib.import_module('runtime.plans.claude.quota')
         except ImportError:
             self.fail('claude_quota record is missing')
         self.models = [INVENTED]

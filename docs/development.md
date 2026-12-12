@@ -1018,7 +1018,7 @@ route, starts or clears a pause, admits, reserves or permits spending, and the o
 `admission`, `reservation` and `spend_permit` as false.
 
 Hints. Claude and Go hints come from the reads those accounts already make. ChatGPT hints come from one bounded
-Codex `account/rateLimits/read` (`codex_reset.read_windows`, the same 5-second exchange, allowed environment and
+Codex `account/rateLimits/read` (`runtime/plans/chatgpt/codex.py` `read_windows`, the same 5-second exchange, allowed environment and
 test-home refusal as the pause reader). It reads only the bucket whose `limitId` is exactly `codex`: its entry under
 `rateLimitsByLimitId` when present, else the single view when that view names the bucket. A window is keyed by its
 explicit `windowDurationMins`, never by the `primary` or `secondary` slot. A 300-minute or 10,080-minute window is a
