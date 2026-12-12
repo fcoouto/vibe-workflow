@@ -42,9 +42,11 @@ function pickCount(request) {
   return Number.isInteger(request.count) && request.count >= 1 && request.count <= 5 ? request.count : null
 }
 
-// The last word of the display name ("Opus 5.5" gives "Opus"), or of the id, numbered when taken.
+// The last word of the display name without its trailing groups ("Opus 5.5 (Antigravity)" gives "Opus"), or of
+// the id, numbered when taken.
 function seatName(entry, taken) {
-  const word = [entry.name, entry.id].map((t) => String(t ?? "").match(/[A-Za-z]+/g)?.at(-1)).find(Boolean) ?? "Seat"
+  const word = [entry.name, entry.id].map((t) => String(t ?? "").replace(/(\s*\([^()]*\))+\s*$/, "").match(/[A-Za-z]+/g)?.at(-1))
+    .find(Boolean) ?? "Seat"
   const base = (word[0].toUpperCase() + word.slice(1)).slice(0, 29)
   let name = base
   for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`
