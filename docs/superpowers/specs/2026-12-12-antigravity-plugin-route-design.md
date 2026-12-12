@@ -27,9 +27,11 @@ rather than extra rules in the shared code:
   third-party clients.") is disclosed in the docs, not gated.
 - **Approach A:** fold the effort suffixes into virtual variants, map the chosen effort back to the
   exact model ID, and read quota per group from the plugin's cache.
-- **Ties balance by usage.** When an Antigravity model ties with the same model on another plan (for
-  example a Claude model on Antigravity and on the Claude plan), the tie goes to the plan whose
-  allowance would otherwise reset unused, through the existing expiry balancing.
+- **Ties: home plan first, then usage for picks.** When the same model is on two plans, the tie
+  starts on the lab's home plan (Claude models on the Claude plan, Gemini models on Antigravity).
+  For `smart_router_select`, the existing expiry balancing can then move it to the plan whose
+  allowance would otherwise reset unused. The Council keeps the home-plan rule only, with no
+  balancing.
 - **No cache is not a block.** When the plugin has no quota cache yet, the route stays eligible and
   relies on pausing after limit errors (the same kind of exception `google-ai-plan` got). This
   relaxes the earlier "usage reading required for every plan" rule for this route only.
@@ -293,12 +295,20 @@ Antigravity would win every such tie and the Anthropic council seat. Expiry bala
 stop: an Antigravity baseline winner has no meters, so `_balance` keeps the baseline order
 (`runtime/selector.py:356-358`).
 
-User decision: balance ties by usage. Design:
+User decisions: home plan first; selection balances by usage; the Council does not. Design:
 
-- **Baseline tie-break.** At equal price, score, score source and release, an Antigravity route
-  ranks after the other plans' routes (our call). This is the order used when nothing better is
-  known. Antigravity still wins whenever it is stronger, or the other plan is paused or
-  exhausted. The same order applies to council seat picks.
+- **Baseline tie-break: each lab's home plan.** At equal price, score, score source and release,
+  the route on the model's home plan ranks first: `anthropic` → the Claude plan, `openai` → the
+  ChatGPT plan, `google` → this Antigravity route (user decision). It replaces the route-name
+  tie-break only among routes for the same model; everything else keeps today's order. A
+  stronger model, or a pause or exhaustion on the home plan, still decides first.
+- **Selection balances; the Council does not.** `smart_router_select` already filters by level,
+  ranks, then lets `_balance` reorder comparable candidates by expiry. Antigravity joins that
+  through the meters below, so a tie can move away from the home plan when another plan's
+  allowance would reset unused. Council seats (`runtime/council.py` `pick`, through
+  `routing.seats`) do not run `_balance`, and this change does not add it (user decision: keep
+  the Council simple). A seat uses the home-plan tie-break only: a Claude model sits on the Claude
+  plan, a Gemini model on Antigravity, unless that plan is blocked or offers a weaker copy.
 - **Antigravity meters.** `ranking_meters` for this route returns one meter per quota group,
   built from the plugin's cache, so `_balance` can move a tie to Antigravity when its allowance
   would reset unused:
@@ -354,8 +364,9 @@ whether the plugin's own transport passes through OpenCode's HTTP hooks is unkno
 - Gate: per-group block, all-accounts rule, disabled accounts ignored, stale cache ignored, future
   and past marks, `quota_retry_at` choice, malformed and oversize files, symlink refusal, and that
   no secret field leaves the reader.
-- Ties: with no Antigravity meter, a tied Claude model goes to the Claude plan (selection and the
-  council's Anthropic seat). With a fresh one-account meter close to reset and enough headroom,
+- Ties: with no Antigravity meter, a tied Claude model goes to the Claude plan and a tied Gemini
+  model goes to Antigravity over the Google AI plan. Council seats follow the home plan whatever
+  the meters say. With a fresh one-account meter close to reset and enough headroom,
   balancing moves the tie to Antigravity. A multi-account pool, a stale cache, a reset beyond 7
   days, or over 90% used gives no boost. Window inference at the 5-hour and 7-day edges.
 - Package: new files in `package.json` and `scripts/manifest.py`; `validate.py` line limits.
