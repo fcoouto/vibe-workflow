@@ -226,6 +226,28 @@ class PickTest(unittest.TestCase):
         seat = self.pick(count=1)["seats"][0]
         self.assertEqual((seat["id"], seat["variant"]), ("gemini-3.5-flash-lite", None))
 
+    def test_js_catalog_mixes_with_native_google_for_selection_and_both_council_paths(self):
+        script = """
+            import { parseAgyModelsOutput } from './src/agy-acp.js'
+            const models = parseAgyModelsOutput('claude-opus-5-5-high\\tClaude Opus (High)')
+            console.log(JSON.stringify(models.map(({name, ...entry}) => entry)))
+        """
+        entries = json.loads(subprocess.check_output(
+            ["node", "--input-type=module", "-e", script], cwd=Path(__file__).resolve().parents[2]))
+        self.models = [sel.model("google-ai-plan", "gemini-4-neon"), *entries]
+        self.fetch = sel.Fetch(sel.AG_BODY)
+        self.warm()
+        answer = sel.select(dict(v=2, work_kind="implementation", task=sel.TASK, models=self.models),
+                            state_dir=self.root, source=self.source, fetch=self.fetch, now=sel.NOW)
+        self.assertEqual(answer["state"], "selected")
+        roster = council.roster(dict(v=1, models=self.models), state_dir=self.root, source=self.source, now=sel.NOW)
+        self.assertEqual([s["status"] for s in roster["seats"]], ["ok", "ok"])
+        picked = self.pick(count=2)
+        self.assertEqual({s["provider"] for s in picked["seats"]}, {"google-ai-plan", "agy-acp"})
+        for result in (answer, roster, picked):
+            for key in ("admission", "reservation", "spend_permit"):
+                self.assertIs(result[key], False)
+
     def test_council_seats_follow_home_plan(self):
         self.fetch = sel.Fetch(sel.TIE_BODY)
         self.models = [sel.model("claude-agent", "claude-opus-5-5", released=0),

@@ -2975,11 +2975,13 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
 test("models() drops plain google models and merges local agy-acp models", async () => {
   const f = await fixture(selected, listed(
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" }),
-    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan" })))
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan" })),
+  { options: { agy_models_command: ["python3", "-c", `print("gemini-4-neon-high\\tGemini (High)")`] } })
   try {
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
-    assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"]])
+    assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"], ["agy-acp", "gemini-4-neon"]])
+    assert.deepEqual(Object.keys(models[1]).sort(), Object.keys(models[0]).sort())
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

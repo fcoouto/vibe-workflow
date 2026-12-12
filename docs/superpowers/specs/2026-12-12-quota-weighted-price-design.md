@@ -130,7 +130,7 @@ pace), and use a few exact steps instead of a continuous value.
   read is due. Antigravity no longer needs that other subscription to have a usage score: a boosted Antigravity route
   can now pass an unmetered one (designer's call; it replaces the 0.21.0 rule, which existed only because the
   bounded reorder could not move an unmetered winner). The other read rules are unchanged: only `claude` and
-  `gemini-pro` Antigravity routes ask, never with several plugin accounts, and a ChatGPT route held for quota still
+  `gemini-pro` Antigravity routes ask, and a ChatGPT route held for quota still
   asks while its pause can be revised.
 
 ### Settling
@@ -182,8 +182,7 @@ Synthetic; identical billing, access and scores unless a case says otherwise.
 
 Base: `main` at `b89af13` (release 0.21.0), with the runtime folder layout (PR #458) and the `agy` usage reader
 (PR #459). The home-plan tie-break carries over. Antigravity's named `agy` meters score like Claude's and ChatGPT's
-(`SIBLINGS['antigravity'] = {'5h': ('7d',)}`); a plugin-file meter alone, whose window is inferred, can only penalize
-through headroom, never boost, which keeps that route's "a wrong guess only under-boosts" assumption.
+(`SIBLINGS['antigravity'] = {'5h': ('7d',)}`).
 
 ## Left to the builder
 

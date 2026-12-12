@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import plugin from "../../index.js"
 import {
   createAgyModels,
   createAgySubagent,
@@ -91,12 +92,13 @@ for line in sys.stdin:
                 nxt = json.loads(next_line)
                 if nxt.get("method") == "session/cancel":
                     log({"cancelled": nxt.get("params", {}).get("sessionId")})
-                    send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
+                    if "NO_REPLY" not in text:
+                        send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
                     break
             continue
         if "CHECK_PERMS" in text:
             r1 = ask_permission(sid, {"kind": "read", "name": "read_file", "title": "Read src/app.js", "rawInput": {"Path": "src/app.js"}})
-            r2 = ask_permission(sid, {"kind": "edit", "name": "edit_file", "title": "Edit src/app.js", "rawInput": {"Path": "src/app.js"}})
+            r2 = ask_permission(sid, {"kind": "edit", "name": "edit_file", "title": "Edit file", "rawInput": {"TargetFile": "src/app.js", "Content": "private text"}})
             r3 = ask_permission(sid, {"kind": "read", "name": "read_file", "title": "Read .env", "rawInput": {"Path": "/repo/.env"}})
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "agent_message_chunk",
@@ -158,6 +160,93 @@ test("readOnlyAllows permits normal reads and denies writes, subagents, unknown 
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read file", rawInput: { path: ".ssh/config" } }), false)
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read file", rawInput: { path: ".git/config" } }), false)
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", locations: [{ path: "/home/u/.ssh/id_rsa" }] }), false)
+  for (const path of [".git/./config", ".git/tmp/../config", "id_ecdsa", "id_dsa"]) {
+    assert.equal(readOnlyAllows({ kind: "read", rawInput: { Path: path } }), false, path)
+  }
+})
+
+async function fakeCommand(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "agy-acp-")))
+  t.after(() => rm(directory, { recursive: true }))
+  const script = join(directory, "fake_acp.py")
+  const log = join(directory, "rpc.log")
+  await writeFile(script, FAKE_ACP)
+  return { directory, log, command: ["python3", "-B", script, log] }
+}
+
+test("plugin passes raw file targets to host permissions and denies without a host", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  for (const available of [true, false]) {
+    const calls = []
+    const tools = new Map()
+    const cleanup = await plugin.setup({
+      location: { directory }, options: { agy_acp_command: command, state_dir: directory },
+      tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
+      skill: { transform: async () => {} }, session: { hook: async () => {} },
+      permission: available ? { assert: async (request) => {
+        calls.push(request)
+        if (request.resources.includes("src/app.js")) throw new Error("denied")
+      } } : undefined,
+    })
+    t.after(cleanup)
+    const result = await tools.get("agy_subagent").execute({ prompt: "CHECK_PERMS" }, { sessionID: "parent" })
+    const perms = JSON.parse(JSON.parse(result.content).reply)
+    assert.equal(perms.edit.optionId, "reject_once")
+    assert.equal(perms.read.optionId, "reject_once")
+    if (available) {
+      assert.deepEqual(calls.find((call) => call.action === "edit").resources, ["Edit file", "src/app.js"])
+    }
+  }
+})
+
+test("resume requires the original parent, directory and mode, even for an unknown session", async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const context = { directory, sessionID: "parent" }
+  const first = await runner.run({ prompt: "one" }, context)
+  assert.match(first.reply, /accept-edits/)
+  const resume = { prompt: "two", session_id: first.session_id }
+  for (const [input, ctx] of [[resume, { directory }], [resume, { ...context, sessionID: "other" }],
+    [{ ...resume, cwd: "/" }, context], [{ ...resume, read_only: true }, context],
+    [{ ...resume, session_id: "unknown" }, context]]) {
+    assert.equal((await runner.run(input, ctx)).status, "error")
+  }
+  assert.equal((await runner.run(resume, context)).status, "completed")
+  const messages = await readFile(log, "utf8")
+  assert.doesNotMatch(messages, /session\/load/)
+  assert.equal(messages.match(/session\/prompt/g).length, 2)
+})
+
+test("timeout and abort settle as cancelled even if ACP never acknowledges cancellation", async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const context = { directory, sessionID: "parent" }
+  for (const abort of [false, true]) {
+    const runner = createAgySubagent({ command, promptTimeoutMs: abort ? 2000 : 100 })
+    t.after(() => runner.close())
+    const controller = new AbortController()
+    const start = Date.now()
+    const run = runner.run({ prompt: "WAIT_CANCEL NO_REPLY" }, { ...context, signal: controller.signal })
+    if (abort) setTimeout(() => controller.abort(), 200)
+    assert.equal((await run).status, "cancelled")
+    assert.ok(Date.now() - start < 1500)
+    assert.equal((await runner.run({ prompt: "next" }, context)).status, "completed")
+  }
+  assert.equal((await readFile(log, "utf8")).match(/"cancelled":/g).length, 2)
+})
+
+test("model discovery deadline and clear release inherited stdout and discard pending results", async () => {
+  const command = ["python3", "-c", `import subprocess, sys
+print("gemini-high", flush=True)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])`]
+  for (const clear of [false, true]) {
+    const models = createAgyModels({ command, timeoutMs: clear ? 5000 : 200 })
+    const start = Date.now()
+    const pending = models.list()
+    if (clear) models.clear()
+    assert.deepEqual(await pending, [])
+    assert.ok(Date.now() - start < 1500)
+  }
 })
 
 test("createAgyModels caches zero-token agy models output", async (t) => {
@@ -182,16 +271,12 @@ print("gemini-4-neon-low\\tGemini 4 Neon (Low)")
 })
 
 test("createAgySubagent runs ACP prompt, enforces read_only permissions, resumes, cancels, and reports quota errors", async (t) => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "agy-acp-")))
-  t.after(() => rm(dir, { recursive: true }))
-  const script = join(dir, "fake_acp.py")
-  const logFile = join(dir, "rpc.log")
-  await writeFile(script, FAKE_ACP)
+  const { directory: dir, command, log: logFile } = await fakeCommand(t)
 
   const quotaEvents = []
   const permCalls = []
   const runner = createAgySubagent({
-    command: ["python3", "-B", script, logFile],
+    command,
     permission: async ({ sessionID, toolCall }) => {
       permCalls.push({ sessionID, name: toolCall?.name })
       return toolCall?.name !== "edit_file"
@@ -263,6 +348,8 @@ test("createAgySubagent runs ACP prompt, enforces read_only permissions, resumes
   setTimeout(() => ac.abort(), 150)
   const r6 = await pCancel
   assert.equal(r6.status, "cancelled")
+  // A subsequent request is a barrier for the fake server's cancellation log.
+  await runner.run({ prompt: "next" }, { sessionID: "ses_parent", directory: dir })
 
   const logs = (await readFile(logFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
   const firstPrompt = logs.find((entry) => entry.method === "session/prompt")

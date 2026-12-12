@@ -27,7 +27,7 @@
 - Near-floor or below-level winner, council seats and the review fallback with no independent route: no reads, no multipliers, no refresh demand (unchanged).
 - A usage move never recomputes effort.
 - Rules, comments and docs name levels and facts, never models. Fixture model IDs in tests stay as they are.
-- Background-read demand: ChatGPT or Antigravity asks when a qualifying route of that plan is in the band beside another subscription and its read is due. Antigravity no longer needs that other subscription to have a usage score. Only `claude` and `gemini-pro` Antigravity routes ask, never with several plugin accounts; the paused-ChatGPT trigger (`_paused_usage_refresh`) is unchanged.
+- Background-read demand: ChatGPT or Antigravity asks when a qualifying route of that plan is in the band beside another subscription and its read is due. Antigravity no longer needs that other subscription to have a usage score. Only `claude` and `gemini-pro` Antigravity routes ask; the paused-ChatGPT trigger (`_paused_usage_refresh`) is unchanged.
 - Failing test first; run `python3 -B scripts/validate.py` and the task's affected tier before each commit.
 - `README.md` changes go through the `impeccable` skill only.
 
@@ -46,8 +46,7 @@
 **Files:**
 - Modify: `runtime/selection/usage_balance.py` (add constants and three functions; keep `comparable`/`reorder` for now)
 - Modify: `runtime/selection/routing.py:104-146` (add `by_effective_price` next to `order`)
-- Modify: `runtime/plans/antigravity/route.py:254-258` (`meters`: plugin-file meters get `discrete=False`)
-- Test: `tests/runtime/test_usage_balance.py` (new class `MultiplierTest`), `tests/runtime/test_routing.py`, `tests/runtime/test_antigravity.py`
+- Test: `tests/runtime/test_usage_balance.py` (new class `MultiplierTest`), `tests/runtime/test_routing.py`, `tests/runtime/test_agy.py`
 
 **Interfaces:**
 - Produces:
@@ -56,7 +55,7 @@
   - `usage_balance.in_band(candidate, cheapest) -> bool`: both prices pass `_number`, and `_price_units(candidate['price']) <= BAND * _price_units(cheapest['price'])`. False on any invalid price.
   - `usage_balance.weigh(ordered, multipliers) -> list`: `list(ordered)` when every value in `multipliers` equals 1 (missing routes count as 1); otherwise `routing.by_effective_price(ordered, {route: Fraction(_price_units(price)) / m})` over every item. Routes outside the band have `m = 1`: they keep their raw price and their order among themselves, not fixed slots, so a penalized in-band route can sort behind them. Inputs are not mutated.
   - `routing.by_effective_price(ordered, effective) -> list`: sort by `(effective[route], *_tier(item)[1:], route)`, then `_home_first` with tier `(effective[route], *_tier(item)[1:])`.
-  - `route.meters(pool, route, now)` (Antigravity plugin file): same output as today but `discrete=False`. Its window is inferred, so it may protect headroom but never boost: today an inferred weekly meter alone scores 3.5 and boosts, against the spec. Named `agy` meters keep `discrete=True`.
+  - Named `agy` meters keep `discrete=True`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/runtime/test_usage_balance.py` (reuse `meter`, `go_example`, `NOW`, `HOUR`, `SCOPE`):
 
@@ -153,14 +152,12 @@ Add `from fractions import Fraction` to the imports of both test files. In `test
         self.assertEqual(routing.by_effective_price([c, a, b], effective)[0]['route'], 'a-copy')
 ```
 
-In `tests/runtime/test_antigravity.py`, add `test_plugin_file_meters_never_boost`: a fresh single-account plugin cache whose reset is 24 hours away gives `route.meters(...) == {'7d': {..., 'discrete': False}}`; `usage_balance.expiry_score('antigravity', that, now=NOW)` is `None`, and `usage_balance.multiplier` is 1, or `PENALTY` when the cached fraction is 0.05. Update the existing assertion at about line 440 to `discrete=False`.
-
 - [ ] **Step 2: Run the tests and confirm they fail**
 
-Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_antigravity -v`
-Expected: FAIL with `AttributeError` on `multiplier`, `in_band`, `weigh`, `by_effective_price`, and on the plugin-file `discrete` value.
+Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_agy -v`
+Expected: FAIL with `AttributeError` on `multiplier`, `in_band`, `weigh`, and `by_effective_price`.
 
-- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/routing.py`, `runtime/selection/usage_balance.py` and `runtime/plans/antigravity/route.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
+- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/routing.py` and `runtime/selection/usage_balance.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
 
 - [ ] **Step 4: Run the tests and confirm they pass**
 
@@ -170,7 +167,7 @@ Expected: `validation: passed`; PASS (the selector tests are unchanged in this t
 - [ ] **Step 5: Commit**
 
 ```bash
-git add runtime/selection/usage_balance.py runtime/selection/routing.py runtime/plans/antigravity/route.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py tests/runtime/test_antigravity.py
+git add runtime/selection/usage_balance.py runtime/selection/routing.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py
 git commit -m "feat(router): add quota multiplier, price band and effective-price sort"
 ```
 

@@ -4,7 +4,7 @@ Importing ``tests`` points HOME at a fresh temporary directory (unless a runner 
 canonical, existing VCW_TEST_HOME outside the real home), rebinds import-time state-path constants that captured
 the real home, and installs an audit hook that refuses file operations on the real home's workflow state roots,
 and destructive ones (rmtree, rename, rmdir, remove) on their ancestors below the home, such as ~/.local or ~/.codex.
-Outside operator tools it also drops OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME, which can name the plugin's accounts file.
+Outside operator tools it also drops OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME to isolate user configuration.
 
 What the hook cannot see, and only the redirected HOME prevents:
 - relative names that the audit event cannot place: those used with a ``dir_fd``, and every relative ``open``

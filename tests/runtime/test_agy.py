@@ -79,6 +79,35 @@ class AgyTest(unittest.TestCase):
         self.assertEqual(self.prove(fresh_account), 'stored')
         self.assertIsNotNone(opencode_account._account(self.root / 'router.json', 'antigravity', NOW))
 
+    def test_fresh_generic_account_cannot_replace_agy_proof(self):
+        settings = self.root / 'router.json'
+        identity = dict(key='a' * 32, generation='b' * 32)
+        opencode_account._transition(settings, 'antigravity', lambda part: dict(
+            identity=identity, account=dict(identity, observed_at=NOW)))
+        self.assertIsNone(opencode_account.billing_fact(settings, self.candidate(), NOW))
+        self.assertEqual(agy.refresh(settings, environ=self.env), 'unbound')
+        self.assertEqual(self.prove(), 'stored')
+        self.assertIsNotNone(self.marker())
+
+    def test_uncertain_bucket_cannot_clear_a_live_group_pause(self):
+        settings = self.root / 'router.json'
+        self.assertEqual(self.prove(), 'stored')
+        with mock.patch('time.time', return_value=NOW):
+            self.assertEqual(agy.record_limit(settings, group='gemini-pro', observed_at_ms=NOW * 1000)['state'], 'marked')
+        for case in ('no_reset', 'conflicting', 'unused'):
+            with self.subTest(case=case):
+                answer = copy.deepcopy(SAMPLE)
+                buckets = answer['command']['data']['groups'][0]['buckets']
+                if case == 'conflicting':
+                    buckets[1]['remaining_fraction'] = 1
+                    buckets.append(dict(buckets[1], remaining_fraction=0))
+                else:
+                    buckets[1].pop('reset_time')
+                    buckets[1]['remaining_fraction'] = int(case == 'unused')
+                self.assertEqual(self.prove(answer, force=True, at=NOW + 5), 'stored')
+                self.assertEqual(opencode_account.quota_problem(settings, self.candidate('gemini-4-neon'), NOW + 5),
+                                 'quota_exhausted')
+
     def test_exhausted_bucket_gates_only_its_group(self):
         drained = copy.deepcopy(SAMPLE)
         drained['command']['data']['groups'][0]['buckets'][3]['remaining_fraction'] = 0.0

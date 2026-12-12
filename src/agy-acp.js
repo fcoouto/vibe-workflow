@@ -1,7 +1,7 @@
 // Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
 import { spawn } from "node:child_process"
 import { accessSync, constants, statSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
+import { isAbsolute, join, normalize } from "node:path"
 
 export const PROVIDER = "agy-acp"
 export const RUNNER = "agy_subagent"
@@ -20,7 +20,7 @@ const MAX_SESSIONS = 64
 const READ_ONLY_ALLOW_KIND = /^(?:read|search|grep|find|list|glob|view|inspect|fetch_docs)$/i
 const READ_ONLY_ALLOW_NAME = /^(?:read_file|view_file|view_file_outline|view_code_item|list_dir|find_by_name|grep_search|glob|search|ls|stat)$/i
 const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser)$/i
-const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_rsa|id_ed25519|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
+const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
 const QUOTA_ERROR = /(?:RESOURCE_EXHAUSTED|\b429\b|quota[ _-]?exhausted|rate[ _-]?limit)/i
 const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
 
@@ -96,7 +96,7 @@ export function parseAgyModelsOutput(stdout) {
     const display = (rawName ?? "").replace(/\s*\([^()]*\)\s*$/, "").trim() || split.base
     let entry = groups.get(split.base)
     if (!entry) {
-      entry = { provider: PROVIDER, id: split.base, model: split.base, name: display, variants: new Set(), context: null, released: null }
+      entry = { provider: PROVIDER, id: split.base, model: split.base, name: display, family: null, variants: new Set(), context: null, released: null }
       groups.set(split.base, entry)
     }
     if (split.effort) entry.variants.add(split.effort)
@@ -111,6 +111,7 @@ export function createAgyModels({ env = process.env, command = null, ttlMs = MOD
   let cached = null
   let expiresAt = 0
   let inflight = null
+  let cancel = null
 
   function readOnce() {
     const cmd = command ?? (() => {
@@ -119,26 +120,26 @@ export function createAgyModels({ env = process.env, command = null, ttlMs = MOD
     })()
     if (!cmd || !cmd.length) return Promise.resolve([])
     return new Promise((resolve) => {
-      let child, timer, killTimer, size = 0, failed = false, stopping = false, settled = false
+      let child, timer, size = 0, settled = false
       const chunks = []
       const finish = (value) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        clearTimeout(killTimer)
+        cancel = null
         resolve(value)
       }
       const stop = () => {
-        failed = true
-        if (stopping || !child || child.exitCode !== null || child.signalCode !== null) return
-        stopping = true
-        try { child.kill("SIGTERM") } catch {}
-        killTimer = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 2000)
-        killTimer.unref?.()
+        if (settled) return
+        // A descendant can hold stdout open after the CLI exits.
+        if (child.pid) try { process.kill(-child.pid, "SIGKILL") } catch {}
+        child.stdout.destroy()
+        finish([])
       }
       try {
-        child = spawn(cmd[0], cmd.slice(1), { cwd: "/", env: cleanEnv(env), stdio: ["ignore", "pipe", "ignore"] })
+        child = spawn(cmd[0], cmd.slice(1), { cwd: "/", env: cleanEnv(env), detached: true, stdio: ["ignore", "pipe", "ignore"] })
       } catch { finish([]); return }
+      cancel = stop
       timer = setTimeout(stop, timeoutMs)
       timer.unref?.()
       child.stdout.on("data", (chunk) => {
@@ -146,9 +147,10 @@ export function createAgyModels({ env = process.env, command = null, ttlMs = MOD
         if (size > MODELS_MAX_BYTES) stop()
         else chunks.push(chunk)
       })
-      child.on("error", () => { failed = true; finish([]) })
+      child.on("error", stop)
+      child.stdout.on("error", stop)
       child.on("close", (code) => {
-        if (failed || code !== 0) return finish([])
+        if (settled || code !== 0) return finish([])
         finish(parseAgyModelsOutput(Buffer.concat(chunks).toString("utf8")))
       })
     })
@@ -158,15 +160,17 @@ export function createAgyModels({ env = process.env, command = null, ttlMs = MOD
     async list() {
       if (cached !== null && now() < expiresAt) return cached
       if (!inflight) {
-        inflight = readOnce().then((items) => {
+        const request = readOnce().then((items) => {
+          if (inflight !== request) return []
           cached = items
           expiresAt = now() + (items.length ? ttlMs : Math.min(ttlMs, 30_000))
           return items
-        }).finally(() => { inflight = null })
+        }).finally(() => { if (inflight === request) inflight = null })
+        inflight = request
       }
       return inflight
     },
-    clear() { cached = null; expiresAt = 0 },
+    clear() { cancel?.(); inflight = null; cached = null; expiresAt = 0 },
   }
 }
 
@@ -179,18 +183,26 @@ function selectOption(options, wantedKinds) {
   return null
 }
 
+export function toolPaths(toolCall) {
+  const paths = []
+  for (const loc of Array.isArray(toolCall?.locations) ? toolCall.locations : []) {
+    paths.push(typeof loc === "string" ? loc : loc?.path)
+  }
+  const input = toolCall?.rawInput
+  if (typeof input === "string") paths.push(input)
+  else for (const [key, value] of Object.entries(input ?? {})) {
+    if (/(?:paths?|files?|dir|directory|cwd)$/i.test(key)) paths.push(...[value].flat())
+  }
+  return paths.filter((path) => typeof path === "string" && path)
+}
+
 function toolCallText(toolCall) {
   if (!toolCall || typeof toolCall !== "object") return ""
   const parts = [toolCall.kind, toolCall.title, toolCall.name]
   if (toolCall.rawInput !== undefined) {
     try { parts.push(typeof toolCall.rawInput === "string" ? toolCall.rawInput : JSON.stringify(toolCall.rawInput)) } catch {}
   }
-  if (Array.isArray(toolCall.locations)) {
-    for (const loc of toolCall.locations) {
-      if (typeof loc === "string") parts.push(loc)
-      else if (typeof loc?.path === "string") parts.push(loc.path)
-    }
-  }
+  for (const path of toolPaths(toolCall)) parts.push(path, normalize(path.replaceAll("\\", "/")))
   return parts.filter((value) => typeof value === "string" && value).join(" ")
 }
 
@@ -243,17 +255,17 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
   let closed = false
   const pending = new Map()
   const listeners = new Map()
-  const knownSessions = new Set()
+  const sessions = new Map()
 
   function failAll(reason) {
     const err = reason instanceof Error ? reason : new Error(String(reason))
     for (const entry of pending.values()) {
-      clearTimeout(entry.timer)
+      entry.cleanup()
       entry.reject(err)
     }
     pending.clear()
     listeners.clear()
-    knownSessions.clear()
+    for (const session of sessions.values()) session.loaded = false
     child = null
     ready = null
   }
@@ -267,22 +279,32 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     try { writeMessage({ jsonrpc: "2.0", method, params }) } catch {}
   }
 
-  function request(method, params, timeoutMs, onTimeout = null) {
+  function request(method, params, timeoutMs, signal) {
     return new Promise((resolve, reject) => {
       if (closed || !child?.stdin?.writable) return reject(new Error("agy_acp_unavailable"))
       const id = nextId++
-      const timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", cancel)
         pending.delete(id)
-        try { onTimeout?.() } catch {}
-        reject(new Error(`agy_acp_timeout:${method}`))
-      }, timeoutMs)
+      }
+      const cancel = () => {
+        cleanup()
+        if (method !== "session/prompt") return reject(new Error(`agy_acp_timeout:${method}`))
+        notify("session/cancel", { sessionId: params.sessionId })
+        // A late update from an unacknowledged turn must not reach a later prompt.
+        sessions.delete(params.sessionId)
+        resolve({ stopReason: "cancelled" })
+      }
+      const timer = setTimeout(cancel, timeoutMs)
       timer.unref?.()
-      pending.set(id, { resolve, reject, timer })
+      if (signal?.aborted) return cancel()
+      signal?.addEventListener("abort", cancel, { once: true })
+      pending.set(id, { resolve, reject, cleanup })
       try {
         writeMessage({ jsonrpc: "2.0", id, method, params })
       } catch (err) {
-        clearTimeout(timer)
-        pending.delete(id)
+        cleanup()
         reject(err)
       }
     })
@@ -292,9 +314,14 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     const { id, method, params } = msg
     if (method === "session/request_permission") {
       try {
-        const allowed = await onPermission({ readOnly, sessionId: params?.sessionId, toolCall: params?.toolCall })
+        const sessionId = params?.sessionId
+        const turn = listeners.get(sessionId)
+        const proc = child
+        const allowed = turn && await onPermission({ readOnly, sessionID: sessions.get(sessionId)?.parent, toolCall: params?.toolCall })
+        if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
-        const optionId = selectOption(params?.options, allowed ? ["allow_once"] : ["reject_once", "reject_always"])
+        const optionId = selectOption(params?.options, allowed && listeners.get(sessionId) === turn
+          ? ["allow_once"] : ["reject_once", "reject_always"])
         writeMessage({
           jsonrpc: "2.0",
           id,
@@ -321,8 +348,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     }
     if (msg.id !== undefined && pending.has(msg.id)) {
       const entry = pending.get(msg.id)
-      pending.delete(msg.id)
-      clearTimeout(entry.timer)
+      entry.cleanup()
       if (msg.error) {
         const err = new Error(msg.error.message || "agy_acp_error")
         err.code = msg.error.code
@@ -379,12 +405,6 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     return ready
   }
 
-  function rememberSession(sessionId) {
-    knownSessions.delete(sessionId)
-    knownSessions.add(sessionId)
-    if (knownSessions.size > MAX_SESSIONS) knownSessions.delete(knownSessions.values().next().value)
-  }
-
   function stop() {
     const proc = child
     child = null
@@ -399,9 +419,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
   return {
     ensureReady,
     request,
-    notify,
-    hasSession: (id) => knownSessions.has(id),
-    rememberSession,
+    sessions,
     listen(sessionId, fn) {
       listeners.set(sessionId, fn)
       return () => { if (listeners.get(sessionId) === fn) listeners.delete(sessionId) }
@@ -425,7 +443,6 @@ export function createAgySubagent({
   creativeTimNote = null,
 } = {}) {
   const workers = new Map() // readOnly boolean -> worker
-  const sessionParents = new Map() // agySessionId -> OpenCode sessionID
   let closed = false
 
   function resolveCommand() {
@@ -444,11 +461,11 @@ export function createAgySubagent({
       env,
       readOnly,
       initTimeoutMs,
-      onPermission: async ({ readOnly: ro, sessionId, toolCall }) => {
+      onPermission: async ({ readOnly: ro, sessionID, toolCall }) => {
         if (ro) return readOnlyAllows(toolCall)
         if (typeof permission === "function") {
           try {
-            return (await permission({ sessionID: sessionParents.get(sessionId) ?? null, toolCall })) !== false
+            return (await permission({ sessionID, toolCall })) !== false
           } catch { return false }
         }
         return !SENSITIVE_PATH.test(toolCallText(toolCall))
@@ -460,6 +477,7 @@ export function createAgySubagent({
 
   async function run(input, context = {}) {
     if (closed) return { status: "error", error: "agy_acp_closed" }
+    if (context.signal?.aborted) return { status: "cancelled" }
     const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : ""
     if (!prompt || Buffer.byteLength(prompt) > 65536) return { status: "error", error: "invalid_prompt" }
     const hasCwd = input?.cwd !== undefined && input?.cwd !== null
@@ -467,7 +485,7 @@ export function createAgySubagent({
       return { status: "error", error: "invalid_cwd" }
     }
     const cwd = hasCwd ? input.cwd : context.directory
-    if (typeof cwd !== "string" || !isAbsolute(cwd) || SENSITIVE_PATH.test(cwd)) {
+    if (typeof cwd !== "string" || !isAbsolute(cwd) || SENSITIVE_PATH.test(cwd) || SENSITIVE_PATH.test(normalize(cwd))) {
       return { status: "error", error: "invalid_cwd" }
     }
     const readOnly = input?.read_only === true
@@ -477,6 +495,15 @@ export function createAgySubagent({
     if (!worker) return { status: "unavailable", error: "agy_unavailable", model_ref: modelRef }
 
     let sessionId = typeof input?.session_id === "string" && input.session_id.trim() ? input.session_id.trim() : null
+    const parent = typeof context.sessionID === "string" ? context.sessionID.trim() : ""
+    let session = worker.sessions.get(sessionId)
+    if (sessionId) {
+      if (!parent || session?.parent !== parent || session.cwd !== cwd) {
+        return { status: "error", error: "invalid_session" }
+      }
+      if (session.busy) return { status: "error", error: "session_busy" }
+      session.busy = true
+    }
     let effectivePrompt = prompt
     if (!readOnly && !sessionId) {
       const notes = []
@@ -498,19 +525,17 @@ export function createAgySubagent({
     try {
       await worker.ensureReady()
       if (sessionId) {
-        if (!worker.hasSession(sessionId)) {
+        if (!session.loaded) {
           await worker.request("session/load", { sessionId, cwd, mcpServers: [] }, initTimeoutMs)
-          worker.rememberSession(sessionId)
+          session.loaded = true
         }
       } else {
         const created = await worker.request("session/new", { cwd, mcpServers: [] }, initTimeoutMs)
         sessionId = created?.sessionId
         if (typeof sessionId !== "string" || !sessionId) throw new Error("agy_acp_session_failed")
-        worker.rememberSession(sessionId)
-      }
-      if (typeof context.sessionID === "string") {
-        sessionParents.set(sessionId, context.sessionID)
-        if (sessionParents.size > MAX_SESSIONS) sessionParents.delete(sessionParents.keys().next().value)
+        if (worker.sessions.has(sessionId)) throw new Error("agy_acp_session_conflict")
+        session = { parent, cwd, loaded: true, busy: true }
+        worker.sessions.set(sessionId, session)
       }
       if (base) {
         await worker.request("session/set_config_option", { sessionId, configId: "model", value: base }, initTimeoutMs)
@@ -535,17 +560,11 @@ export function createAgySubagent({
           replyBytes += bytes
         }
       })
-      const onAbort = () => worker.notify("session/cancel", { sessionId })
-      context.signal?.addEventListener?.("abort", onAbort, { once: true })
       try {
-        if (context.signal?.aborted) {
-          onAbort()
-          return { status: "cancelled", session_id: sessionId, model_ref: modelRef }
-        }
         const result = await worker.request("session/prompt", {
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
-        }, promptTimeoutMs, onAbort)
+        }, promptTimeoutMs, context.signal)
         const stopReason = result?.stopReason ?? "end_turn"
         return {
           status: context.signal?.aborted || stopReason === "cancelled" ? "cancelled" : "completed",
@@ -556,7 +575,6 @@ export function createAgySubagent({
         }
       } finally {
         unlisten()
-        context.signal?.removeEventListener?.("abort", onAbort)
       }
     } catch (error) {
       if (context.signal?.aborted) return { status: "cancelled", session_id: sessionId, model_ref: modelRef }
@@ -568,6 +586,13 @@ export function createAgySubagent({
         return { status: "quota_exhausted", session_id: sessionId, model_ref: modelRef, error: error.message }
       }
       return { status: "error", session_id: sessionId, model_ref: modelRef, error: error?.message ?? "agy_acp_failed" }
+    } finally {
+      if (session) session.busy = false
+      if (worker.sessions.size > MAX_SESSIONS) {
+        for (const [id, entry] of worker.sessions) {
+          if (!entry.busy) { worker.sessions.delete(id); break }
+        }
+      }
     }
   }
 
@@ -577,7 +602,6 @@ export function createAgySubagent({
       closed = true
       for (const worker of workers.values()) worker.close()
       workers.clear()
-      sessionParents.clear()
     },
   }
 }

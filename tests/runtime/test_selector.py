@@ -85,7 +85,7 @@ TASK = dict(files="1-2", spec="exact", risk="reversible")
 
 
 def iso(second):
-    """An epoch second as the UTC ISO-8601 text the Antigravity plugin writes."""
+    """An epoch second as the UTC ISO-8601 text returned by `agy usage`."""
     return datetime.fromtimestamp(second, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
@@ -2123,7 +2123,6 @@ class AntigravityTest(unittest.TestCase):
                     self.assertIn(effort, route["variants"])
                     self.assertEqual((pick["provider"], pick["effort"], pick["model"]),
                                      ("agy-acp", effort, route["model"]))
-                    self.assertNotIn("effort_in_id", pick)
                     self.assertEqual(pick["model_id"], route["model_id"])
                     self.assertFalse(set(antigravity.PRIVATE) & set(pick))
                 self.assertFalse(set(antigravity.PRIVATE) & set(result))
@@ -2225,7 +2224,7 @@ class AntigravityQuotaTest(AgyStore, unittest.TestCase):
 
         class Stale(routing_observations.LocalSource):
             def billing(self, route, now):
-                return dict(super().billing(route, now), producer="opencode-antigravity:earlier:0")
+                return dict(super().billing(route, now), producer="invented:earlier:0")
 
         result = self.run_select(Stale(self.root / "router.json"))
         self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),

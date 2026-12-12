@@ -296,6 +296,10 @@ def _store(settings_path):
 
 def _part(state, family):
     value = state.get(family) if type(state) is dict else None
+    if family == 'antigravity' and type(value) is dict:
+        record = value.get('account')
+        if type(record) is dict and 'pending' not in record and record.get('source') != antigravity.PROVIDER:
+            return dict(value, account=None)
     return value if type(value) is dict else {}
 
 

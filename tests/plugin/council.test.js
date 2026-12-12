@@ -33,8 +33,8 @@ test("all ok seats are ready and keep their model ids", async () => {
   assert.deepEqual({ ...FALSE }, { admission: a.admission, reservation: a.reservation, spend_permit: a.spend_permit })
 })
 
-test("a plugin display name with trailing groups gives a seat label that is not the plugin name", async () => {
-  const list = [entry("claude-agent", "claude-opus-5-5", { name: "Claude Opus 5.5 (High) (Antigravity)", variants: [] })]
+test("a seat label omits trailing display name groups", async () => {
+  const list = [entry("claude-agent", "claude-opus-5-5", { name: "Claude Opus 5.5 (High) (Preview)", variants: [] })]
   const { roster } = pickSetup({ list, answer: picked([ps("claude-agent", "claude-opus-5-5", { creator: "anthropic", variant: null })],
     { reason: "fewer_seats" }) })
   const a = await roster({ v: 1 })

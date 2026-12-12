@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, toolPaths, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -748,21 +748,17 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
       ...(ctx.options?.agy_acp_command && { command: ctx.options.agy_acp_command }),
-      permission: typeof ctx.permission?.assert === "function"
-        ? async ({ sessionID, toolCall }) => {
-          // Fail closed when the caller session cannot be identified.
-          if (!sessionID) return false
-          const locations = Array.isArray(toolCall?.locations)
-            ? toolCall.locations.map((loc) => typeof loc === "string" ? loc : loc?.path).filter((p) => typeof p === "string" && p)
-            : []
-          const label = toolCall?.title ?? toolCall?.name ?? "agy_subagent"
-          await ctx.permission.assert({
-            sessionID,
-            action: toolCall?.kind ?? toolCall?.name ?? "agy_tool",
-            resources: [...new Set([label, ...locations])],
-          })
-          return true
-        } : null,
+      permission: async ({ sessionID, toolCall }) => {
+        // Fail closed when the caller session cannot be identified.
+        if (!sessionID || typeof ctx.permission?.assert !== "function") return false
+        const label = toolCall?.title ?? toolCall?.name ?? "agy_subagent"
+        await ctx.permission.assert({
+          sessionID,
+          action: toolCall?.kind ?? toolCall?.name ?? "agy_tool",
+          resources: [...new Set([label, ...toolPaths(toolCall)])],
+        })
+        return true
+      },
       onQuotaError: async ({ group }) => {
         if (closed) return
         if ((await inspectRouter()).state !== "on" || closed) return

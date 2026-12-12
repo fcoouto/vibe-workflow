@@ -60,7 +60,7 @@ def parse_usage(answer, started, received):
     and at least one recognized quota bucket carried a valid fraction in `[0, 1]`. `meters` holds only
     unambiguous buckets with a valid future reset time. `exhausted` maps a group to its reset timestamp
     when an unambiguous bucket in that group has `remaining_fraction <= 0` and a future reset.
-    `confirmed` is the set of groups for which at least one valid bucket was observed."""
+    `confirmed` contains only groups whose reported windows all have unambiguous positive quota."""
     if type(answer) is not dict or answer.get('status') != 'SUCCESS':
         return False, {}, {}, set()
     usage, command = answer.get('usage'), answer.get('command')
@@ -72,7 +72,6 @@ def parse_usage(answer, started, received):
     if type(groups) is not list:
         return False, {}, {}, set()
     proven = False
-    confirmed = set()
     claims = {}
     for group in groups:
         buckets = group.get('buckets') if type(group) is dict else None
@@ -90,7 +89,6 @@ def parse_usage(answer, started, received):
             valid_fraction = type(fraction) in (int, float) and 0 <= fraction <= 1
             if valid_fraction:
                 proven = True
-                confirmed.add(name)
             reset = _iso(bucket.get('reset_time'))
             valid = valid_fraction and reset is not None \
                 and received < reset <= received + duration + storage.CLOCK_MARGIN
@@ -98,14 +96,17 @@ def parse_usage(answer, started, received):
             claims.setdefault(name + ':' + key, []).append((claim, duration))
     meters = {}
     exhausted = {}
+    confirmed = {key.split(':', 1)[0] for key in claims}
     for key, entries in claims.items():
+        group_name = key.split(':', 1)[0]
         claim, duration = entries[0]
         if claim is None or any(other != claim for other, _ in entries):
+            confirmed.discard(group_name)
             continue
         meters[key] = dict(used_percent=claim[0], earliest=started, latest=received, reset_at=claim[1],
                            duration=duration, discrete=True)
         if claim[0] >= 100:
-            group_name = key.split(':', 1)[0]
+            confirmed.discard(group_name)
             prev = exhausted.get(group_name)
             exhausted[group_name] = claim[1] if prev is None else max(prev, claim[1])
     return proven, meters, exhausted, confirmed
@@ -285,7 +286,7 @@ def record_account(settings_path, held, environ, deadline, *, agy_command=None):
         key = account._digest('agy-acp', home)
         account._transition(settings_path, 'antigravity', continuity._observe(key, held))
         generation = held['observed']
-        record = dict(key=key, generation=generation, observed_at=int(time.time()))
+        record = dict(key=key, generation=generation, observed_at=int(time.time()), source=route.PROVIDER)
 
         def publish(part):
             if continuity._proved(part, key) != generation:
