@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from runtime import antigravity, routing, routing_paths, scores, selector
+from runtime import antigravity, routing, routing_paths, scores, selector, usage_balance
 from tests.runtime import test_selector as sel
 
 # Labelled evidence, not rules: the ids the design spec's evidence lists for the plugin's catalog (2026-12-12).
@@ -386,6 +386,49 @@ class QuotaGateTest(unittest.TestCase):
                          Path("/x/xdg/opencode/antigravity-accounts.json"))
         self.assertEqual(antigravity.accounts_path({"HOME": "/x/home"}),
                          Path("/x/home/.config/opencode/antigravity-accounts.json"))
+
+
+class MetersTest(unittest.TestCase):
+    """One usable account with a fresh cache gives one usage_balance meter; anything less certain gives none."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name).resolve() / "antigravity-accounts.json"
+
+    def meters(self, *accounts, base=CLAUDE, now=NOW):
+        self.path.write_text(json.dumps(dict(version=4, activeIndex=0, accounts=list(accounts))))
+        return antigravity.meters(antigravity.read_pool(self.path), dict(model_id=base), now)
+
+    def test_meters(self):
+        found = self.meters(account(cache=quota("claude", 0.8, NOW + 7200), updated=NOW - 60))
+        self.assertEqual(found, {"5h": dict(used_percent=(1 - 0.8) * 100, earliest=NOW - 60, latest=NOW - 60,
+                                            reset_at=NOW + 7200, duration=18000, discrete=True)})
+        self.assertTrue(usage_balance.fresh_meter(found["5h"], now=NOW))
+        self.assertEqual(antigravity.meters(None, dict(model_id=CLAUDE), NOW), {})
+        self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW + 7200)), base=NEON), {})
+        self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW + 7200)), base="unknown-model"), {})
+
+    def test_window_boundaries(self):
+        for span, window, duration in ((18000, "5h", 18000), (18001, "7d", 604800), (604800, "7d", 604800),
+                                       (604801, None, None)):
+            with self.subTest(span=span):
+                found = self.meters(account(cache=quota("gemini-pro", 0.5, NOW - 60 + span), updated=NOW - 60),
+                                    base=NEON)
+                self.assertEqual({key: value["duration"] for key, value in found.items()},
+                                 {} if window is None else {window: duration})
+
+    def test_only_one_fresh_account_with_a_future_reset(self):
+        cache = quota("claude", 0.8, NOW + 7200)
+        self.assertEqual(self.meters(account(cache=cache), account(cache=cache)), {})
+        self.assertEqual(len(self.meters(account(cache=cache), account(cache=cache, enabled=False))), 1)
+        self.assertEqual(len(self.meters(account(cache=cache, updated=NOW - 899))), 1)
+        self.assertEqual(self.meters(account(cache=cache, updated=NOW - 900)), {})
+        self.assertEqual(self.meters(account(cache=cache, updated=NOW + 60)), {})
+        self.assertEqual(self.meters(account(cache=cache, updated=None)), {})
+        self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW))), {})
+        self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW - 1))), {})
+        self.assertEqual(self.meters(account(cache={})), {})
+        self.assertEqual(self.meters(account(cache={"claude": {"resetTime": sel.iso(NOW + 7200)}})), {})
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import stat
 
-from runtime import routing
+from runtime import routing, storage
 
 PATH = 'opencode-antigravity-subscription'
 PREFIX = 'antigravity-'
@@ -216,14 +216,40 @@ def _blocked(account, base, group, now):
     return None
 
 
+def _usable(pool):
+    return [account for account in pool if account.get('enabled') is not False
+            and account.get('verification_required') is not True]
+
+
+def meters(pool, route, now):
+    """The one usage meter of `route`'s group, for expiry balancing: `{}` unless exactly one usable account has a cache
+    younger than `storage.FRESH_SECONDS` (what `usage_balance.fresh_meter` accepts) with a valid fraction and a
+    future reset. The plugin does not say which bucket the fraction belongs to, so the window is inferred from the
+    time to reset: `5h` up to 18000 s after the reading, else `7d` up to 604800 s, else none."""
+    usable = _usable(pool) if pool is not None else []
+    group = group_of(route.get('model_id'))
+    if len(usable) != 1 or group is None:
+        return {}
+    account = usable[0]
+    entry, updated = account.get('quota', {}).get(group, {}), account.get('updated_at')
+    fraction, reset = entry.get('fraction'), entry.get('reset_at')
+    if updated is None or fraction is None or reset is None or not 0 <= now - updated < storage.FRESH_SECONDS \
+            or reset <= now:
+        return {}
+    window = next(((key, length) for key, length in (('5h', 18000), ('7d', 604800)) if reset - updated <= length), None)
+    if window is None:
+        return {}
+    return {window[0]: dict(used_percent=(1 - fraction) * 100, earliest=updated, latest=updated, reset_at=reset,
+                            duration=window[1], discrete=True)}
+
+
 def gate(pool, route, now):
     """`(reason, seconds_left)` for `route`'s quota group. `billing_unverified` when the file reads with no usable
     account; `quota_exhausted` when every usable account is blocked for the group, `seconds_left` to the earliest
     reset; else `(None, None)`. Reads the route's `model_id` only; a missing pool (None) never blocks."""
     if pool is None:
         return None, None
-    usable = [account for account in pool if account.get('enabled') is not False
-              and account.get('verification_required') is not True]
+    usable = _usable(pool)
     if not usable:
         return BILLING_UNVERIFIED, None
     base = route.get('model_id')

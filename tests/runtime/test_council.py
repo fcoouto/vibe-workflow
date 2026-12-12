@@ -229,6 +229,23 @@ class PickTest(unittest.TestCase):
         seat = self.pick(count=1)["seats"][0]
         self.assertEqual((seat["id"], seat["variant"]), ("antigravity-gemini-3.5-flash-lite", None))
 
+    def test_council_seats_follow_home_plan(self):
+        self.fetch = sel.Fetch(sel.TIE_BODY)
+        self.models = [sel.model("claude-agent", "claude-opus-5-5", released=0),
+                       *sel.ag_models("antigravity-claude-opus-5-5-high", "antigravity-gemini-4-neon-high"),
+                       sel.model("google-ai-plan", "gemini-4-neon", released=0)]
+        self.warm()
+        # Meters that would move a selection to the other plan change nothing for a seat.
+        self.source = sel.Hinted({sel.CLAUDE_OPUS: sel.CLAUDE_PLAIN, sel.AG_OPUS: {"5h": sel.fresh(20, 7200, 18000)},
+                                  sel.AG_NEON: {"5h": sel.fresh(20, 7200, 18000)},
+                                  sel.GOOGLE_NEON: sel.CLAUDE_PLAIN})
+        answer = self.pick(count=2)
+        self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
+        self.assertEqual([(s["provider"], s["id"], s["creator"]) for s in answer["seats"]],
+                         [("google", "antigravity-gemini-4-neon-high", "google"),
+                          ("claude-agent", "claude-opus-5-5", "anthropic")])
+        self.assertEqual(self.source.hint_reads, [])
+
     def test_fewer_seats(self):
         self.warm()
         answer = self.pick(count=5)

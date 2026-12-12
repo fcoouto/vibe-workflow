@@ -2022,6 +2022,18 @@ class AntigravityQuotaTest(unittest.TestCase):
         self.assertEqual(result["state"], "selected")
         self.assertTrue(result["route"]["model"].startswith("antigravity-claude-"))
 
+    def test_antigravity_meters_need_the_proved_account(self):
+        source = routing_observations.LocalSource(self.root / "router.json")
+        routes = list(routing_paths.routes(AG_QUOTA_MODELS))
+        self.accounts(pool_account("claude", 0.8, NOW + 7200))
+        self.assertEqual(self.prove(), "stored")
+        kept, _ = routing_observations.eligible(routes, source, NOW)
+        opus = next(item for item in kept if item["model_id"] == "claude-opus-5-5")
+        meters = source.ranking_meters(copy.deepcopy(opus), NOW)
+        self.assertEqual({key: (value["duration"], value["reset_at"]) for key, value in meters.items()},
+                         {"5h": (18000, NOW + 7200)})
+        self.assertEqual(source.ranking_meters(dict(opus, account_marker="other"), NOW), {})
+
     def test_antigravity_changed_login_is_unverified(self):
         self.assertEqual(self.prove(), "stored")
 
@@ -2035,6 +2047,71 @@ class AntigravityQuotaTest(unittest.TestCase):
                          sorted([(route, "billing_unverified") for route in GEMINI_ROUTES] + [
                              (AG_PATH + ":antigravity-claude-opus-5-5", "billing_unverified"),
                              (AG_PATH + ":antigravity-claude-sonnet-5-5", "billing_unverified")]))
+
+
+TIE_BODY = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("anthropic/claude-sonnet-5-5", 10, 4, 20, 60),
+                ("google/gemini-4-neon", 10, 4, 20, 60))
+CLAUDE_OPUS = "opencode-claude-subscription:claude-opus-5-5"
+AG_OPUS = AG_PATH + ":antigravity-claude-opus-5-5"
+AG_NEON = AG_PATH + ":antigravity-gemini-4-neon"
+GOOGLE_NEON = "opencode-google-subscription:gemini-4-neon"
+
+
+class HomePlanTest(unittest.TestCase):
+    """An exact tie between copies of one model starts on the model's own company's plan; usage may move it."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def select(self, source, models, raw=TIE_BODY):
+        request = dict(v=2, work_kind="review", task=dict(TASK), models=models)
+        state = Path(tempfile.mkdtemp(dir=self.root))
+        return select(request, state_dir=state, source=source, fetch=Fetch(raw), now=NOW)
+
+    def routes(self, result):
+        return [item["route"] for item in [result["route"], *result["alternatives"]]]
+
+    def test_home_plan_wins_exact_tie(self):
+        claude = model("claude-agent", "claude-opus-5-5", released=0)
+        gemini = model("google-ai-plan", "gemini-4-neon", released=0)
+        for given in ([claude, *ag_models("antigravity-claude-opus-5-5-high")],
+                      [*ag_models("antigravity-claude-opus-5-5-high"), claude]):
+            with self.subTest(given=[item["id"] for item in given]):
+                self.assertEqual(self.routes(self.select(Facts(), given))[:2], [CLAUDE_OPUS, AG_OPUS])
+        for given in ([gemini, *ag_models("antigravity-gemini-4-neon-high")],
+                      [*ag_models("antigravity-gemini-4-neon-high"), gemini]):
+            with self.subTest(given=[item["id"] for item in given]):
+                self.assertEqual(self.routes(self.select(Facts(), given))[:2], [AG_NEON, GOOGLE_NEON])
+        for item in self.select(Facts(), [claude, *ag_models("antigravity-claude-opus-5-5-high")])["alternatives"]:
+            self.assertNotIn("home", item)
+
+    def test_two_different_models_keep_route_name_order(self):
+        sonnet = model("claude-agent", "claude-sonnet-5-5", released=0)
+        result = self.select(Facts(), [sonnet, *ag_models("antigravity-claude-opus-5-5-high")])
+        self.assertEqual(self.routes(result), [AG_OPUS, "opencode-claude-subscription:claude-sonnet-5-5"])
+
+    def hinted(self, used, left=7200, *, claude=CLAUDE_PLAIN):
+        hints = {CLAUDE_OPUS: claude}
+        if used is not None:
+            hints[AG_OPUS] = {"5h": fresh(used, left, 18000)}
+        return Hinted(hints)
+
+    def balance(self, source):
+        models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("antigravity-claude-opus-5-5-high")]
+        return self.select(source, models)
+
+    def test_balancing_moves_tie_to_antigravity(self):
+        source = self.hinted(20)
+        result = self.balance(source)
+        self.assertEqual(self.routes(result), [AG_OPUS, CLAUDE_OPUS])
+        self.assertEqual(set(source.hint_reads), {CLAUDE_OPUS, AG_OPUS})
+        self.assertFalse(set(antigravity.PRIVATE) & set(result["route"]))
+        self.assertEqual(self.routes(self.balance(self.hinted(None)))[0], CLAUDE_OPUS)
+
+    def test_antigravity_over_90_used_no_boost(self):
+        self.assertEqual(self.routes(self.balance(self.hinted(91, 1000)))[0], CLAUDE_OPUS)
+        self.assertEqual(self.routes(self.balance(self.hinted(90, 1000)))[0], AG_OPUS)
 
 
 if __name__ == "__main__":

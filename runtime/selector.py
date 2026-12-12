@@ -201,6 +201,9 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     if not _has_scores(cache):
         return dict(pool, reason='scores_unavailable' if kept else 'no_eligible_route')
     pool.update(had=had, cache=cache)
+    plans = {}  # catalog key to the plans that carry it: only a model on two plans has a home to prefer
+    for item in kept + paused:
+        plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
         key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
@@ -230,7 +233,8 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
             pool['labs'][item['route']] = _known_lab(creator)
             target = held if on_hold else pool['candidates']
             target.append(dict(item, effort=effort, score=own['score'], score_source=own['score_source'], price=own['price'],
-                               released=item['released'] or own['released']))
+                               released=item['released'] or own['released'],
+                               home=len(plans[key]) > 1 and routing.HOME.get(pool['labs'][item['route']]) == item['path']))
     if not kept:
         pool['reason'] = 'no_eligible_route'
     return pool

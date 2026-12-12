@@ -160,6 +160,25 @@ def routes(items):
     return [item['route'] for item in items]
 
 
+class HomeTest(unittest.TestCase):
+    def test_cheapest_first_home_key(self):
+        def first(*items):
+            return routes(routing.strongest(list(items)))[0]
+        a, b = c('a', 'k', 'anthropic', 60), dict(c('b', 'k', 'anthropic', 60), home=True)
+        self.assertEqual(first(a, b), 'b')
+        self.assertEqual(first(dict(a, home=False), b), 'b')
+        self.assertEqual(first(dict(a, home=False), dict(b, home=False)), 'a')
+        self.assertEqual(first(a, dict(b, home=True, released=-1)), 'a')  # released decides before home
+        self.assertEqual(first(dict(a, score_source='family'), b), 'b')
+        self.assertEqual(first(a, dict(b, score_source='family', home=True)), 'a')  # an own score decides first
+        self.assertEqual(routes(routing.order([a, b], 1, 60)), ['b', 'a'])  # a missing `home` counts as false
+
+    def test_home_plans(self):
+        self.assertEqual(routing.HOME, {'anthropic': 'opencode-claude-subscription',
+                                        'openai': 'opencode-chatgpt-subscription',
+                                        'google': 'opencode-antigravity-subscription'})
+
+
 class SeatsTest(unittest.TestCase):
     def test_one_per_lab_then_more_frontier(self):
         found = routing.seats([c('fable', 'claude-fable-5-2', 'anthropic', 64.6), c('opus', 'claude-opus-5-5', 'anthropic', 59.1),

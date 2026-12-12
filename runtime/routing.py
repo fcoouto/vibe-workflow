@@ -16,6 +16,9 @@ NEAR_SCORE = 0.97
 NEAR_PRICE = 0.5
 TOLERANCE = 1e-9
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+# Each lab's own plan: the copy of a model there wins an exact tie with its copies on other plans.
+HOME = {'anthropic': 'opencode-claude-subscription', 'openai': 'opencode-chatgpt-subscription',
+        'google': 'opencode-antigravity-subscription'}
 
 
 def _text(value):
@@ -115,8 +118,10 @@ def strongest(candidates):
 
 
 def _cheapest_first(item):
-    # At equal price and score, an own score ranks before a family-borrowed one.
-    return item['price'], -item['score'], item.get('score_source') == 'family', -item['released'], item['route']
+    # At equal price and score, an own score ranks before a family-borrowed one; then a copy of the same model on its
+    # own company's plan (`home`) ranks before the others.
+    return (item['price'], -item['score'], item.get('score_source') == 'family', -item['released'],
+            not item.get('home', False), item['route'])
 
 
 def _identity(item, bases):

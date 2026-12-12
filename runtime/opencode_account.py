@@ -447,6 +447,8 @@ def ranking_meters(settings_path, route, now, *, marker):
         return {}
     if name == 'claude':
         return claude_usage.ranking_meters(settings_path, route, now, native=record.get('native'))
+    if name == 'antigravity':  # the plugin's own cache, read bounded and never written
+        return antigravity.meters(antigravity.read_pool(antigravity.accounts_path(os.environ)), route, now)
     if name == 'chatgpt':  # only the Codex batch stored for this binding; never a Go-shaped field
         usage = _usage(part, record)
         return usage_balance.batch_meters(usage.get('ranking'), now=now,
