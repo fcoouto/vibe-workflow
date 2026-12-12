@@ -18,7 +18,7 @@ TOLERANCE = 1e-9
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 # Each lab's own plan: the copy of a model there wins an exact tie with its copies on other plans.
 HOME = {'anthropic': 'opencode-claude-subscription', 'openai': 'opencode-chatgpt-subscription',
-        'google': 'opencode-antigravity-subscription'}
+        'google': 'agy-acp-subscription'}
 
 
 def _text(value):

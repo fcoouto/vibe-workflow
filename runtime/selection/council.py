@@ -2,7 +2,6 @@
 from pathlib import Path
 import time
 
-from runtime.plans.antigravity import route as antigravity
 from runtime.selection import routing, routing_paths, scores, selector
 from runtime.accounts import routing_observations
 
@@ -81,11 +80,7 @@ def pick(request, *, state_dir, source=None, fetch=None, now=None, cancelled=Non
     reason = pool['reason'] or (None if len(chosen) == count else 'fewer_seats' if chosen
                                 else selector._empty_reason(pool))
     def seat(item):
-        # An Antigravity seat names the concrete id that already carries its effort, so it has no variant.
-        name, variant = item['model'], item['effort']
-        if item['path'] == antigravity.PATH:
-            name, variant = antigravity.target(item, variant), None
-        return dict(provider=item['provider'], id=name, variant=variant, score=item['score'],
+        return dict(provider=item['provider'], id=item['model'], variant=item['effort'], score=item['score'],
                     score_source=item['score_source'], creator=item['creator'], paid_overflow=item['paid_overflow'])
 
     seats = [seat(item) for item in chosen]

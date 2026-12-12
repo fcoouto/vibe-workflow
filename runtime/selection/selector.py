@@ -525,13 +525,9 @@ def _reconsider(pool, wanted, held, *, needs_more, cancelled):
 
 
 def _public(item):
-    """A pick as the caller sees it. An Antigravity pick names the concrete id its effort selects, which already
-    carries that effort (`effort_in_id`); `effort` stays for display."""
+    """A pick as the caller sees it."""
     hidden = ('_quota_evidence', 'key') + antigravity.PRIVATE  # `key` only lets ranking pair copies of one model
-    shown = {key: value for key, value in item.items() if key not in hidden}
-    if item['path'] == antigravity.PATH:
-        shown.update(model=antigravity.target(item, item['effort']), effort_in_id=True)
-    return shown
+    return {key: value for key, value in item.items() if key not in hidden}
 
 
 def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled):

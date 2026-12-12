@@ -1,4 +1,4 @@
-"""OpenCode selected-account identity for the five OpenCode subscription paths (Claude, ChatGPT, Go, Google, Antigravity).
+"""Selected-account identity for the five subscription paths (Claude, ChatGPT, Go, Google, Antigravity via agy acp).
 
 LocalSource selects it by exact path only. One bounded `opencode api --standalone GET /api/credential` reads the
 selected connections. Go also reads `GET /api/provider` on a private server after its catalog is ready.
@@ -54,7 +54,7 @@ from runtime.accounts import opencode_credentials as credentials
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
              go='opencode-go-subscription', google='opencode-google-subscription', antigravity=antigravity.PATH)
 POOLS = dict(claude='claude-subscription', chatgpt='chatgpt-subscription', go='opencode-go-subscription',
-             google='google-ai-subscription', antigravity='antigravity-subscription')
+             google='google-ai-subscription', antigravity='agy-acp-subscription')
 FAMILIES = tuple(PATHS)
 STORE_FILE = 'opencode-account.json'
 LOCK = 'opencode-account'
@@ -76,7 +76,7 @@ LAUNCH_FLAGS = dict(OPENCODE_DISABLE_AUTOUPDATE='1', OPENCODE_DISABLE_MODELS_FET
                     OPENCODE_DISABLE_PROJECT_CONFIG='1')
 REFUSED = ('opencode_claude_unsupported', 'opencode_chatgpt_unsupported', 'opencode_go_unsupported',
            'opencode_go_workspace_mismatch', 'opencode_google_unsupported',
-           'opencode_antigravity_unsupported')  # refusal or change: continuity ends
+           'agy_unavailable')  # refusal or change: continuity ends
 REASONS = ('reader_busy', 'opencode_unavailable', 'opencode_exited', 'opencode_timeout', 'opencode_output_invalid',
            'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_go_provider_unlisted', *REFUSED,
            'observation_store_unsafe', 'observation_store_invalid')
@@ -455,8 +455,7 @@ def ranking_meters(settings_path, route, now, *, marker):
     if name == 'claude':
         return claude_usage.ranking_meters(settings_path, route, now, native=record.get('native'))
     if name == 'antigravity':
-        pool = antigravity.read_pool(antigravity.accounts_path(os.environ))
-        return agy.meters(part.get(agy.FIELD), record, pool, route, now) or antigravity.meters(pool, route, now)
+        return agy.meters(part.get(agy.FIELD), record, route, now)
     if name == 'chatgpt':  # only the Codex batch stored for this binding; never a Go-shaped field
         usage = _usage(part, record)
         return usage_balance.batch_meters(usage.get('ranking'), now=now,
@@ -728,10 +727,11 @@ def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, ea
     if name == 'antigravity':
         if route.get('pool') != POOLS[name]:
             return None, None
-        found = _account(settings_path, name, now)
+        part = _part(observations._read(_store(settings_path)), name) if settings_path is not None else {}
+        found = _complete(part, now)
         if producer is not None and (found is None or _producer(name, found) != producer):
             return BILLING_UNVERIFIED, None
-        return antigravity.gate(antigravity.read_pool(antigravity.accounts_path(os.environ)), route, now)
+        return agy.gate(part, found, route, now, earliest=earliest)
     if name == 'chatgpt':
         found = _account(settings_path, name, now)
         if producer is not None and (found is None or _producer(name, found) != producer):
@@ -840,15 +840,14 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
         return credentials.chatgpt(rows), {}
     if name == 'google':
         return credentials.google(rows), {}
-    if name == 'antigravity':
-        return credentials.antigravity(rows), {}
     found = credentials.console(rows)
     observed.append(_go_key(found))
     supported = _go(found, _api(command, PROVIDER, environ, deadline))
     return observed[0], dict(go_usage=supported, usage_key=found[0]['value']['key'] if supported else None)
 
 
-def refresh(settings_path, *, families=FAMILIES, force=False, command=None, environ=None, timeout=TIMEOUT, need=()):
+def refresh(settings_path, *, families=FAMILIES, force=False, command=None, environ=None, timeout=TIMEOUT, need=(),
+            agy_command=None):
     """At most one bounded credential read (and Go's provider read) for the wanted families that are not current.
 
     Returns `{state, reason, families}` with fixed reasons only. An observed refusal ends that family's continuity;
@@ -886,21 +885,32 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
             for name in wanted:
                 _transition(settings_path, name, lambda part, name=name: continuity._fence(part, held[name]))
             deadline = time.monotonic() + timeout
-            try:
-                command = command or default_command(environ)
-                answer = _api(command, CREDENTIAL, environ, deadline)
-                rows = answer.get('data') if type(answer) is dict else None
-                if type(rows) is not list:
-                    raise ReadError('opencode_credential_invalid')
-            except (ReadError, OSError, ValueError) as error:
-                reason = str(error) if str(error) in REASONS else 'observation_store_invalid'
-                for name in wanted:
-                    _transition(settings_path, name, lambda part, name=name: dict(
-                        continuity._settle(part, held[name]), failure=dict(at=int(time.time()), reason=reason)))
-                return dict(state='failed', reason=reason, families={name: reason for name in wanted})
+            opencode_wanted = tuple(name for name in wanted if name != 'antigravity')
             outcome = {'go': 'reader_busy'} if go_busy else {}
-            for name in wanted:
-                outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline)
+            if opencode_wanted:
+                try:
+                    command = command or default_command(environ)
+                    answer = _api(command, CREDENTIAL, environ, deadline)
+                    rows = answer.get('data') if type(answer) is dict else None
+                    if type(rows) is not list:
+                        raise ReadError('opencode_credential_invalid')
+                except (ReadError, OSError, ValueError) as error:
+                    reason = str(error) if str(error) in REASONS else 'observation_store_invalid'
+                    for name in opencode_wanted:
+                        _transition(settings_path, name, lambda part, name=name: dict(
+                            continuity._settle(part, held[name]), failure=dict(at=int(time.time()), reason=reason)))
+                        outcome[name] = reason
+                    if 'antigravity' not in wanted:
+                        return dict(state='failed', reason=reason, families=outcome)
+                else:
+                    for name in opencode_wanted:
+                        outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline)
+            if 'antigravity' in wanted:
+                outcome['antigravity'] = agy.record_account(settings_path, held['antigravity'], environ, deadline,
+                                                            agy_command=agy_command)
+            if all(outcome.get(name) for name in wanted) and len(wanted) == 1 and not go_busy:
+                only = outcome[wanted[0]]
+                return dict(state='failed', reason=only, families=outcome)
             return dict(state='stored' if not any(outcome.values()) else 'partial', reason=None, families=outcome)
     except (ReadError, OSError, ValueError) as error:
         reason = str(error) if str(error) in REASONS else 'observation_store_invalid'

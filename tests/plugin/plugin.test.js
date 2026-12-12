@@ -69,7 +69,7 @@ test("registers onboarding and keeps the native tool and existing context untouc
   await plugin.setup(h.ctx)
   assert.equal(plugin.id, "vibe-workflow")
   assert.deepEqual([...h.tools.keys()], ["subagent", "smart_router_select", "smart_router_feedback",
-    "vibe_workflow_onboard", "vibe_council_roster"])
+    "agy_subagent", "vibe_workflow_onboard", "vibe_council_roster"])
   assert.equal(h.tools.get("subagent"), original)
   assert.deepEqual([...h.hooks.keys()], ["context", "http.response"])
   assert.deepEqual(h.hookOptionsList("http.response"), [{ providerID: "openai" }, { providerID: "google-ai-plan" }])
@@ -231,7 +231,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -282,26 +282,30 @@ print(Path("answer.json").read_text())
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("modelRef keeps a concrete id when effort_in_id", async () => {
+test("modelRef sets runner agy_subagent for agy-acp picks and keeps standard model_ref", async () => {
   const f = await fixture(`from pathlib import Path
 print(Path("answer.json").read_text())
 `)
   try {
     await writeFile(join(f.root, "answer.json"), JSON.stringify({
       state: "selected", reason: null,
-      route: { provider: "google", model: "antigravity-claude-opus-5-5-high", effort: "high", effort_in_id: true },
+      route: { provider: "agy-acp", model: "gemini-4-neon", effort: "high" },
       alternatives: [{ provider: "p", model: "m", effort: "high" }],
       admission: false, reservation: false, spend_permit: false,
     }))
     const answer = JSON.parse((await f.execute()).content)
-    assert.equal(answer.route.model_ref, "google/antigravity-claude-opus-5-5-high")
+    assert.equal(answer.route.model_ref, "agy-acp/gemini-4-neon#high")
+    assert.equal(answer.route.runner, "agy_subagent")
     assert.equal(answer.alternatives[0].model_ref, "p/m#high")
+    assert.equal(answer.alternatives[0].runner, undefined)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
 test("makeRoutable needs a rule for the provider and, when the rule names one, a matching model prefix", async () => {
-  const routable = makeRoutable([{ provider: "google", model_prefix: "antigravity-" }, { provider: "openai" }])
-  assert.equal(routable("google", "antigravity-gemini-4-neon-high"), true)
+  const routable = makeRoutable([{ provider: "scoped", model_prefix: "plan-" }, { provider: "agy-acp" }, { provider: "openai" }])
+  assert.equal(routable("scoped", "plan-x"), true)
+  assert.equal(routable("scoped", "x"), false)
+  assert.equal(routable("agy-acp", "gemini-4-neon"), true)
   assert.equal(routable("google", "gemini-4-neon"), false)
   assert.equal(routable("openai", "gpt-x"), true)
   assert.equal(routable("unknown", "x"), false)
@@ -931,7 +935,7 @@ test("the tool describes its input and rubric", async () => {
   assert.equal(tool.input.properties.task.properties.context_tokens.minimum, 0)
   assert.match(tool.description, /files: 1-2 \| 3\+ \| cross-system/)
   assert.ok(tool.description.length < 2048)
-  assert.match(tool.description, /Pass a pick's model_ref as the subagent tool's model\./)
+  assert.match(tool.description, /Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model\./)
   assert.match(tool.description, /critical = a mistake could lose real money/)
   assert.match(tool.description, /cross-system = changes in more than one repository or deployed service that must stay compatible with each other/)
   assert.match(tool.description, /To review a design or plan, use work_kind planning/)
@@ -1434,8 +1438,10 @@ const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subage
   "active skill name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this " +
   "session's provider. Otherwise leave it unset."
 const ROUTER_NOTE = "Smart Router is on: when no exact model is named, consult smart_router_select first, describing " +
-  "the task by its facts: files, spec, risk. If it has no recommendation, show its notice in chat when present. Do not " +
-  "retry automatically or override a native denial; routing grants no launch or spending authority."
+  "the task by its facts: files, spec, risk. Dispatch picks with runner `agy_subagent` via `agy_subagent` (set " +
+  "`read_only: true` for reviews or exploration); dispatch others via `subagent`. If it has no recommendation, show " +
+  "its notice in chat when present. Do not retry automatically or override a native denial; routing grants no launch " +
+  "or spending authority."
 const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${MODEL_NOTE} ${ROUTER_NOTE}`
 const NEVER = "NEVER set this unless the user explicitly asks for a particular model or variant."
 const schema = () => ({ subagent: { description: "Spawns an agent in a child session.", input: { type: "object",
@@ -2966,14 +2972,14 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("models() sends only routable google models", async () => {
+test("models() drops plain google models and merges local agy-acp models", async () => {
   const f = await fixture(selected, listed(
-    info({ id: "antigravity-gemini-4-neon-high", modelID: "antigravity-gemini-4-neon-high", providerID: "google", variants: [] }),
-    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" })))
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" }),
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan" })))
   try {
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
-    assert.deepEqual(models.map((m) => [m.provider, m.id, m.variants]), [["google", "antigravity-gemini-4-neon-high", []]])
+    assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"]])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -3084,4 +3090,32 @@ test("a request without edit tools reads no session", async (t) => {
   const counted = f.countReads()
   await f.run(f.root, { event: { sessionID: "ses_1", system: [], tools: { bash: { description: "Run." } } } })
   assert.equal(counted(), 0)
+})
+
+test("agy_subagent completion links and marks Smart Router picks ready to rate", async () => {
+  const afterHooks = []
+  const f = await fixture(`from pathlib import Path
+print(Path("answer.json").read_text())
+`, listed(info()), { tool: { hook: async (name, cb) => { if (name === "execute.after") afterHooks.push(cb) } } })
+  try {
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({
+      state: "selected", reason: null, size_group: "short", below_level: false,
+      route: { provider: "agy-acp", model: "gemini-4-neon", effort: "high",
+        catalog_id: { key: "gemini-4-neon", creator: "google", family: "gemini" } },
+      alternatives: [], admission: false, reservation: false, spend_permit: false,
+    }))
+    const picked = JSON.parse((await f.execute(undefined, "ses_agy")).content)
+    assert.equal(picked.route.runner, "agy_subagent")
+    assert.equal(picked.route.model_ref, "agy-acp/gemini-4-neon#high")
+    for (const cb of afterHooks) {
+      await cb({
+        tool: "agy_subagent", status: "completed", sessionID: "ses_agy",
+        input: { prompt: "review", model: picked.route.model_ref, read_only: true },
+        result: { content: JSON.stringify({ status: "completed", session_id: "agy-1", model_ref: picked.route.model_ref, reply: "ok" }) },
+      })
+    }
+    const model = { description: "The model." }
+    await f.h.hooks.get("context")({ sessionID: "ses_agy", tools: { subagent: { input: { properties: { model } } } } })
+    assert.match(model.description, new RegExp(`vibe-workflow: ready to rate: ${picked.pick_id} \\(agy-acp/gemini-4-neon, review\\)`))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

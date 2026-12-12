@@ -206,7 +206,7 @@ class HomeTest(unittest.TestCase):
     def test_home_plans(self):
         self.assertEqual(routing.HOME, {'anthropic': 'opencode-claude-subscription',
                                         'openai': 'opencode-chatgpt-subscription',
-                                        'google': 'opencode-antigravity-subscription'})
+                                        'google': 'agy-acp-subscription'})
 
 
 class SeatsTest(unittest.TestCase):

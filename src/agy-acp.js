@@ -1,0 +1,583 @@
+// Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
+import { spawn } from "node:child_process"
+import { accessSync, constants, statSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
+
+export const PROVIDER = "agy-acp"
+export const RUNNER = "agy_subagent"
+
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+const ENV_ALLOWLIST = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR"]
+const MODELS_TIMEOUT_MS = 5000
+const MODELS_TTL_MS = 10 * 60 * 1000
+const MODELS_MAX_BYTES = 256 * 1024
+const RPC_INIT_TIMEOUT_MS = 15000
+const PROMPT_TIMEOUT_MS = 10 * 60 * 1000
+const MAX_LINE_BYTES = 1024 * 1024
+const MAX_REPLY_BYTES = 256 * 1024
+const MAX_SESSIONS = 64
+
+const READ_ONLY_ALLOW_KIND = /^(?:read|search|grep|find|list|glob|view|inspect|fetch_docs)$/i
+const READ_ONLY_ALLOW_NAME = /^(?:read_file|view_file|view_file_outline|view_code_item|list_dir|find_by_name|grep_search|glob|search|ls|stat)$/i
+const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser)$/i
+const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_rsa|id_ed25519|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
+const QUOTA_ERROR = /(?:RESOURCE_EXHAUSTED|\b429\b|quota[ _-]?exhausted|rate[ _-]?limit)/i
+const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
+
+function absolutePath(raw) {
+  if (typeof raw !== "string") return ""
+  return raw.split(":").filter((entry) => entry && isAbsolute(entry)).join(":")
+}
+
+export function cleanEnv(environ = process.env) {
+  const env = {}
+  for (const key of ENV_ALLOWLIST) {
+    const value = environ?.[key]
+    if (typeof value === "string" && value) env[key] = value
+  }
+  env.PATH = absolutePath(env.PATH)
+  if (env.TMPDIR && !isAbsolute(env.TMPDIR)) delete env.TMPDIR
+  return env
+}
+
+export function findAgy(environ = process.env) {
+  if (environ && Object.hasOwn(environ, "VCW_TEST_HOME")) return null
+  for (const folder of absolutePath(environ?.PATH).split(":")) {
+    if (!folder) continue
+    const candidate = join(folder, "agy")
+    try {
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK)
+        return candidate
+      }
+    } catch {}
+  }
+  return null
+}
+
+export function splitAgyModel(id) {
+  if (typeof id !== "string" || !id) return null
+  const parts = id.split("-")
+  const effort = parts.length > 1 && EFFORTS.includes(parts.at(-1)) ? parts.pop() : null
+  const base = parts.join("-")
+  return base ? { base, effort } : null
+}
+
+export function parseModelRef(model, explicitEffort = null) {
+  if (typeof model !== "string" || !model.trim()) return { base: null, effort: explicitEffort ?? null }
+  let raw = model.trim()
+  if (raw.startsWith(`${PROVIDER}/`)) raw = raw.slice(PROVIDER.length + 1)
+  const hash = raw.indexOf("#")
+  const tagEffort = hash >= 0 ? raw.slice(hash + 1) || null : null
+  const name = hash >= 0 ? raw.slice(0, hash) : raw
+  const split = splitAgyModel(name)
+  const base = split?.base ?? (name || null)
+  const effort = explicitEffort ?? tagEffort ?? split?.effort ?? null
+  return { base, effort: effort && EFFORTS.includes(effort) ? effort : null }
+}
+
+export function groupOf(base) {
+  if (typeof base !== "string") return null
+  if (base.includes("claude") || base.includes("gpt")) return "claude"
+  if (base.includes("gemini")) return "gemini-pro"
+  return null
+}
+
+export function parseAgyModelsOutput(stdout) {
+  if (typeof stdout !== "string" || !stdout) return []
+  const groups = new Map()
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const [id, rawName] = line.split("\t")
+    if (!id || /\s/.test(id) || id.length > 256) continue
+    const split = splitAgyModel(id)
+    if (!split) continue
+    const display = (rawName ?? "").replace(/\s*\([^()]*\)\s*$/, "").trim() || split.base
+    let entry = groups.get(split.base)
+    if (!entry) {
+      entry = { provider: PROVIDER, id: split.base, model: split.base, name: display, variants: new Set(), context: null, released: null }
+      groups.set(split.base, entry)
+    }
+    if (split.effort) entry.variants.add(split.effort)
+  }
+  return [...groups.values()].map((entry) => ({
+    ...entry,
+    variants: EFFORTS.filter((effort) => entry.variants.has(effort)),
+  }))
+}
+
+export function createAgyModels({ env = process.env, command = null, ttlMs = MODELS_TTL_MS, timeoutMs = MODELS_TIMEOUT_MS, now = Date.now } = {}) {
+  let cached = null
+  let expiresAt = 0
+  let inflight = null
+
+  function readOnce() {
+    const cmd = command ?? (() => {
+      const bin = findAgy(env)
+      return bin ? [bin, "models"] : null
+    })()
+    if (!cmd || !cmd.length) return Promise.resolve([])
+    return new Promise((resolve) => {
+      let child, timer, killTimer, size = 0, failed = false, stopping = false, settled = false
+      const chunks = []
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        clearTimeout(killTimer)
+        resolve(value)
+      }
+      const stop = () => {
+        failed = true
+        if (stopping || !child || child.exitCode !== null || child.signalCode !== null) return
+        stopping = true
+        try { child.kill("SIGTERM") } catch {}
+        killTimer = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 2000)
+        killTimer.unref?.()
+      }
+      try {
+        child = spawn(cmd[0], cmd.slice(1), { cwd: "/", env: cleanEnv(env), stdio: ["ignore", "pipe", "ignore"] })
+      } catch { finish([]); return }
+      timer = setTimeout(stop, timeoutMs)
+      timer.unref?.()
+      child.stdout.on("data", (chunk) => {
+        size += chunk.length
+        if (size > MODELS_MAX_BYTES) stop()
+        else chunks.push(chunk)
+      })
+      child.on("error", () => { failed = true; finish([]) })
+      child.on("close", (code) => {
+        if (failed || code !== 0) return finish([])
+        finish(parseAgyModelsOutput(Buffer.concat(chunks).toString("utf8")))
+      })
+    })
+  }
+
+  return {
+    async list() {
+      if (cached !== null && now() < expiresAt) return cached
+      if (!inflight) {
+        inflight = readOnce().then((items) => {
+          cached = items
+          expiresAt = now() + (items.length ? ttlMs : Math.min(ttlMs, 30_000))
+          return items
+        }).finally(() => { inflight = null })
+      }
+      return inflight
+    },
+    clear() { cached = null; expiresAt = 0 },
+  }
+}
+
+function selectOption(options, wantedKinds) {
+  if (!Array.isArray(options)) return null
+  for (const kind of wantedKinds) {
+    const hit = options.find((opt) => opt?.kind === kind && typeof opt.optionId === "string")
+    if (hit) return hit.optionId
+  }
+  return null
+}
+
+function toolCallText(toolCall) {
+  if (!toolCall || typeof toolCall !== "object") return ""
+  const parts = [toolCall.kind, toolCall.title, toolCall.name]
+  if (toolCall.rawInput !== undefined) {
+    try { parts.push(typeof toolCall.rawInput === "string" ? toolCall.rawInput : JSON.stringify(toolCall.rawInput)) } catch {}
+  }
+  if (Array.isArray(toolCall.locations)) {
+    for (const loc of toolCall.locations) {
+      if (typeof loc === "string") parts.push(loc)
+      else if (typeof loc?.path === "string") parts.push(loc.path)
+    }
+  }
+  return parts.filter((value) => typeof value === "string" && value).join(" ")
+}
+
+function tokensOf(text) {
+  if (typeof text !== "string" || !text) return []
+  return text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean)
+}
+
+export function readOnlyAllows(toolCall) {
+  if (!toolCall || typeof toolCall !== "object") return false
+  const kind = typeof toolCall.kind === "string" ? toolCall.kind.trim() : ""
+  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : ""
+  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : ""
+  // Fail closed unless the tool kind or name explicitly matches a read-only inspection tool.
+  const explicitlySafe = READ_ONLY_ALLOW_KIND.test(kind) || READ_ONLY_ALLOW_NAME.test(name)
+  if (!explicitlySafe) return false
+  for (const token of [...tokensOf(kind), ...tokensOf(name), ...tokensOf(title)]) {
+    if (READ_ONLY_DENY_TOKEN.test(token)) return false
+  }
+  const text = toolCallText(toolCall)
+  if (SENSITIVE_PATH.test(text)) return false
+  return true
+}
+
+function extractChunkText(update) {
+  if (!update || typeof update !== "object") return ""
+  const kind = update.sessionUpdate ?? update.type
+  if (kind !== "agent_message_chunk") return ""
+  const content = update.content
+  if (typeof content === "string") return content
+  if (content && typeof content === "object" && !Array.isArray(content)) {
+    return content.type === "text" && typeof content.text === "string" ? content.text : ""
+  }
+  if (Array.isArray(content)) {
+    return content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("")
+  }
+  return ""
+}
+
+function isQuotaError(error) {
+  const text = typeof error === "string" ? error : `${error?.message ?? ""} ${error?.code ?? ""} ${JSON.stringify(error?.data ?? "")}`
+  return QUOTA_ERROR.test(text)
+}
+
+function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
+  let child = null
+  let ready = null
+  let nextId = 1
+  let buffer = ""
+  let closed = false
+  const pending = new Map()
+  const listeners = new Map()
+  const knownSessions = new Set()
+
+  function failAll(reason) {
+    const err = reason instanceof Error ? reason : new Error(String(reason))
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(err)
+    }
+    pending.clear()
+    listeners.clear()
+    knownSessions.clear()
+    child = null
+    ready = null
+  }
+
+  function writeMessage(payload) {
+    if (!child?.stdin?.writable) throw new Error("agy_acp_unavailable")
+    child.stdin.write(`${JSON.stringify(payload)}\n`)
+  }
+
+  function notify(method, params) {
+    try { writeMessage({ jsonrpc: "2.0", method, params }) } catch {}
+  }
+
+  function request(method, params, timeoutMs, onTimeout = null) {
+    return new Promise((resolve, reject) => {
+      if (closed || !child?.stdin?.writable) return reject(new Error("agy_acp_unavailable"))
+      const id = nextId++
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        try { onTimeout?.() } catch {}
+        reject(new Error(`agy_acp_timeout:${method}`))
+      }, timeoutMs)
+      timer.unref?.()
+      pending.set(id, { resolve, reject, timer })
+      try {
+        writeMessage({ jsonrpc: "2.0", id, method, params })
+      } catch (err) {
+        clearTimeout(timer)
+        pending.delete(id)
+        reject(err)
+      }
+    })
+  }
+
+  async function handleServerRequest(msg) {
+    const { id, method, params } = msg
+    if (method === "session/request_permission") {
+      try {
+        const allowed = await onPermission({ readOnly, sessionId: params?.sessionId, toolCall: params?.toolCall })
+        // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
+        const optionId = selectOption(params?.options, allowed ? ["allow_once"] : ["reject_once", "reject_always"])
+        writeMessage({
+          jsonrpc: "2.0",
+          id,
+          result: optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } },
+        })
+      } catch {
+        try { writeMessage({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } }) } catch {}
+      }
+      return
+    }
+    try {
+      writeMessage({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unsupported client method: ${method}` } })
+    } catch {}
+  }
+
+  function handleLine(line) {
+    if (!line.trim()) return
+    let msg
+    try { msg = JSON.parse(line) } catch { return }
+    if (!msg || typeof msg !== "object") return
+    if (typeof msg.method === "string" && msg.id !== undefined) {
+      void handleServerRequest(msg)
+      return
+    }
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const entry = pending.get(msg.id)
+      pending.delete(msg.id)
+      clearTimeout(entry.timer)
+      if (msg.error) {
+        const err = new Error(msg.error.message || "agy_acp_error")
+        err.code = msg.error.code
+        err.data = msg.error.data
+        entry.reject(err)
+      } else {
+        entry.resolve(msg.result)
+      }
+      return
+    }
+    if (msg.method === "session/update" && typeof msg.params?.sessionId === "string") {
+      const fn = listeners.get(msg.params.sessionId)
+      if (fn) fn(msg.params.update)
+    }
+  }
+
+  function ensureReady() {
+    if (closed) return Promise.reject(new Error("agy_acp_closed"))
+    if (ready) return ready
+    ready = (async () => {
+      const args = [...cmd.slice(1), ...(readOnly ? ["--sandbox"] : [])]
+      const proc = spawn(cmd[0], args, { cwd: "/", env: cleanEnv(env), stdio: ["pipe", "pipe", "ignore"] })
+      child = proc
+      buffer = ""
+      proc.stdin.on("error", () => {})
+      proc.stdout.setEncoding("utf8")
+      proc.stdout.on("data", (chunk) => {
+        if (proc !== child) return
+        buffer += chunk
+        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
+          stop()
+          failAll(new Error("agy_acp_output_too_large"))
+          return
+        }
+        let nl
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl)
+          buffer = buffer.slice(nl + 1)
+          handleLine(line)
+        }
+      })
+      proc.on("error", (err) => { if (proc === child) failAll(err) })
+      proc.on("close", () => { if (proc === child) failAll(new Error("agy_acp_exited")) })
+      await request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: "vibe-workflow", version: "1" },
+      }, initTimeoutMs)
+    })().catch((err) => {
+      stop()
+      failAll(err)
+      throw err
+    })
+    return ready
+  }
+
+  function rememberSession(sessionId) {
+    knownSessions.delete(sessionId)
+    knownSessions.add(sessionId)
+    if (knownSessions.size > MAX_SESSIONS) knownSessions.delete(knownSessions.values().next().value)
+  }
+
+  function stop() {
+    const proc = child
+    child = null
+    ready = null
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
+    try { proc.stdin?.end() } catch {}
+    try { proc.kill("SIGTERM") } catch {}
+    const killTimer = setTimeout(() => { try { proc.kill("SIGKILL") } catch {} }, 2000)
+    killTimer.unref?.()
+  }
+
+  return {
+    ensureReady,
+    request,
+    notify,
+    hasSession: (id) => knownSessions.has(id),
+    rememberSession,
+    listen(sessionId, fn) {
+      listeners.set(sessionId, fn)
+      return () => { if (listeners.get(sessionId) === fn) listeners.delete(sessionId) }
+    },
+    close() {
+      closed = true
+      stop()
+      failAll(new Error("agy_acp_closed"))
+    },
+  }
+}
+
+export function createAgySubagent({
+  env = process.env,
+  command = null,
+  initTimeoutMs = RPC_INIT_TIMEOUT_MS,
+  promptTimeoutMs = PROMPT_TIMEOUT_MS,
+  permission = null,
+  onQuotaError = null,
+  primaryNote = null,
+  creativeTimNote = null,
+} = {}) {
+  const workers = new Map() // readOnly boolean -> worker
+  const sessionParents = new Map() // agySessionId -> OpenCode sessionID
+  let closed = false
+
+  function resolveCommand() {
+    if (command) return command
+    const bin = findAgy(env)
+    return bin ? [bin, "acp", "--stdio", "--process-per-session"] : null
+  }
+
+  function workerFor(readOnly) {
+    const existing = workers.get(readOnly)
+    if (existing) return existing
+    const cmd = resolveCommand()
+    if (!cmd) return null
+    const worker = createWorker({
+      cmd,
+      env,
+      readOnly,
+      initTimeoutMs,
+      onPermission: async ({ readOnly: ro, sessionId, toolCall }) => {
+        if (ro) return readOnlyAllows(toolCall)
+        if (typeof permission === "function") {
+          try {
+            return (await permission({ sessionID: sessionParents.get(sessionId) ?? null, toolCall })) !== false
+          } catch { return false }
+        }
+        return !SENSITIVE_PATH.test(toolCallText(toolCall))
+      },
+    })
+    workers.set(readOnly, worker)
+    return worker
+  }
+
+  async function run(input, context = {}) {
+    if (closed) return { status: "error", error: "agy_acp_closed" }
+    const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : ""
+    if (!prompt || Buffer.byteLength(prompt) > 65536) return { status: "error", error: "invalid_prompt" }
+    const hasCwd = input?.cwd !== undefined && input?.cwd !== null
+    if (hasCwd && (typeof input.cwd !== "string" || !isAbsolute(input.cwd))) {
+      return { status: "error", error: "invalid_cwd" }
+    }
+    const cwd = hasCwd ? input.cwd : context.directory
+    if (typeof cwd !== "string" || !isAbsolute(cwd) || SENSITIVE_PATH.test(cwd)) {
+      return { status: "error", error: "invalid_cwd" }
+    }
+    const readOnly = input?.read_only === true
+    const { base, effort } = parseModelRef(input?.model, input?.effort ?? null)
+    const modelRef = base ? `${PROVIDER}/${base}${effort ? `#${effort}` : ""}` : null
+    const worker = workerFor(readOnly)
+    if (!worker) return { status: "unavailable", error: "agy_unavailable", model_ref: modelRef }
+
+    let sessionId = typeof input?.session_id === "string" && input.session_id.trim() ? input.session_id.trim() : null
+    let effectivePrompt = prompt
+    if (!readOnly && !sessionId) {
+      const notes = []
+      if (typeof primaryNote === "function") {
+        try {
+          const note = await primaryNote(context.sessionID, cwd)
+          if (note) notes.push(note)
+        } catch {}
+      }
+      if (typeof creativeTimNote === "function" && UI_HINT.test(prompt)) {
+        try {
+          const note = await creativeTimNote()
+          if (note) notes.push(note)
+        } catch {}
+      }
+      if (notes.length) effectivePrompt = `${notes.join("\n\n")}\n\n${prompt}`
+    }
+
+    try {
+      await worker.ensureReady()
+      if (sessionId) {
+        if (!worker.hasSession(sessionId)) {
+          await worker.request("session/load", { sessionId, cwd, mcpServers: [] }, initTimeoutMs)
+          worker.rememberSession(sessionId)
+        }
+      } else {
+        const created = await worker.request("session/new", { cwd, mcpServers: [] }, initTimeoutMs)
+        sessionId = created?.sessionId
+        if (typeof sessionId !== "string" || !sessionId) throw new Error("agy_acp_session_failed")
+        worker.rememberSession(sessionId)
+      }
+      if (typeof context.sessionID === "string") {
+        sessionParents.set(sessionId, context.sessionID)
+        if (sessionParents.size > MAX_SESSIONS) sessionParents.delete(sessionParents.keys().next().value)
+      }
+      if (base) {
+        await worker.request("session/set_config_option", { sessionId, configId: "model", value: base }, initTimeoutMs)
+      }
+      if (effort) {
+        await worker.request("session/set_config_option", { sessionId, configId: "thought_level", value: effort }, initTimeoutMs)
+      }
+      await worker.request("session/set_config_option", {
+        sessionId,
+        configId: "mode",
+        value: readOnly ? "plan" : typeof permission === "function" ? "default" : "accept-edits",
+      }, initTimeoutMs)
+
+      const chunks = []
+      let replyBytes = 0
+      const unlisten = worker.listen(sessionId, (update) => {
+        const text = extractChunkText(update)
+        if (!text) return
+        const bytes = Buffer.byteLength(text)
+        if (replyBytes + bytes <= MAX_REPLY_BYTES) {
+          chunks.push(text)
+          replyBytes += bytes
+        }
+      })
+      const onAbort = () => worker.notify("session/cancel", { sessionId })
+      context.signal?.addEventListener?.("abort", onAbort, { once: true })
+      try {
+        if (context.signal?.aborted) {
+          onAbort()
+          return { status: "cancelled", session_id: sessionId, model_ref: modelRef }
+        }
+        const result = await worker.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: effectivePrompt }],
+        }, promptTimeoutMs, onAbort)
+        const stopReason = result?.stopReason ?? "end_turn"
+        return {
+          status: context.signal?.aborted || stopReason === "cancelled" ? "cancelled" : "completed",
+          session_id: sessionId,
+          model_ref: modelRef,
+          stop_reason: stopReason,
+          reply: chunks.join(""),
+        }
+      } finally {
+        unlisten()
+        context.signal?.removeEventListener?.("abort", onAbort)
+      }
+    } catch (error) {
+      if (context.signal?.aborted) return { status: "cancelled", session_id: sessionId, model_ref: modelRef }
+      if (isQuotaError(error)) {
+        const group = groupOf(base)
+        if (typeof onQuotaError === "function") {
+          try { onQuotaError({ group, model: base }) } catch {}
+        }
+        return { status: "quota_exhausted", session_id: sessionId, model_ref: modelRef, error: error.message }
+      }
+      return { status: "error", session_id: sessionId, model_ref: modelRef, error: error?.message ?? "agy_acp_failed" }
+    }
+  }
+
+  return {
+    run,
+    close() {
+      closed = true
+      for (const worker of workers.values()) worker.close()
+      workers.clear()
+      sessionParents.clear()
+    },
+  }
+}

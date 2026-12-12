@@ -1749,35 +1749,30 @@ class MovingClockTest(unittest.TestCase):
         self.assertEqual(result["route"]["route"], CHATGPT_ROUTE)
 
 
-class PluginStore:
-    """A proved Antigravity login in the real local account store and the plugin's accounts file, at the fixed clock."""
-    def plugin_home(self):
-        self.config = self.root / "config"
-        self.config.mkdir()
-        for patch in (mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(self.config)}),
-                      mock.patch("time.time", return_value=NOW)):
-            patch.start()
-            self.addCleanup(patch.stop)
+class AgyStore:
+    """A proved `agy` login in the real local account store at the fixed clock."""
+    def agy_home(self):
+        patch = mock.patch("time.time", return_value=NOW)
+        patch.start()
+        self.addCleanup(patch.stop)
 
-    def sign_in(self, account_id):
-        """`(command, environ)` for a synthetic `opencode` reader that answers one Antigravity credential."""
-        fixture = self.root / "credential.json"
-        row = dict(id="invented-antigravity", integrationID="google", active=True,
-                   value=dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL",
-                              refresh="REFRESH-SENTINEL", metadata=dict(antigravityAccountId=account_id)))
-        fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
-                                           answers={"/api/credential": dict(data=[row])})))
-        command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(fixture)]
-        return command, dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+    def agy_usage_cmd(self, *, gemini=0.8, claude=0.8, gemini_reset=NOW + 3600, claude_reset=NOW + 7200):
+        payload = dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[
+            dict(buckets=[
+                dict(id="gemini-5h", window="5h", remaining_fraction=gemini, reset_time=iso(gemini_reset)),
+                dict(id="gemini-weekly", window="weekly", remaining_fraction=max(gemini, 0.5), reset_time=iso(NOW + 172800)),
+                dict(id="3p-5h", window="5h", remaining_fraction=claude, reset_time=iso(claude_reset)),
+                dict(id="3p-weekly", window="weekly", remaining_fraction=max(claude, 0.5), reset_time=iso(NOW + 172800)),
+            ])])))
+        script = self.root / "fake_agy.py"
+        script.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(payload)) + ")\n")
+        script.chmod(0o700)
+        return [str(script)], dict(PATH="/usr/bin:/bin", HOME=str(self.root))
 
-    def prove(self, account_id="ACCOUNT-1", force=False):
-        command, environ = self.sign_in(account_id)
+    def prove(self, force=False, **usage_kwargs):
+        command, environ = self.agy_usage_cmd(**usage_kwargs)
         return opencode_account.refresh(self.root / "router.json", families=("antigravity",), force=force,
-                                        command=command, environ=environ)["state"]
-
-    def accounts(self, *records):
-        (self.config / "antigravity-accounts.json").write_text(json.dumps(dict(version=4, activeIndex=0,
-                                                                              accounts=list(records))))
+                                        environ=environ, agy_command=command)["state"]
 
 
 class Beside(routing_observations.LocalSource):
@@ -1801,7 +1796,7 @@ class Beside(routing_observations.LocalSource):
         return super().usage_refresh_due(route, now)
 
 
-class UsageRefreshTest(PluginStore, unittest.TestCase):
+class UsageRefreshTest(AgyStore, unittest.TestCase):
     """`usage_refresh` names the plans whose usage read is due, only for the group that could actually be balanced."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1823,7 +1818,7 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
 
     def copies(self):
         """The Claude plan's and the Antigravity pool's copy of one model."""
-        return [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("antigravity-claude-opus-5-5-high")]
+        return [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
 
     def test_the_hint_decides_the_order_and_a_reset_is_never_imputed(self):
         without = self.select(Due(self.weekly))
@@ -1954,7 +1949,7 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("anthropic/claude-sonnet-5-5", 10, 4, 20, 60),
                    ("openai/gpt-6-2-sol", 10, 4, 20, 60), ("openai/gpt-6-2-terra", 10, 4, 20, 60),
                    ("google/gemini-4-neon", 10, 4, 20, 60))
-        models = [*self.copies(), *ag_models("antigravity-claude-sonnet-5-5-high"),
+        models = [*self.copies(), *ag_models("claude-sonnet-5-5-high"),
                   model("openai", "gpt-6-2-sol", released=0), model("openai", "gpt-6-2-terra", released=0)]
         source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
         result = self.select(source, models=models, raw=raw)
@@ -1963,69 +1958,43 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         self.assertEqual(sorted(routing_paths.path_of(route) for route in source.due_reads),
                          [AG_PATH, "opencode-chatgpt-subscription"])
 
-    def test_antigravity_demand_needs_one_plugin_account(self):
-        self.plugin_home()
+    def test_antigravity_demand_asks_when_due_against_another_plan(self):
+        from runtime.plans.antigravity import agy
+        self.agy_home()
         self.assertEqual(self.prove(), "stored")
-        account = pool_account("claude", 0.8, NOW + 7200)
-        self.accounts(account)
+        opencode_account._transition(self.root / "router.json", "antigravity", lambda part: {agy.FIELD: None})
         one = Beside(self.root / "router.json")
         result = self.select(one, models=self.copies(), raw=TIE_BODY)
         self.assertEqual((result["route"]["route"], result["usage_refresh"]), (CLAUDE_OPUS, ["antigravity"]))
         self.assertEqual(one.due_reads, [AG_OPUS])
         alone = Beside(self.root / "router.json")  # an Antigravity-only roster has nothing to be balanced against
-        models = ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high")
+        models = ag_models("claude-opus-5-5-high", "claude-sonnet-5-5-high")
         self.assertNotIn("usage_refresh", self.select(alone, models=models, raw=TIE_BODY))
         self.assertEqual(alone.due_reads, [])
-        self.accounts(account, account)  # the plugin rotates between two accounts; the read would see only one
-        two = Beside(self.root / "router.json")
-        result = self.select(two, models=self.copies(), raw=TIE_BODY)
-        self.assertEqual(result["route"]["route"], CLAUDE_OPUS)
-        self.assertNotIn("usage_refresh", result)
-        self.assertEqual(two.due_reads, [AG_OPUS])
-
-    def test_flash_never_asks(self):
-        self.plugin_home()
-        self.assertEqual(self.prove(), "stored")
-        self.accounts(pool_account("gemini-flash", 0.8, NOW + 7200))
-        # The flash route is the cheapest, so it leads the group; the other two cost 8, within 15/8 of its 6.
-        raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-flash", 10, 3, 15, 60))
-        flash = AG_PATH + ":antigravity-gemini-4-flash"
-        claude = model("claude-agent", "claude-opus-5-5", released=0)
-        alone = Beside(self.root / "router.json")
-        result = self.select(alone, models=[claude, *ag_models("antigravity-gemini-4-flash-high")], raw=raw)
-        self.assertEqual(result["route"]["route"], flash)
-        self.assertNotIn("usage_refresh", result)
-        self.assertEqual(alone.due_reads, [flash])
-        ahead = Beside(self.root / "router.json")
-        result = self.select(ahead, raw=raw, models=[
-            claude, *ag_models("antigravity-gemini-4-flash-high", "antigravity-claude-opus-5-5-high")])
-        self.assertEqual((result["route"]["route"], result["usage_refresh"]), (flash, ["antigravity"]))
-        self.assertEqual(ahead.due_reads, [flash, AG_OPUS])  # the supported route after it still asks
 
     def test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-neon", 10, 4, 20, 60),
                    ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: in band, carbon first
-        for first, plan, pool in (("google", "gemini-4-carbon", "antigravity-gemini-4-neon-high"),
-                                  ("antigravity", "gemini-4-neon", "antigravity-gemini-4-carbon-high")):
+        for first, plan, pool in (("opencode-google-subscription", "gemini-4-carbon", "gemini-4-neon-high"),
+                                  (AG_PATH, "gemini-4-neon", "gemini-4-carbon-high")):
             with self.subTest(first=first):
                 source = Due()
                 result = self.select(source, raw=raw, models=[model("google-ai-plan", plan, released=0),
                                                               *ag_models(pool)])
                 picks = [routing_paths.path_of(item["route"]) for item in [result["route"], *result["alternatives"]]]
-                self.assertEqual(picks, [f"opencode-{first}-subscription",
-                                         "opencode-antigravity-subscription" if first == "google"
+                self.assertEqual(picks, [first, AG_PATH if first == "opencode-google-subscription"
                                          else "opencode-google-subscription"])
                 self.assertEqual(result["usage_refresh"], ["antigravity"])
-                self.assertEqual(source.due_reads, [AG_NEON if first == "google" else
-                                                    AG_PATH + ":antigravity-gemini-4-carbon"])
+                self.assertEqual(source.due_reads, [AG_NEON if first == "opencode-google-subscription" else
+                                                    AG_PATH + ":gemini-4-carbon"])
         hints = {AG_NEON: {"5h": fresh(20, 3600, 18000), "7d": fresh(30, 4 * 86400, 604800)}}
         boosted = self.select(Due(hints), raw=raw, models=[
-            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("antigravity-gemini-4-neon-high")])
+            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("gemini-4-neon-high")])
         self.assertEqual(boosted["route"]["route"], AG_NEON)  # 8 / 1.5 < 6
         # A third plan that has a usage score makes the same Antigravity route worth reading again.
         source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
         result = self.select(source, raw=raw, models=[
-            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("antigravity-gemini-4-neon-high"),
+            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("gemini-4-neon-high"),
             model("claude-agent", "claude-opus-5-5", released=0)])
         self.assertEqual(result["usage_refresh"], ["antigravity"])
         self.assertEqual(source.due_reads, [AG_NEON])
@@ -2100,24 +2069,22 @@ class GoogleAiPlanTest(unittest.TestCase):
                          dict(state="refused", reason="self_rating"))
 
 
-AG_PATH = "opencode-antigravity-subscription"
-# Labelled examples of the Antigravity plugin's effort-in-id models; the anchor is 59 (two labs).
+AG_PATH = "agy-acp-subscription"
 AG_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
                ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-hydrogen", 10, 1, 5, 54),
                ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12))
-AG_IDS = ("antigravity-claude-opus-5-5-low", "antigravity-claude-opus-5-5-medium", "antigravity-claude-opus-5-5-high",
-          "antigravity-claude-sonnet-5-5-low", "antigravity-claude-sonnet-5-5-medium",
-          "antigravity-gemini-4-neon-medium", "antigravity-gemini-4-neon-high", "antigravity-gemini-4-neon-xhigh",
-          "antigravity-gemini-4-hydrogen-low", "antigravity-gemini-4-hydrogen-high",
-          "antigravity-gemini-4-hydrogen-tiered-high", "antigravity-gemini-3.5-flash-lite")
+AG_IDS = ("claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+          "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium",
+          "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+          "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "gemini-3.5-flash-lite")
 
 
 def ag_models(*names):
-    return [model("google", name, variants=[], released=0) for name in names or AG_IDS]
+    return [model("agy-acp", name, variants=[], released=0) for name in names or AG_IDS]
 
 
 class AntigravityTest(unittest.TestCase):
-    """`google/antigravity-*` routes: folded per backend model, picked as a concrete id, named by any concrete id."""
+    """`agy-acp` routes: folded per backend model, exposing clean base + effort, named by base or concrete id."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -2135,12 +2102,13 @@ class AntigravityTest(unittest.TestCase):
         alone = self.run_select([plain])
         self.assertEqual((alone["state"], alone["reason"], alone["excluded"]), ("no_selection", "no_models", []))
         self.assertEqual(self.source.calls, [])
-        result = self.run_select([plain, *ag_models("antigravity-gemini-4-neon-high")])
+        result = self.run_select([plain, *ag_models("gemini-4-neon-high")])
         self.assertEqual((result["state"], result["route"]["route"], result["alternatives"], result["excluded"]),
-                         ("selected", AG_PATH + ":antigravity-gemini-4-neon", [], []))
-        self.assertEqual(result["route"]["model"], "antigravity-gemini-4-neon-high")
+                         ("selected", AG_PATH + ":gemini-4-neon", [], []))
+        self.assertEqual((result["route"]["provider"], result["route"]["model"], result["route"]["effort"]),
+                         ("agy-acp", "gemini-4-neon", "high"))
 
-    def test_antigravity_pick_is_concrete(self):
+    def test_antigravity_pick_keeps_base_and_effort(self):
         from runtime.plans.antigravity import route as antigravity
         folded = {item["route"]: item for item in routing_paths.routes(ag_models())}
         for work_kind, level in (("implementation", 1), ("writing", 1), ("planning", 3)):
@@ -2154,47 +2122,39 @@ class AntigravityTest(unittest.TestCase):
                     effort = routing.effort_for(level, route["variants"], work_kind=work_kind)
                     self.assertIn(effort, route["variants"])
                     self.assertEqual((pick["provider"], pick["effort"], pick["model"]),
-                                     ("google", effort, antigravity.target(route, effort)))
-                    self.assertTrue(pick["model"].endswith("-" + effort))
-                    self.assertIs(pick["effort_in_id"], True)
+                                     ("agy-acp", effort, route["model"]))
+                    self.assertNotIn("effort_in_id", pick)
                     self.assertEqual(pick["model_id"], route["model_id"])
                     self.assertFalse(set(antigravity.PRIVATE) & set(pick))
                 self.assertFalse(set(antigravity.PRIVATE) & set(result))
-                self.assertNotIn("tiered", json.dumps(result))
 
-    def test_a_base_without_efforts_is_picked_by_its_only_id(self):
-        result = self.run_select(ag_models("antigravity-gemini-3.5-flash-lite"))
+    def test_a_base_without_efforts_is_picked_with_no_effort(self):
+        result = self.run_select(ag_models("gemini-3.5-flash-lite"))
         self.assertEqual((result["state"], result["below_level"]), ("selected", True))
         pick = result["route"]
-        self.assertEqual((pick["model"], pick["effort"], pick["effort_in_id"], pick["score_source"]),
-                         ("antigravity-gemini-3.5-flash-lite", None, True, "openrouter"))
+        self.assertEqual((pick["model"], pick["effort"], pick["score_source"]),
+                         ("gemini-3.5-flash-lite", None, "openrouter"))
 
-    def test_other_plans_keep_their_model_and_carry_no_effort_in_id(self):
-        result = self.run_select([model("claude-agent", "claude-opus-5-5")])
-        self.assertEqual((result["route"]["model"], result["route"]["effort"]), ("claude-opus-5-5", "high"))
-        self.assertNotIn("effort_in_id", result["route"])
-
-    def test_excluding_concrete_id_excludes_base(self):
-        cases = (("google/antigravity-claude-opus-5-5-high", "claude-opus-5-5"),
-                 ("antigravity-claude-opus-5-5-low", "claude-opus-5-5"),
-                 ("google/antigravity-gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
-                 ("antigravity-gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
-                 ("google/antigravity-gemini-4-hydrogen-low#high", "gemini-4-hydrogen"),
-                 (AG_PATH + ":antigravity-gemini-4-neon", "gemini-4-neon"), ("gemini-4-neon", "gemini-4-neon"))
+    def test_excluding_concrete_or_base_id_excludes_route(self):
+        cases = (("agy-acp/claude-opus-5-5-high", "claude-opus-5-5"),
+                 ("claude-opus-5-5-low", "claude-opus-5-5"),
+                 ("agy-acp/gemini-4-hydrogen-low#high", "gemini-4-hydrogen"),
+                 ("agy-acp/gemini-4-neon#high", "gemini-4-neon"),
+                 (AG_PATH + ":gemini-4-neon", "gemini-4-neon"), ("gemini-4-neon", "gemini-4-neon"))
         for entry, base in cases:
             with self.subTest(entry=entry):
                 result = self.run_select(constraints=dict(excluded_models=[entry]))
-                route = f"{AG_PATH}:antigravity-{base}"
+                route = f"{AG_PATH}:{base}"
                 self.assertEqual(result["state"], "selected")
                 self.assertEqual([item for item in result["excluded"] if item["reason"] == "constraint"],
                                  [dict(route=route, reason="constraint")])
                 self.assertNotIn(route, [item["route"] for item in [result["route"], *result["alternatives"]]])
                 self.assertNotIn("unmatched", result)
-        other = self.run_select(constraints=dict(excluded_models=["openai/antigravity-claude-opus-5-5-high"]))
-        self.assertEqual((other["excluded"], other["unmatched"]), ([], ["openai/antigravity-claude-opus-5-5-high"]))
+        other = self.run_select(constraints=dict(excluded_models=["openai/claude-opus-5-5-high"]))
+        self.assertEqual((other["excluded"], other["unmatched"]), ([], ["openai/claude-opus-5-5-high"]))
 
     def test_concrete_id_identity_is_base(self):
-        sonnet = dict(provider="google", id="antigravity-claude-sonnet-5-5-low")
+        sonnet = dict(provider="agy-acp", id="claude-sonnet-5-5-low")
         for warmed in (False, True):
             with self.subTest(warmed=warmed):
                 if warmed:
@@ -2203,48 +2163,35 @@ class AntigravityTest(unittest.TestCase):
                                  dict(creator="anthropic", key="claude-sonnet-5-5"))
                 self.assertEqual(selector.rater_id(ag_models(sonnet["id"])[0], state_dir=self.root),
                                  dict(creator="anthropic", key="claude-sonnet-5-5"))
-                self.assertEqual(selector.rater_id(None, state_dir=self.root, model=dict(
-                    provider="google", id="antigravity-gemini-4-hydrogen-tiered-high")),
-                    dict(creator="google", key="gemini-4-hydrogen"))
                 for models in ([], ag_models()):
-                    self.assertEqual(selector.review_lab("google/antigravity-claude-opus-5-5-high", models,
+                    self.assertEqual(selector.review_lab("agy-acp/claude-opus-5-5-high", models,
                                                          state_dir=self.root), "anthropic")
-                    self.assertEqual(selector.review_lab("google/antigravity-gemini-4-neon-xhigh", models,
+                    self.assertEqual(selector.review_lab("agy-acp/gemini-4-neon#xhigh", models,
                                                          state_dir=self.root), "google")
 
     def test_a_claude_model_from_this_pool_is_not_an_independent_reviewer_of_the_claude_plan(self):
-        models = ag_models("antigravity-claude-opus-5-5-high", "antigravity-gemini-4-neon-high")
+        models = ag_models("claude-opus-5-5-high", "gemini-4-neon-high")
         result = self.run_select(models, work_kind="review", reviewing="claude-agent/claude-opus-5-5")
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]),
-                         ("antigravity-gemini-4-neon-high", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("gemini-4-neon", True))
         result = self.run_select(models[:1], work_kind="review", reviewing="claude-agent/claude-opus-5-5")
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]),
-                         ("antigravity-claude-opus-5-5-high", False))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("claude-opus-5-5", False))
 
 
 AG_QUOTA_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
                      ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-carbon", 10, 2, 12, 60),
                      ("google/gemini-4-hydrogen", 10, 1, 5, 54))
-AG_QUOTA_MODELS = ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high",
-                            "antigravity-gemini-4-neon-high", "antigravity-gemini-4-carbon-high",
-                            "antigravity-gemini-4-hydrogen-high")
-GEMINI_ROUTES = [AG_PATH + ":antigravity-" + base for base in ("gemini-4-neon", "gemini-4-carbon",
-                                                               "gemini-4-hydrogen")]
+AG_QUOTA_MODELS = ag_models("claude-opus-5-5-high", "claude-sonnet-5-5-high",
+                            "gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high")
+GEMINI_ROUTES = [AG_PATH + ":" + base for base in ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")]
 
 
-def pool_account(group, fraction, reset, updated=NOW - 60):
-    """One enabled plugin account whose cache shows `group` at `fraction`, resetting at `reset`."""
-    return dict(enabled=True, cachedQuota={group: dict(remainingFraction=fraction, resetTime=iso(reset))},
-                cachedQuotaUpdatedAt=updated * 1000)
-
-
-class AntigravityQuotaTest(PluginStore, unittest.TestCase):
-    """The plugin's accounts file gates each quota group, read through the real local account store."""
+class AntigravityQuotaTest(AgyStore, unittest.TestCase):
+    """`agy usage --json` gates each quota group and supplies ranking meters through the real local account store."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.plugin_home()
+        self.agy_home()
 
     def run_select(self, source=None):
         source = routing_observations.LocalSource(self.root / "router.json") if source is None else source
@@ -2254,24 +2201,23 @@ class AntigravityQuotaTest(PluginStore, unittest.TestCase):
     def test_antigravity_group_pause_reports_retry(self):
         self.assertEqual(self.prove(), "stored")
         self.assertEqual(self.run_select()["excluded"], [])
-        self.accounts(pool_account("gemini-pro", 0.05, NOW + 3600))
+        self.assertEqual(self.prove(force=True, gemini=0.0, gemini_reset=NOW + 3600), "stored")
         result = self.run_select()
         self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
                          sorted((route, "quota_exhausted") for route in GEMINI_ROUTES))
         self.assertEqual(result["quota_retry_at"], NOW + 3600)
         self.assertEqual(result["state"], "selected")
-        self.assertTrue(result["route"]["model"].startswith("antigravity-claude-"))
+        self.assertTrue(result["route"]["model"].startswith("claude-"))
 
     def test_antigravity_meters_need_the_proved_account(self):
         source = routing_observations.LocalSource(self.root / "router.json")
         routes = list(routing_paths.routes(AG_QUOTA_MODELS))
-        self.accounts(pool_account("claude", 0.8, NOW + 7200))
-        self.assertEqual(self.prove(), "stored")
+        self.assertEqual(self.prove(claude=0.8, claude_reset=NOW + 7200), "stored")
         kept, _ = routing_observations.eligible(routes, source, NOW)
         opus = next(item for item in kept if item["model_id"] == "claude-opus-5-5")
         meters = source.ranking_meters(copy.deepcopy(opus), NOW)
-        self.assertEqual({key: (value["duration"], value["reset_at"]) for key, value in meters.items()},
-                         {"5h": (18000, NOW + 7200)})
+        self.assertEqual(meters["5h"]["duration"], 18000)
+        self.assertEqual(meters["5h"]["reset_at"], NOW + 7200)
         self.assertEqual(source.ranking_meters(dict(opus, account_marker="other"), NOW), {})
 
     def test_antigravity_changed_login_is_unverified(self):
@@ -2279,21 +2225,20 @@ class AntigravityQuotaTest(PluginStore, unittest.TestCase):
 
         class Stale(routing_observations.LocalSource):
             def billing(self, route, now):
-                # The fact the picker read belongs to an earlier login than the one now stored.
                 return dict(super().billing(route, now), producer="opencode-antigravity:earlier:0")
 
         result = self.run_select(Stale(self.root / "router.json"))
         self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
                          sorted([(route, "billing_unverified") for route in GEMINI_ROUTES] + [
-                             (AG_PATH + ":antigravity-claude-opus-5-5", "billing_unverified"),
-                             (AG_PATH + ":antigravity-claude-sonnet-5-5", "billing_unverified")]))
+                             (AG_PATH + ":claude-opus-5-5", "billing_unverified"),
+                             (AG_PATH + ":claude-sonnet-5-5", "billing_unverified")]))
 
 
 TIE_BODY = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("anthropic/claude-sonnet-5-5", 10, 4, 20, 60),
                 ("google/gemini-4-neon", 10, 4, 20, 60))
 CLAUDE_OPUS = "opencode-claude-subscription:claude-opus-5-5"
-AG_OPUS = AG_PATH + ":antigravity-claude-opus-5-5"
-AG_NEON = AG_PATH + ":antigravity-gemini-4-neon"
+AG_OPUS = AG_PATH + ":claude-opus-5-5"
+AG_NEON = AG_PATH + ":gemini-4-neon"
 GOOGLE_NEON = "opencode-google-subscription:gemini-4-neon"
 
 
@@ -2315,39 +2260,36 @@ class HomePlanTest(unittest.TestCase):
     def test_home_plan_wins_exact_tie(self):
         claude = model("claude-agent", "claude-opus-5-5", released=0)
         gemini = model("google-ai-plan", "gemini-4-neon", released=0)
-        for given in ([claude, *ag_models("antigravity-claude-opus-5-5-high")],
-                      [*ag_models("antigravity-claude-opus-5-5-high"), claude]):
+        for given in ([claude, *ag_models("claude-opus-5-5-high")],
+                      [*ag_models("claude-opus-5-5-high"), claude]):
             with self.subTest(given=[item["id"] for item in given]):
                 self.assertEqual(self.routes(self.select(Facts(), given))[:2], [CLAUDE_OPUS, AG_OPUS])
-        for given in ([gemini, *ag_models("antigravity-gemini-4-neon-high")],
-                      [*ag_models("antigravity-gemini-4-neon-high"), gemini]):
+        for given in ([gemini, *ag_models("gemini-4-neon-high")],
+                      [*ag_models("gemini-4-neon-high"), gemini]):
             with self.subTest(given=[item["id"] for item in given]):
                 self.assertEqual(self.routes(self.select(Facts(), given))[:2], [AG_NEON, GOOGLE_NEON])
-        for item in self.select(Facts(), [claude, *ag_models("antigravity-claude-opus-5-5-high")])["alternatives"]:
+        for item in self.select(Facts(), [claude, *ag_models("claude-opus-5-5-high")])["alternatives"]:
             self.assertNotIn("home", item)
 
     def test_two_different_models_keep_route_name_order(self):
         sonnet = model("claude-agent", "claude-sonnet-5-5", released=0)
-        result = self.select(Facts(), [sonnet, *ag_models("antigravity-claude-opus-5-5-high")])
+        result = self.select(Facts(), [sonnet, *ag_models("claude-opus-5-5-high")])
         self.assertEqual(self.routes(result), [AG_OPUS, "opencode-claude-subscription:claude-sonnet-5-5"])
 
     def test_home_flag_does_not_beat_an_unlike_model(self):
         claude = model("claude-agent", "claude-opus-5-5", released=0)
-        given = [claude, *ag_models("antigravity-claude-opus-5-5-high", "antigravity-claude-sonnet-5-5-high")]
-        # Opus is on both plans, so the Claude plan's copy is home; the Antigravity copy then takes the name-order slot.
+        given = [claude, *ag_models("claude-opus-5-5-high", "claude-sonnet-5-5-high")]
         result = self.select(Facts(), given)
-        self.assertEqual(self.routes(result), [CLAUDE_OPUS, AG_PATH + ":antigravity-claude-sonnet-5-5", AG_OPUS])
+        self.assertEqual(self.routes(result), [CLAUDE_OPUS, AG_PATH + ":claude-sonnet-5-5", AG_OPUS])
         self.assertNotIn("key", result["route"])
-        # With the Antigravity copy out of the pick, the Claude plan's opus is flagged home with no copy to beat: the
-        # unlike Antigravity sonnet keeps its route-name place ahead of it.
-        result = self.select(Facts(), given, constraints=dict(excluded_models=["google/antigravity-claude-opus-5-5-high"]))
-        self.assertEqual(self.routes(result), [AG_PATH + ":antigravity-claude-sonnet-5-5", CLAUDE_OPUS])
+        result = self.select(Facts(), given, constraints=dict(excluded_models=["agy-acp/claude-opus-5-5-high"]))
+        self.assertEqual(self.routes(result), [AG_PATH + ":claude-sonnet-5-5", CLAUDE_OPUS])
 
     def test_google_home_comes_from_the_google_entry(self):
         gemini = model("google-ai-plan", "gemini-4-neon", released=0)
-        given = [gemini, *ag_models("antigravity-gemini-4-neon-high")]
+        given = [gemini, *ag_models("gemini-4-neon-high")]
         self.assertEqual(self.routes(self.select(Facts(), given))[0], AG_NEON)
-        with mock.patch.dict(routing.HOME, google="opencode-google-subscription"):  # a wrong home flips the pick
+        with mock.patch.dict(routing.HOME, google="opencode-google-subscription"):
             self.assertEqual(self.routes(self.select(Facts(), given))[:2], [GOOGLE_NEON, AG_NEON])
 
     def hinted(self, used, left=7200, *, claude=CLAUDE_PLAIN, weekly=None):
@@ -2359,7 +2301,7 @@ class HomePlanTest(unittest.TestCase):
         return Hinted(hints)
 
     def balance(self, source):
-        models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("antigravity-claude-opus-5-5-high")]
+        models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
         return self.select(source, models)
 
     def test_a_small_expiry_lead_keeps_the_home_plan_and_a_step_moves_it(self):

@@ -1,3 +1,4 @@
+import { PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./agy-acp.js"
 import { registerSkill, registerSkillCommand } from "./onboarding.js"
 
 const NO_AUTHORITY = { admission: false, reservation: false, spend_permit: false }
@@ -68,7 +69,8 @@ function pickedRows(answer, list, count) {
       || !(s.creator === null || (typeof s.creator === "string" && CREATOR.test(s.creator)))) return null
     seen.add(`${hit.provider}/${hit.id}`)
     rows.push({ seat: seatName(hit, taken), model: `${hit.provider}/${hit.id}`, name: hit.name ?? null, variant: s.variant,
-      status: "ok", paid_overflow: s.paid_overflow, candidates: [], score: s.score, creator: s.creator })
+      status: "ok", paid_overflow: s.paid_overflow, candidates: [], score: s.score, creator: s.creator,
+      ...(hit.provider === AGY_PROVIDER && { runner: AGY_RUNNER }) })
   }
   return rows
 }
@@ -129,7 +131,8 @@ export function createRoster({ models, check, pick, providers, routable = (provi
       name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] })))
     const rows = request.seats.map((s) => {
       const { provider, id } = split(s.model)
-      const row = { seat: s.seat, model: s.model, name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] }
+      const row = { seat: s.seat, model: s.model, name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [],
+        ...(provider === AGY_PROVIDER && { runner: AGY_RUNNER }) }
       if (!routable(provider, id)) return { row: { ...row, status: "provider_not_on_plan" } }
       const hit = list.find((m) => m.provider === provider && m.id === id)
       if (!hit) return { row: { ...row, status: "unknown_model", candidates: candidates(list, provider, id) } }

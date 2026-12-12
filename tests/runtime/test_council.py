@@ -130,9 +130,9 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual(facts.calls, [("acquire", 2)])
 
     def test_roster_named_efforts_of_one_base(self):
-        low, high = (model("google", f"antigravity-claude-opus-5-5-{effort}", variants=[])
+        low, high = (model("agy-acp", f"claude-opus-5-5-{effort}", variants=[])
                      for effort in ("low", "high"))
-        names = [("google", low["id"]), ("google", high["id"]), ("claude-agent", "opus")]
+        names = [("agy-acp", low["id"]), ("agy-acp", high["id"]), ("claude-agent", "opus")]
         facts = Facts()
         answer = self.roster([low, high, model("claude-agent", "opus")], facts)
         self.assertEqual(answer["state"], "checked")
@@ -151,8 +151,7 @@ class CouncilTest(unittest.TestCase):
         bad = [dict(v=2, models=[one]), dict(v=1, models=[]), dict(v=1, models=[one] * 6),
                dict(v=1, models=[one], extra=1), dict(v=1, models=[model("opencode", "x")]),
                dict(v=1, models=[one, model("opencode", "x")]), dict(v=1), [], dict(v=True, models=[one]),
-               dict(v=1, models=[one, model("google", "gemini-4-neon")]),
-               dict(v=1, models=[one, model("google", "antigravity-x-1-tiered")]), dict(v=1, models=[one, "x"])]
+               dict(v=1, models=[one, model("google", "gemini-4-neon")]), dict(v=1, models=[one, "x"])]
         for request in bad:
             with self.subTest(request=request), self.assertRaises(ValueError):
                 council.roster(request, state_dir=self.state, source=Facts(), now=NOW)
@@ -210,9 +209,8 @@ class PickTest(unittest.TestCase):
                          [("claude-agent", "claude-opus-5-5", "anthropic"), ("openai", "gpt-6-2-sol", "openai"),
                           ("google-ai-plan", "gemini-4-neon", "google")])
 
-    def test_antigravity_seat_is_concrete(self):
+    def test_antigravity_seat_keeps_base_and_variant(self):
         from runtime.plans.antigravity import route as antigravity
-        from runtime.selection import routing
         self.fetch = sel.Fetch(sel.AG_BODY)
         self.models = sel.ag_models()
         self.warm()
@@ -220,20 +218,18 @@ class PickTest(unittest.TestCase):
         self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
         self.assertEqual([(s["provider"], s["id"], s["variant"], s["creator"], s["score"], s["score_source"])
                           for s in answer["seats"]],
-                         [("google", "antigravity-gemini-4-neon-high", None, "google", 62.0, "openrouter"),
-                          ("google", "antigravity-claude-opus-5-5-high", None, "anthropic", 59.0, "openrouter")])
+                         [("agy-acp", "gemini-4-neon", "high", "google", 62.0, "openrouter"),
+                          ("agy-acp", "claude-opus-5-5", "high", "anthropic", 59.0, "openrouter")])
         for seat in answer["seats"]:
-            self.assertTrue(seat["id"].startswith("antigravity-"))
-            self.assertIn(seat["id"].rsplit("-", 1)[1], routing.EFFORTS)
             self.assertFalse(set(antigravity.PRIVATE) & set(seat))
-        self.models = sel.ag_models("antigravity-gemini-3.5-flash-lite")
+        self.models = sel.ag_models("gemini-3.5-flash-lite")
         seat = self.pick(count=1)["seats"][0]
-        self.assertEqual((seat["id"], seat["variant"]), ("antigravity-gemini-3.5-flash-lite", None))
+        self.assertEqual((seat["id"], seat["variant"]), ("gemini-3.5-flash-lite", None))
 
     def test_council_seats_follow_home_plan(self):
         self.fetch = sel.Fetch(sel.TIE_BODY)
         self.models = [sel.model("claude-agent", "claude-opus-5-5", released=0),
-                       *sel.ag_models("antigravity-claude-opus-5-5-high", "antigravity-gemini-4-neon-high"),
+                       *sel.ag_models("claude-opus-5-5-high", "gemini-4-neon-high"),
                        sel.model("google-ai-plan", "gemini-4-neon", released=0)]
         self.warm()
         # Meters that would move a selection to the other plan change nothing for a seat.
@@ -243,7 +239,7 @@ class PickTest(unittest.TestCase):
         answer = self.pick(count=2)
         self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
         self.assertEqual([(s["provider"], s["id"], s["creator"]) for s in answer["seats"]],
-                         [("google", "antigravity-gemini-4-neon-high", "google"),
+                         [("agy-acp", "gemini-4-neon", "google"),
                           ("claude-agent", "claude-opus-5-5", "anthropic")])
         self.assertEqual(self.source.hint_reads, [])
 

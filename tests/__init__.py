@@ -186,8 +186,8 @@ elif not operator:
             os.environ.pop(variable)
 HOME = os.path.realpath(str(Path.home()))
 if not operator:
-    os.environ.pop('OPENCODE_CONFIG_DIR', None)  # the Antigravity accounts file lives there: no test may read one
-    os.environ.pop('XDG_CONFIG_HOME', None)  # the same file lives under $XDG_CONFIG_HOME/opencode when that is set
+    os.environ.pop('OPENCODE_CONFIG_DIR', None)  # keep tests isolated from the operator's OpenCode config directory
+    os.environ.pop('XDG_CONFIG_HOME', None)  # keep tests isolated from user XDG config directories
     previous = {original['HOME'], os.path.realpath(original['HOME'])} if original['HOME'] and not deferred else set()
     rebind(real_homes | previous, HOME)
 if not operator and not getattr(sys, '_vcw_home_guard', False):

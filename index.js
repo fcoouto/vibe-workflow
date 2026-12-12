@@ -10,8 +10,9 @@ import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/o
 import { registerAdvice } from "./src/advice.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
-import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
-import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
+import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { createAgyModels, createAgySubagent, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -54,8 +55,9 @@ const MODEL_NOTE =
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
   "Smart Router is on: when no exact model is named, consult smart_router_select first, describing the task by its " +
-  "facts: files, spec, risk. If it has no recommendation, show its notice in chat when present. Do not retry " +
-  "automatically or override a native denial; routing grants no launch or spending authority."
+  "facts: files, spec, risk. Dispatch picks with runner `agy_subagent` via `agy_subagent` (set `read_only: true` for " +
+  "reviews or exploration); dispatch others via `subagent`. If it has no recommendation, show its notice in chat when " +
+  "present. Do not retry automatically or override a native denial; routing grants no launch or spending authority."
 const MAX_ANSWER_BYTES = 65536 - 2048 // room left for the notice added after the answer
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
@@ -139,13 +141,13 @@ function failureAdvice(answer) {
   return [cause, message]
 }
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
-// A pick whose effort is already in its id (effort_in_id) keeps that id as it is.
+// Picks on `agy-acp` carry `runner: "agy_subagent"` so callers dispatch them through the local `agy acp` tool.
 const modelRef = (pick) => {
   if (!pick || typeof pick !== "object") return pick
-  const { provider, model, effort, effort_in_id: effortInID } = pick
+  const { provider, model, effort } = pick
   if (typeof provider !== "string" || !provider || typeof model !== "string" || !model) return pick
-  const variant = typeof effort === "string" && effort && effortInID !== true ? `#${effort}` : ""
-  return { ...pick, model_ref: `${provider}/${model}${variant}` }
+  const variant = typeof effort === "string" && effort ? `#${effort}` : ""
+  return { ...pick, model_ref: `${provider}/${model}${variant}`, ...(provider === AGY_PROVIDER && { runner: AGY_RUNNER }) }
 }
 function withModelRef(answer) {
   return { ...answer, ...(answer.route !== undefined && { route: modelRef(answer.route) }),
@@ -193,10 +195,24 @@ const definitions = "One request per delegated task. Rate risk by what a mistake
   "an exact plan stays at level 1 unless cross-system; its reviews carry the risk. To review a design or plan, use " +
   "work_kind planning. To review a diff, give the risk and files of the work reviewed, spec exact if it was built from " +
   "an exact plan, otherwise prose."
+const agySubagentInput = {
+  type: "object", additionalProperties: false, required: ["prompt"],
+  properties: {
+    prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
+    model: { type: "string", description: "Model ref from Smart Router or Council (e.g. agy-acp/gemini-4-neon#high)." },
+    effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Optional thinking level override." },
+    read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: runs in sandboxed plan mode and denies writes and sensitive file reads." },
+    cwd: { type: "string", description: "Absolute working directory for the subagent; defaults to this session's directory." },
+    session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
+  },
+}
+const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
+  "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
+  "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
 const description = "Get an advisory provider/model/effort choice. Does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " Pass a pick's model_ref as the subagent tool's model."
+  " Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model."
 
 export default {
   id: "vibe-workflow",
@@ -355,26 +371,39 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
+    const agyModels = createAgyModels({ ...(ctx.options?.agy_models_command && { command: ctx.options.agy_models_command }) })
     async function models() {
-      try {
-        // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
-        const raw = await ctx.model.list()
-        const list = Array.isArray(raw) ? raw : raw?.data
-        return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-          && text(m.id) && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
-          model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
-          variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter(text).slice(0, 32),
-          // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
-          context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
-            : Math.floor(m.time.released / 1000) }))
-      } catch { return [] }
+      const host = (async () => {
+        if (!ctx.model) return []
+        try {
+          // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
+          const raw = await ctx.model.list()
+          const list = Array.isArray(raw) ? raw : raw?.data
+          return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
+            && text(m.id) && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+            model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
+            variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter(text).slice(0, 32),
+            // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
+            context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
+              : Math.floor(m.time.released / 1000) }))
+        } catch { return [] }
+      })()
+      const localAgy = (async () => {
+        try {
+          const list = await agyModels.list()
+          return list.filter((m) => text(m.id) && routable(m.provider, m.id))
+        } catch { return [] }
+      })()
+      const [fromHost, fromAgy] = await Promise.all([host, localAgy])
+      return [...fromHost, ...fromAgy].slice(0, 512)
     }
     async function runRouter(request, { directory, stateDir, signal, operation, allowFetch }) {
       const setup = operation === "check_setup", council = operation === "council", pick = operation === "council_pick"
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
       const googleMark = operation === "google_limit", googleClear = operation === "google_limit_clear"
-      const fallback = () => council || pick || rate || claude || usage ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
+      const agyLimit = operation === "agy_limit"
+      const fallback = () => council || pick || rate || claude || usage || agyLimit ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
       if (closed || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
@@ -398,6 +427,7 @@ export default {
           if (claude) args.push("--claude-limit")
           if (googleMark) args.push("--google-limit")
           if (googleClear) args.push("--google-limit-clear")
+          if (agyLimit) args.push("--agy-limit")
           if (council) args.push("--council-roster")
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
@@ -406,7 +436,7 @@ export default {
         } catch { resolve(fallback()); return }
         active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
-        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear ? 10000
+        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit ? 10000
           : setup ? (allowFetch ? 10000 : 5000) : 60000)
         child.stdin.on("error", stop)
         child.stdout.on("data", (chunk) => {
@@ -422,7 +452,7 @@ export default {
           signal?.removeEventListener("abort", stop)
           try {
             if (failed || code !== 0) throw Error()
-            if (refresh || mark || claude || usage || googleMark || googleClear) return resolve(null)
+            if (refresh || mark || claude || usage || googleMark || googleClear || agyLimit) return resolve(null)
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
             if (setup) {
               if (value.state === "ready" && value.reason === null) return resolve({ state: "ready", reason: null })
@@ -485,23 +515,49 @@ export default {
       }
     })().catch(() => {})
     // A subagent's dispatch links it to the newest open pick for its model, by the book's order; its run's end makes
-    // that pick ready.
+    // that pick ready. Synchronous `agy_subagent` calls are already finished when execute.after runs.
+    const agyResultInfo = (result) => {
+      try {
+        const content = typeof result === "string" ? result : result?.content
+        const raw = typeof content === "string" ? content
+          : Array.isArray(content) ? content.find((part) => typeof part?.text === "string")?.text : null
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : null
+        return parsed?.status === "completed" && typeof parsed.session_id === "string" ? parsed : null
+      } catch { return null }
+    }
     try {
       await ctx.tool.hook("execute.after", async (event) => {
         try {
-          if (closed || event?.tool !== "subagent" || event.status !== "completed") return
-          const sessionID = event.sessionID, model = event.input?.model
+          if (closed || event?.status !== "completed") return
+          const sessionID = event.sessionID
           if (typeof sessionID !== "string") return
-          const child = childSession(event.result)
-          if (!child) return
-          // A dispatch with no model has no candidates, but still counts as the child's latest run.
-          const ref = typeof model === "string" ? model.split("#")[0] : null
-          const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
-            .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
-            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
-              voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
-          // The host puts the child's ID in the tool input only when the caller resumes an existing child.
-          reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
+          if (event.tool === "subagent") {
+            const child = childSession(event.result)
+            if (!child) return
+            const model = event.input?.model
+            // A dispatch with no model has no candidates, but still counts as the child's latest run.
+            const ref = typeof model === "string" ? model.split("#")[0] : null
+            const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
+              .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
+              .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
+                voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+            // The host puts the child's ID in the tool input only when the caller resumes an existing child.
+            reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
+            return
+          }
+          if (event.tool === AGY_RUNNER) {
+            const info = agyResultInfo(event.result)
+            if (!info) return
+            const child = `agy:${info.session_id}`
+            const rawModel = info.model_ref ?? event.input?.model
+            const ref = typeof rawModel === "string" ? rawModel.split("#")[0] : null
+            const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
+              .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
+              .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
+                voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+            reminder.dispatched(sessionID, ref, child, candidates, Boolean(event.input?.session_id?.trim()))
+            reminder.finished(child)
+          }
         } catch {}
       })
     } catch {}
@@ -533,7 +589,7 @@ export default {
           return { content: JSON.stringify({ ...blocked(), state: "no_selection", reason, notice: null }) }
         }
         const { models: _ignored, ...own } = request ?? {}
-        const list = ctx.model ? await models() : []
+        const list = await models()
         let answer = noModels()
         if (!list.length) {
           // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
@@ -690,6 +746,57 @@ export default {
     const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
     const creativeTim = createProjectSettings(directory, "creative_tim_ui", { atProject: true })
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
+    const agySubagent = createAgySubagent({
+      ...(ctx.options?.agy_acp_command && { command: ctx.options.agy_acp_command }),
+      permission: typeof ctx.permission?.assert === "function"
+        ? async ({ sessionID, toolCall }) => {
+          // Fail closed when the caller session cannot be identified.
+          if (!sessionID) return false
+          const locations = Array.isArray(toolCall?.locations)
+            ? toolCall.locations.map((loc) => typeof loc === "string" ? loc : loc?.path).filter((p) => typeof p === "string" && p)
+            : []
+          const label = toolCall?.title ?? toolCall?.name ?? "agy_subagent"
+          await ctx.permission.assert({
+            sessionID,
+            action: toolCall?.kind ?? toolCall?.name ?? "agy_tool",
+            resources: [...new Set([label, ...locations])],
+          })
+          return true
+        } : null,
+      onQuotaError: async ({ group }) => {
+        if (closed) return
+        if ((await inspectRouter()).state !== "on" || closed) return
+        if (group === "claude" || group === "gemini-pro") {
+          runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group },
+            { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
+        }
+      },
+      primaryNote: async (_sessionID, cwd) => {
+        const gw = await gitWorkflow.inspect()
+        if (gw?.state !== "on" || typeof gw.project !== "string") return null
+        const info = await defaultCheckout(cwd)
+        return info?.top === gw.project ? primaryCheckoutNote(gw.project, { subagent: true }) : null
+      },
+      creativeTimNote: async () => (await creativeTimOn()) ? CREATIVE_TIM_FOUNDATION : null,
+    })
+    await ctx.tool.transform((editor) => editor.add({
+      name: AGY_RUNNER,
+      description: agySubagentDescription,
+      input: agySubagentInput,
+      execute: async (request, context = {}) => {
+        let dir = directory
+        if (typeof context.sessionID === "string") {
+          try {
+            const info = await ctx.session?.get?.({ sessionID: context.sessionID })
+            if (typeof info?.location?.directory === "string" && isAbsolute(info.location.directory)) {
+              dir = info.location.directory
+            }
+          } catch {}
+        }
+        const answer = await agySubagent.run(request, { signal: context.signal, sessionID: context.sessionID, directory: dir })
+        return { content: JSON.stringify(answer) }
+      },
+    }))
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
@@ -736,7 +843,7 @@ export default {
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
-    await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], routable,
+    await registerCouncil(ctx, { roster: createRoster({ models, routable,
       check: async (entries, signal) => {
         await googleLimit.settle(signal)
         return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })
@@ -836,6 +943,8 @@ export default {
       closed = true
       subscription.abort()
       googleLimit.close()
+      agySubagent.close()
+      agyModels.clear()
       advice.close()
       titles.close()
       notices.clear()

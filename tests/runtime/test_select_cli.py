@@ -336,6 +336,11 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
         self.assertFalse((self.state / "google-limit.json").exists())
+        agy_ok = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="gemini-pro",
+                                 retry_after_seconds=600)).encode()
+        self.assertEqual(self.run_cli(agy_ok, "--agy-limit").stdout, b'{"state":"unbound"}\n')
+        agy_bad = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="unknown")).encode()
+        self.assertEqual(self.run_cli(agy_bad, "--agy-limit").stdout, b'{"state":"failed"}\n')
 
     def test_malformed_mark_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),

@@ -184,7 +184,7 @@ const UI_NOTES = {
     "[READY]. " + OVERRIDE,
 }
 
-const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creative Tim as its UI foundation. Identity comes from the project: " +
+export const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creative Tim as its UI foundation. Identity comes from the project: " +
   "its DESIGN.md and tokens set colors, fonts and themes, and its named rules (such as \"The ... Rule.\") and approved exceptions win; " +
   "Creative Tim's own brand, such as its orange accent, never applies. Structure comes from Creative Tim: spacing scale, type sizes, " +
   "radius scale, component anatomy, density, states and motion; plain recorded structural values in DESIGN.md or the code describe " +

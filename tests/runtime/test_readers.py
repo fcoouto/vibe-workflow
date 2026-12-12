@@ -103,8 +103,9 @@ class ReaderTest(unittest.TestCase):
                              pool="opencode-go-subscription", account="opencode-go-workspace")
         self.google_route = dict(self.route, route="opencode-google-subscription:first", provider="google-ai-plan",
                                  model="gemini-4-neon", pool="google-ai-subscription", account="google-ai-plan")
-        self.antigravity_route = dict(self.route, route="opencode-antigravity-subscription:first", provider="google",
-                                      model="invented", pool="antigravity-subscription", account="antigravity-plan")
+        self.antigravity_route = dict(self.route, route="agy-acp-subscription:gemini-4-neon", provider="agy-acp",
+                                      model="gemini-4-neon", model_id="gemini-4-neon",
+                                      pool="agy-acp-subscription", account="agy-acp-account")
         self.observations = importlib.import_module("runtime.accounts.routing_observations")
         self.council = importlib.import_module("runtime.selection.council")
         self.go = importlib.import_module("runtime.plans.go.usage")
@@ -131,26 +132,28 @@ class ReaderTest(unittest.TestCase):
         fields.update(value)
         return dict(id="invented-google", integrationID=integration, active=active, value=fields)
 
-    def antigravity(self, *, account_id="ACCOUNT-SENTINEL", active=True, **value):
-        """One `google` credential row of the Antigravity plugin; `value` replaces fields of its value, and
-        `account_id=None` drops the account ID."""
-        metadata = dict(email="u@example.invalid")
-        if account_id is not None:
-            metadata["antigravityAccountId"] = account_id
-        fields = dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL", refresh="REFRESH-SENTINEL",
-                      expires=4102444800000, metadata=metadata)
-        fields.update(value)
-        return dict(id="invented-antigravity", integrationID="google", active=active, value=fields)
+    def agy_usage_cmd(self, payload=None):
+        if payload is None:
+            payload = dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[
+                dict(buckets=[
+                    dict(id="gemini-5h", window="5h", remaining_fraction=0.8, reset_time=iso(self.now + 3600)),
+                    dict(id="3p-5h", window="5h", remaining_fraction=0.9, reset_time=iso(self.now + 7200)),
+                ])])))
+        script = self.root / "fake_agy.py"
+        script.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(payload)) + ")\n")
+        script.chmod(0o700)
+        return [str(script)]
 
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
                  base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
-                 catalog_fault=None, timeout=None, credentials=None):
+                 catalog_fault=None, timeout=None, credentials=None, agy_payload=None):
+        if family == "antigravity":
+            return self.openc.refresh(self.settings, families=("antigravity",), force=force,
+                                      environ=self.environ, agy_command=self.agy_usage_cmd(agy_payload))
         rows = [dict(id="invented-reference", integrationID="claude-agent", active=True,
                      value=dict(type="external", methodID="claude-login"))]
         if family == "google":
             rows = [self.google()]
-        if family == "antigravity":
-            rows = [self.antigravity()]
         if credentials is not None:
             rows = credentials
         if family == "go":
@@ -329,7 +332,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc._quota_gate(Path(self.tmp.name) / "empty" / "router.json", route, now, producer),
                          ("billing_unverified", None))
 
-    def test_antigravity_oauth_row_proves_account(self):
+    def test_antigravity_agy_usage_proves_account(self):
         self.freeze()
         self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
         now = int(time.time())
@@ -341,26 +344,18 @@ class ReaderTest(unittest.TestCase):
         self.freeze()
         self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
         original = self.openc._account(self.settings, "antigravity", int(time.time()))["generation"]
-        second = dict(self.antigravity(), id="invented-second")
-        api_key = dict(id="invented-api", integrationID="google", active=True,
-                       value=dict(type="api", key="API-SENTINEL"))
         refused = {
-            "api-key google row": [api_key],
-            "wrong method": [self.antigravity(methodID="google")],
-            "blank account": [self.antigravity(account_id="   ")],
-            "missing account": [self.antigravity(account_id=None)],
-            "duplicate active": [self.antigravity(), second],
-            "no row": [],
+            "empty reply": {},
+            "non-zero tokens": dict(status="SUCCESS", usage=dict(total_tokens=1), command=dict(name="usage", data=dict(groups=[]))),
+            "no recognized buckets": dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[]))),
+            "failed status": dict(status="FAIL", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[]))),
         }
-        for name, rows in refused.items():
+        for name, payload in refused.items():
             with self.subTest(name=name):
-                result = self.opencode(family="antigravity", force=True, credentials=rows)
-                self.assertEqual(result["families"], {"antigravity": "opencode_antigravity_unsupported"})
+                result = self.opencode(family="antigravity", force=True, agy_payload=payload)
+                self.assertEqual(result["families"], {"antigravity": "agy_unavailable"})
                 self.assertIsNone(self.openc._account(self.settings, "antigravity", int(time.time())))
-                stored = (self.settings.parent / self.openc.STORE_FILE).read_text()
-                self.assertNotIn("API-SENTINEL", stored)
-        self.assertEqual(self.opencode(family="antigravity", force=True, credentials=[self.antigravity()])["state"],
-                         "stored")
+        self.assertEqual(self.opencode(family="antigravity", force=True)["state"], "stored")
         self.assertNotEqual(self.openc._account(self.settings, "antigravity", int(time.time()))["generation"], original)
 
     def test_antigravity_store_has_no_secrets(self):

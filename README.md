@@ -74,8 +74,9 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 - Each session gets one vote per model and kind of work.
 - Smart Router keeps ratings on your machine and sends them nowhere.
 - Smart Router never spends money. It only suggests.
-- Antigravity plans work through a community plugin. Its own warning applies:
-  “Unofficial plugin. Google may restrict accounts using third-party clients.”
+- Antigravity runs delegated subagents and Council seats locally through the
+  official `agy` CLI over ACP (`agy_subagent`), alongside OpenCode's native
+  `google-ai-plan` connection.
 
 </details>
 
