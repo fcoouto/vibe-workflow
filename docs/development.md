@@ -606,7 +606,8 @@ Other OpenCode versions are unverified.
 
 The local Codex login remains the reference for the cooldown estimate. Smart
 Router assumes it represents the same plan as the OpenCode token-sharing login.
-The read cannot verify OpenCode's app allowance. A new OpenCode usage-limit
+The read cannot verify OpenCode's app allowance. Without a usable reset,
+Smart Router pauses ChatGPT for four hours. A new OpenCode usage-limit
 error invalidates any revised estimate. Cached Codex quota evidence can move
 only the pause that was present when the read started. The plugin allows at
 most two limit-mark workers and retains only the newest pending notification.
@@ -853,7 +854,7 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 
 - Pauses `google-ai-plan` on a monthly `402` and on a raw monthly/daily `429`, honouring
   Google's reset countdown. A missing countdown, or one under 5 minutes or over 31 days, uses
-  the one-hour fallback.
+  the four-hour fallback. Existing one-hour quota pauses keep their original expiry.
 - Never pauses on a one-minute burst `429`, or on a zero-quota or unsupported-feature `429`.
 - Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
 - Clears an active pause early on any live HTTP `200` from `google-ai-plan`, including a

@@ -2961,9 +2961,19 @@ class ChatgptUsageTest(unittest.TestCase):
         start = self.now
         source = self.observations.LocalSource(self.settings)
         self.assertIs(source.chatgpt_pause_revisable(start), False)  # no pause
-        self.mark_quota(start, "1")  # no Codex reading: a one-hour fallback no batch can revise
+        self.mark_quota(start, "1")  # no Codex reading: a four-hour fallback no batch can revise
         self.assertEqual(json.loads((self.settings.parent / "chatgpt-limit.json").read_text())["source"], "fallback")
         self.assertIs(source.chatgpt_pause_revisable(start), False)
+
+    def test_a_shorter_reset_on_a_new_failure_keeps_the_active_fallback_floor(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1")
+        at = start + 900  # the failed Codex read has cooled down
+        self.chatgpt(force=True, at=at)
+        mark = self.mark_quota(at, "2", self.meters(at, weekly=None, five=(100, 7200)))
+        self.assertTrue(self.usage()["ok"])
+        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 14400))
 
     def test_a_shorter_five_hour_reference_cannot_replace_the_retained_weekly_reference(self):
         self.chatgpt()
@@ -3022,7 +3032,7 @@ class ChatgptUsageTest(unittest.TestCase):
                 mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=AssertionError("not due")) as reader:
             mark = self.openc.record_chatgpt_limit(self.settings, observed_at_ms=at * 1000, event_id="1" * 32)
         reader.assert_not_called()
-        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 3600))
+        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 14400))
 
     def test_quota_recheck_drops_a_read_when_the_binding_rotates(self):
         self.chatgpt()

@@ -1,5 +1,5 @@
 """The ChatGPT limit mark: OpenCode reported a usage limit, so ChatGPT routes pause until the Codex reset (read
-once from the Codex login, assumed to be the same ChatGPT account) or, without it, one hour. A new mark never
+once from the Codex login, assumed to be the same ChatGPT account) or, without it, four hours. A new mark never
 shortens a still-valid pause."""
 import time
 
@@ -9,7 +9,7 @@ from runtime import storage
 from runtime.selection import usage_balance
 
 FILE = 'chatgpt-limit.json'
-FALLBACK = 3600
+FALLBACK = 4 * 3600
 MAX_PAUSE = 8 * 86400  # the longest Codex window plus a margin; a longer reset is a corrupt answer
 
 
