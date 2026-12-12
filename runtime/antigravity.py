@@ -87,11 +87,17 @@ def concrete(route):
     return list(route.get('members', ()))
 
 
+def _absolute(value):
+    """The setting when it is an absolute path, else None: a relative one counts as unset."""
+    return value if type(value) is str and os.path.isabs(value) else None
+
+
 def accounts_path(environ):
     """The accounts file where the plugin's own `getConfigDir` keeps it: `OPENCODE_CONFIG_DIR`, else
-    `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`."""
-    config = environ.get('OPENCODE_CONFIG_DIR') or os.path.join(
-        environ.get('XDG_CONFIG_HOME') or os.path.join(environ.get('HOME') or str(Path.home()), '.config'), 'opencode')
+    `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. A relative setting is skipped for the next source."""
+    config = _absolute(environ.get('OPENCODE_CONFIG_DIR')) or os.path.join(
+        _absolute(environ.get('XDG_CONFIG_HOME')) or os.path.join(environ.get('HOME') or str(Path.home()), '.config'),
+        'opencode')
     return Path(config) / FILE
 
 
@@ -162,11 +168,12 @@ def _record(raw):
 
 
 def _bytes(path):
-    """The bytes of a regular, non-symlink file of at most MAX_BYTES, or None. The descriptor is closed on every path."""
+    """The bytes of a regular, non-symlink file of at most MAX_BYTES owned by this user, or None. The descriptor is
+    closed on every path."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > MAX_BYTES:
             return None
         with os.fdopen(fd, 'rb', closefd=False) as source:
             raw = source.read(MAX_BYTES + 1)
@@ -176,8 +183,11 @@ def _bytes(path):
 
 
 def read_pool(path):
-    """Each account's gate fields from the plugin's accounts file, or None when the file is missing, unreadable,
-    a symlink or not a regular file, over MAX_BYTES, not JSON, or without an `accounts` list of objects."""
+    """Each account's gate fields from the plugin's accounts file, or None when the path is relative, the file is
+    missing, unreadable, a symlink, not a regular file or not this user's, over MAX_BYTES, not JSON, or without an
+    `accounts` list of objects."""
+    if not os.path.isabs(path):
+        return None
     try:
         raw = _bytes(path)
         value = json.loads(raw) if raw is not None else None

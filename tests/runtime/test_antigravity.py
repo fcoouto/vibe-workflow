@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from runtime import antigravity, routing, routing_paths, scores, selector, usage_balance
 from tests.runtime import test_selector as sel
@@ -386,6 +387,28 @@ class QuotaGateTest(unittest.TestCase):
                          Path("/x/xdg/opencode/antigravity-accounts.json"))
         self.assertEqual(antigravity.accounts_path({"HOME": "/x/home"}),
                          Path("/x/home/.config/opencode/antigravity-accounts.json"))
+
+    def test_relative_config_settings_fall_through(self):
+        self.assertEqual(antigravity.accounts_path({"OPENCODE_CONFIG_DIR": "cfg", "XDG_CONFIG_HOME": "/x/xdg",
+                                                    "HOME": "/x/home"}),
+                         Path("/x/xdg/opencode/antigravity-accounts.json"))
+        self.assertEqual(antigravity.accounts_path({"OPENCODE_CONFIG_DIR": "cfg", "XDG_CONFIG_HOME": "xdg",
+                                                    "HOME": "/x/home"}),
+                         Path("/x/home/.config/opencode/antigravity-accounts.json"))
+
+    def test_relative_final_path_is_missing(self):
+        self.write(account())
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.home)
+        self.assertIsNotNone(antigravity.read_pool(self.path))
+        self.assertIsNone(antigravity.read_pool(Path(self.path.name)))
+
+    def test_file_of_another_owner_is_missing(self):
+        self.write(account())
+        with mock.patch("os.getuid", return_value=os.getuid() + 1):
+            self.assertIsNone(antigravity.read_pool(self.path))
+        self.assertIsNotNone(antigravity.read_pool(self.path))
 
 
 class MetersTest(unittest.TestCase):
