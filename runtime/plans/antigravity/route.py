@@ -216,18 +216,25 @@ def _scopes(key, base, group):
 
 
 def _blocked(account, base, group, now):
-    """The second a usable account is blocked for `base`'s group until, or None when it is not blocked: its earliest
-    future mark that applies, else its reset while a fresh cache shows the group at or below LOW. Marks and resets
-    beyond HORIZON are ignored."""
-    marks = [until for key, until in account.get('marks', {}).items()
-             if now < until <= now + HORIZON and _scopes(key, base, group)]
-    if marks:
-        return min(marks)
+    """Prefer a matching mark. A confirmed zero outlives the soft low-balance guard's freshness window."""
+    marks = [until for key, until in account.get('marks', {}).items() if _scopes(key, base, group)]
+    active = min((until for until in marks if now < until <= now + HORIZON), default=None)
+    if active is not None:
+        return active
     entry = account.get('quota', {}).get(group, {})
-    fresh = account.get('updated_at') is not None and 0 <= now - account['updated_at'] <= FRESH
-    if fresh and entry.get('fraction') is not None and entry['fraction'] <= LOW \
-            and now < entry.get('reset_at', 0) <= now + HORIZON:
-        return entry['reset_at']
+    updated, fraction, reset = account.get('updated_at'), entry.get('fraction'), entry.get('reset_at')
+    if updated is None or updated > now or fraction is None or fraction > LOW:
+        return None
+    if fraction == 0:
+        if reset is not None and reset <= updated + HORIZON:
+            return reset if now < reset else None
+        # A matching reset since this cached zero already ended its pause.
+        if any(updated < until <= now for until in marks):
+            return None
+        until = updated + storage.QUOTA_FALLBACK_SECONDS
+        return until if now < until else None
+    if now - updated <= FRESH and reset is not None and now < reset <= now + HORIZON:
+        return reset
     return None
 
 

@@ -2262,6 +2262,19 @@ class AntigravityQuotaTest(PluginStore, unittest.TestCase):
         self.assertEqual(result["state"], "selected")
         self.assertTrue(result["route"]["model"].startswith("antigravity-claude-"))
 
+    def test_antigravity_fallback_selection_and_council(self):
+        self.assertEqual(self.prove(), "stored")
+        self.accounts(dict(enabled=True, cachedQuota={"gemini-pro": dict(remainingFraction=0)},
+                           cachedQuotaUpdatedAt=(NOW - 60) * 1000))
+        source = routing_observations.LocalSource(self.root / "router.json")
+        result = self.run_select(source)
+        self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
+                         sorted((route, "quota_exhausted") for route in GEMINI_ROUTES))
+        self.assertEqual(result["quota_retry_at"], NOW + 14340)
+        roster = council.roster(dict(v=1, models=[AG_QUOTA_MODELS[2], AG_QUOTA_MODELS[0]]),
+                                state_dir=self.root, source=source, now=NOW)
+        self.assertEqual([seat["status"] for seat in roster["seats"]], ["quota_exhausted", "ok"])
+
     def test_antigravity_meters_need_the_proved_account(self):
         source = routing_observations.LocalSource(self.root / "router.json")
         routes = list(routing_paths.routes(AG_QUOTA_MODELS))
