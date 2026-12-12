@@ -33,6 +33,9 @@ MIN_GAIN = 0.25
 PRICE_RATIO = Fraction(3, 2)  # at most 1.5 times the baseline's price, compared exactly
 PRICE_UNITS = 4_000_000  # a price proxy is (3 * input + output) / 4 of six-decimal prices: steps of 0.00000025
 SCORE_RATIO = 0.97
+PENALTY = Fraction(4, 5)  # a fresh reading past HEADROOM_USED counts 1.25 times higher
+BAND = Fraction(15, 8)  # a qualifier priced above this multiple of the cheapest keeps its raw price
+STEPS = ((1.5, Fraction(3, 2)), (1.25, Fraction(5, 4)))  # boost thresholds with their multipliers, highest first
 TOLERANCE = routing.TOLERANCE
 
 
@@ -196,6 +199,41 @@ def _price_units(value):
     """A price proxy as a whole number of 0.00000025 steps, the grid every catalog price sits on. Exact rational
     arithmetic: no binary rounding at the bound and no overflow for any finite price."""
     return round(Fraction(value) * PRICE_UNITS)
+
+
+def multiplier(family, meters, *, now):
+    """A route's usage multiplier: PENALTY when a fresh reading is past HEADROOM_USED, else the highest step that its
+    expiry score reaches, else 1. Unknown, stale or malformed readings give 1."""
+    if any(value['used_percent'] > HEADROOM_USED for value in _scored(meters, now).values()):
+        return PENALTY
+    score = expiry_score(family, meters, now=now)
+    for threshold, value in STEPS:
+        if score is not None and score >= threshold - TOLERANCE:
+            return value
+    return Fraction(1)
+
+
+def in_band(candidate, cheapest):
+    """True when the candidate's price is at most BAND times the cheapest's, compared exactly. Any price that is not a
+    finite number is never in band."""
+    if not all(_number(item.get('price')) for item in (candidate, cheapest)):
+        return False
+    return _price_units(candidate['price']) <= BAND * _price_units(cheapest['price'])
+
+
+def weigh(ordered, multipliers):
+    """`ordered` sorted by effective price, each price divided by its route's multiplier (missing routes count as 1).
+    Only routes in band of the cheapest take their multiplier; the rest keep their raw price. Every multiplier at 1, or
+    any invalid price, keeps `ordered` as given. Inputs are never mutated."""
+    ordered = list(ordered)
+    if all(value == 1 for value in multipliers.values()) or not all(_number(item.get('price')) for item in ordered):
+        return ordered
+    cheapest = min(ordered, key=lambda item: _price_units(item['price']), default=None)
+    effective = {}
+    for item in ordered:
+        share = multipliers.get(item['route'], 1) if in_band(item, cheapest) else 1
+        effective[item['route']] = Fraction(_price_units(item['price'])) / share
+    return routing.by_effective_price(ordered, effective)
 
 
 def comparable(candidate, baseline):

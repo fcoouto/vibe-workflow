@@ -240,7 +240,8 @@ def meters(pool, route, now):
     """The one usage meter of `route`'s group, for expiry balancing: `{}` unless exactly one usable account has a cache
     younger than `storage.FRESH_SECONDS` (what `usage_balance.fresh_meter` accepts) with a valid fraction and a
     future reset. The plugin does not say which bucket the fraction belongs to, so the window is inferred from the
-    time to reset: `5h` up to 18000 s after the reading, else `7d` up to 604800 s, else none."""
+    time to reset: `5h` up to 18000 s after the reading, else `7d` up to 604800 s, else none. The window is inferred, so
+    the meter is not discrete: it may protect headroom but never boost."""
     usable = _usable(pool) if pool is not None else []
     group = group_of(route.get('model_id'))
     if len(usable) != 1 or group is None:
@@ -255,7 +256,7 @@ def meters(pool, route, now):
     if window is None:
         return {}
     return {window[0]: dict(used_percent=(1 - fraction) * 100, earliest=updated, latest=updated, reset_at=reset,
-                            duration=window[1], discrete=True)}
+                            duration=window[1], discrete=False)}
 
 
 def gate(pool, route, now):

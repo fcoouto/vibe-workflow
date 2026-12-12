@@ -1,5 +1,6 @@
 """Expiry scoring and comparable slot order at a fixed clock; synthetic meters only, with no reads, probes or model calls."""
 import copy
+from fractions import Fraction
 import json
 import math
 import unittest
@@ -305,6 +306,84 @@ class UsageBalanceTest(unittest.TestCase):
                                                 SCOPE: dict(meter(50, 240, None), duration=big)}), 3.75)
         self.assertAlmostEqual(score('claude', {'7d': WEEKLY, '5h': SHORT,
                                                 SCOPE: dict(meter(big, 144, 168))}), 3.75)
+
+
+class MultiplierTest(unittest.TestCase):
+    def m(self, family, meters, now=NOW):
+        return usage_balance.multiplier(family, meters, now=now)
+
+    def test_steps(self):
+        self.assertEqual(self.m('chatgpt', {'7d': meter(90, 2, 168)}), Fraction(3, 2))       # 8.4
+        self.assertEqual(self.m('chatgpt', {'7d': meter(40, 72, 168)}), Fraction(5, 4))      # 1.4
+        self.assertEqual(self.m('chatgpt', {'7d': meter(0, 168, 168)}), 1)                   # fresh reset: 1.0
+        self.assertEqual(self.m('chatgpt', {'7d': meter(50, 70, 168)}), 1)                   # 1.2: no step
+
+    def test_boundaries(self):
+        self.assertEqual(self.m('chatgpt', {'7d': meter(50, 67.2, 168)}), Fraction(5, 4))    # exactly 1.25
+        self.assertEqual(self.m('chatgpt', {'7d': meter(65, 47.04, 168)}), Fraction(5, 4))   # 1.2499999999999998
+        self.assertEqual(self.m('chatgpt', {'7d': meter(25, 84, 168)}), Fraction(3, 2))      # exactly 1.5
+        weekly = meter(30, 96, 168)  # a healthy weekly sibling: the 5h boost needs one
+        self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5), '7d': weekly}), Fraction(3, 2))  # 90 is not > 90
+        self.assertEqual(self.m('antigravity', {'5h': meter(90.5, 1000 / HOUR, 5), '7d': weekly}), usage_balance.PENALTY)
+        self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5)}), 1)  # no weekly sibling: no boost
+
+    def test_headroom_penalty_wins_and_covers_every_window_kind(self):
+        healthy = {'7d': meter(90, 2, 168)}
+        for key, value in (('5h', meter(95, 0.1, 5)), ('monthly', meter(98, 240, None)),
+                           ('duration:86400', meter(95, 10, None, discrete=False)), (SCOPE, meter(98, 48, 168))):
+            with self.subTest(key=key):
+                self.assertEqual(self.m('claude', dict(healthy, **{key: value})), usage_balance.PENALTY)
+
+    def test_go_cases(self):
+        self.assertEqual(self.m('go', go_example()), Fraction(3, 2))                 # rolling 2.0
+        self.assertEqual(self.m('go', go_example(month_used=None)), 1)               # missing monthly blocks
+        self.assertEqual(self.m('go', go_example(month_used=98)), usage_balance.PENALTY)
+
+    def test_unknown_stale_or_malformed_is_one(self):
+        self.assertEqual(self.m('chatgpt', {}), 1)
+        self.assertEqual(self.m('nobody', {'7d': meter(90, 2, 168)}), 1)
+        self.assertEqual(self.m('chatgpt', {'7d': meter(98, 2, 168, age_offset=900)}), 1)  # stale: neither
+        self.assertEqual(self.m('chatgpt', None), 1)
+        self.assertEqual(self.m('chatgpt', {'7d': 'x'}), 1)
+
+    def test_in_band_rejects_invalid_prices(self):
+        cheapest = dict(price=0.15)
+        self.assertTrue(usage_balance.in_band(dict(price=0.28125), cheapest))         # exactly 15/8
+        self.assertFalse(usage_balance.in_band(dict(price=0.28125025), cheapest))     # one price step above
+        for bad in (math.inf, math.nan, None, '1', 10 ** 400):
+            with self.subTest(bad=bad):
+                self.assertFalse(usage_balance.in_band(dict(price=bad), cheapest))
+                self.assertFalse(usage_balance.in_band(cheapest, dict(price=bad)))
+
+    def test_all_ones_is_identity(self):
+        ordered = [dict(route='b', price=2.0, score=1.0, released=0), dict(route='a', price=1.0, score=1.0, released=0)]
+        self.assertEqual(usage_balance.weigh(ordered, {}), ordered)          # not re-sorted
+        self.assertEqual(usage_balance.weigh(ordered, dict(a=Fraction(1))), ordered)
+
+    def test_weigh_bounds(self):
+        def first(base_m, rival_price, rival_m, rival_score=1.0):
+            ordered = [dict(route='a', price=1.0, score=1.0, released=0),
+                       dict(route='b', price=rival_price, score=rival_score, released=0)]
+            return usage_balance.weigh(ordered, dict(a=base_m, b=rival_m))[0]['route']
+        one, boost, penalty = Fraction(1), Fraction(3, 2), usage_balance.PENALTY
+        self.assertEqual(first(one, 1.4, boost), 'b')
+        self.assertEqual(first(one, 1.6, boost), 'a')
+        self.assertEqual(first(penalty, 1.2, one), 'b')
+        self.assertEqual(first(penalty, 1.3, one), 'a')
+        self.assertEqual(first(penalty, 1.85, boost), 'b')
+        self.assertEqual(first(penalty, 1.9, boost), 'a')
+        self.assertEqual(first(penalty, 1.875, boost, rival_score=0.9), 'a')  # exact tie: score decides
+
+    def test_out_of_band_routes_keep_raw_price_and_relative_order(self):
+        ordered = [dict(route=name, price=price, score=1.0, released=0) for name, price in (('a', 1.0), ('b', 1.8), ('c', 2.0))]
+        result = usage_balance.weigh(ordered, dict(b=usage_balance.PENALTY))  # c is outside 15/8 of a, so m = 1
+        self.assertEqual([item['route'] for item in result], ['a', 'c', 'b'])  # 1, 2, 2.25
+
+    def test_weigh_does_not_mutate(self):
+        ordered = [dict(route='a', price=1.0, score=1.0, released=0), dict(route='b', price=1.2, score=1.0, released=0)]
+        snapshot = copy.deepcopy(ordered)
+        usage_balance.weigh(ordered, dict(a=usage_balance.PENALTY))
+        self.assertEqual(ordered, snapshot)
 
 
 def deep(depth):

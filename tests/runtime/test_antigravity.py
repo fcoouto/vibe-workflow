@@ -437,7 +437,7 @@ class MetersTest(unittest.TestCase):
     def test_meters(self):
         found = self.meters(account(cache=quota("claude", 0.8, NOW + 7200), updated=NOW - 60))
         self.assertEqual(found, {"5h": dict(used_percent=(1 - 0.8) * 100, earliest=NOW - 60, latest=NOW - 60,
-                                            reset_at=NOW + 7200, duration=18000, discrete=True)})
+                                            reset_at=NOW + 7200, duration=18000, discrete=False)})
         self.assertTrue(usage_balance.fresh_meter(found["5h"], now=NOW))
         self.assertEqual(antigravity.meters(None, dict(model_id=CLAUDE), NOW), {})
         self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW + 7200)), base=NEON), {})
@@ -464,6 +464,15 @@ class MetersTest(unittest.TestCase):
         self.assertEqual(self.meters(account(cache=quota("claude", 0.8, NOW - 1))), {})
         self.assertEqual(self.meters(account(cache={})), {})
         self.assertEqual(self.meters(account(cache={"claude": {"resetTime": sel.iso(NOW + 7200)}})), {})
+
+    def test_plugin_file_meters_never_boost(self):
+        found = self.meters(account(cache=quota("claude", 0.8, NOW + 86400), updated=NOW - 60))
+        self.assertEqual(found, {"7d": dict(used_percent=(1 - 0.8) * 100, earliest=NOW - 60, latest=NOW - 60,
+                                            reset_at=NOW + 86400, duration=604800, discrete=False)})
+        self.assertIsNone(usage_balance.expiry_score("antigravity", found, now=NOW))
+        self.assertEqual(usage_balance.multiplier("antigravity", found, now=NOW), 1)
+        low = self.meters(account(cache=quota("claude", 0.05, NOW + 86400), updated=NOW - 60))
+        self.assertEqual(usage_balance.multiplier("antigravity", low, now=NOW), usage_balance.PENALTY)
 
 
 if __name__ == "__main__":
