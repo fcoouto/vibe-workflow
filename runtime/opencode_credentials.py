@@ -1,4 +1,4 @@
-"""Credential-row parsers for the OpenCode selected-account identity (Claude, ChatGPT, Go, Google).
+"""Credential-row parsers for the OpenCode selected-account identity (Claude, ChatGPT, Go, Google, Antigravity).
 
 `opencode_account` reads the selected connections once and passes their rows here. Each parser proves one account
 from the row fields and returns a domain-separated digest, never a token; an unproved row raises `ReadError` with a
@@ -61,6 +61,18 @@ def google(rows):
     if not routing._text(sub) or not sub.strip():
         raise ReadError('opencode_google_unsupported')
     return digest('google', sub, row['id'])
+
+
+def antigravity(rows):
+    """The Antigravity plugin's OAuth account ID on the `google` credential with its row id; never a token."""
+    row = selected(rows, 'google')
+    value = row['value'] if row else {}
+    metadata = value.get('metadata') if value.get('type') == 'oauth' and value.get('methodID') == 'antigravity' \
+        else None
+    account = metadata.get('antigravityAccountId') if type(metadata) is dict else None
+    if not routing._text(account) or not account.strip():
+        raise ReadError('opencode_antigravity_unsupported')
+    return digest('antigravity', account, row['id'])
 
 
 def chatgpt(rows):

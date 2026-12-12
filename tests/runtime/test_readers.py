@@ -103,6 +103,8 @@ class ReaderTest(unittest.TestCase):
                              pool="opencode-go-subscription", account="opencode-go-workspace")
         self.google_route = dict(self.route, route="opencode-google-subscription:first", provider="google-ai-plan",
                                  model="gemini-4-neon", pool="google-ai-subscription", account="google-ai-plan")
+        self.antigravity_route = dict(self.route, route="opencode-antigravity-subscription:first", provider="google",
+                                      model="invented", pool="antigravity-subscription", account="antigravity-plan")
         self.observations = importlib.import_module("runtime.routing_observations")
         self.council = importlib.import_module("runtime.council")
         self.go = importlib.import_module("runtime.opencode_go")
@@ -129,6 +131,17 @@ class ReaderTest(unittest.TestCase):
         fields.update(value)
         return dict(id="invented-google", integrationID=integration, active=active, value=fields)
 
+    def antigravity(self, *, account_id="ACCOUNT-SENTINEL", active=True, **value):
+        """One `google` credential row of the Antigravity plugin; `value` replaces fields of its value, and
+        `account_id=None` drops the account ID."""
+        metadata = dict(email="u@example.invalid")
+        if account_id is not None:
+            metadata["antigravityAccountId"] = account_id
+        fields = dict(type="oauth", methodID="antigravity", access="ACCESS-SENTINEL", refresh="REFRESH-SENTINEL",
+                      expires=4102444800000, metadata=metadata)
+        fields.update(value)
+        return dict(id="invented-antigravity", integrationID="google", active=active, value=fields)
+
     def opencode(self, family="claude", weekly=100, *, usage=None, key="CREDENTIAL-SENTINEL",
                  base_url="https://opencode.ai/inference/go/v1", force=False, provider_requires_warmup=False,
                  catalog_fault=None, timeout=None, credentials=None):
@@ -136,6 +149,8 @@ class ReaderTest(unittest.TestCase):
                      value=dict(type="external", methodID="claude-login"))]
         if family == "google":
             rows = [self.google()]
+        if family == "antigravity":
+            rows = [self.antigravity()]
         if credentials is not None:
             rows = credentials
         if family == "go":
@@ -313,6 +328,46 @@ class ReaderTest(unittest.TestCase):
                          ("billing_unverified", None))
         self.assertEqual(self.openc._quota_gate(Path(self.tmp.name) / "empty" / "router.json", route, now, producer),
                          ("billing_unverified", None))
+
+    def test_antigravity_oauth_row_proves_account(self):
+        self.freeze()
+        self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
+        now = int(time.time())
+        fact = self.openc.billing_fact(self.settings, self.antigravity_route, now)
+        self.assertIsNotNone(fact)
+        self.assertEqual(fact["paid_crossover"], "unknown")
+
+    def test_antigravity_refusals_end_continuity(self):
+        self.freeze()
+        self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
+        original = self.openc._account(self.settings, "antigravity", int(time.time()))["generation"]
+        second = dict(self.antigravity(), id="invented-second")
+        api_key = dict(id="invented-api", integrationID="google", active=True,
+                       value=dict(type="api", key="API-SENTINEL"))
+        refused = {
+            "api-key google row": [api_key],
+            "wrong method": [self.antigravity(methodID="google")],
+            "blank account": [self.antigravity(account_id="   ")],
+            "missing account": [self.antigravity(account_id=None)],
+            "duplicate active": [self.antigravity(), second],
+            "no row": [],
+        }
+        for name, rows in refused.items():
+            with self.subTest(name=name):
+                result = self.opencode(family="antigravity", force=True, credentials=rows)
+                self.assertEqual(result["families"], {"antigravity": "opencode_antigravity_unsupported"})
+                self.assertIsNone(self.openc._account(self.settings, "antigravity", int(time.time())))
+        self.assertEqual(self.opencode(family="antigravity", force=True, credentials=[self.antigravity()])["state"],
+                         "stored")
+        self.assertNotEqual(self.openc._account(self.settings, "antigravity", int(time.time()))["generation"], original)
+
+    def test_antigravity_store_has_no_secrets(self):
+        self.freeze()
+        self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
+        self.assertIsNotNone(self.openc._account(self.settings, "antigravity", int(time.time())))
+        stored = (self.settings.parent / self.openc.STORE_FILE).read_text()
+        for raw in ("ACCOUNT-SENTINEL", "u@example.invalid", "ACCESS-SENTINEL", "REFRESH-SENTINEL", "API-SENTINEL"):
+            self.assertNotIn(raw, stored)
 
     def weekly_only(self, percent=100):
         """Claude Code 2.1.323 shape: no five-hour meter, a confirmed unscoped weekly limit reset in 600 s."""

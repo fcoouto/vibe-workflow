@@ -1,4 +1,4 @@
-"""OpenCode selected-account identity for the four OpenCode subscription paths (Claude, ChatGPT, Go, Google).
+"""OpenCode selected-account identity for the five OpenCode subscription paths (Claude, ChatGPT, Go, Google, Antigravity).
 
 LocalSource selects it by exact path only. One bounded `opencode api --standalone GET /api/credential` reads the
 selected connections. Go also reads `GET /api/provider` on a private server after its catalog is ready.
@@ -41,14 +41,15 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from runtime import chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, processes as lifecycle, routing, \
-    routing_observations as observations, routing_paths, storage, subscription_billing, usage_balance, google_limit
+from runtime import antigravity, chatgpt_limit, claude_usage, codex_reset, continuity, opencode_go, \
+    processes as lifecycle, routing, routing_observations as observations, routing_paths, storage, \
+    subscription_billing, usage_balance, google_limit
 from runtime import opencode_credentials as credentials
 
 PATHS = dict(claude='opencode-claude-subscription', chatgpt='opencode-chatgpt-subscription',
-             go='opencode-go-subscription', google='opencode-google-subscription')
+             go='opencode-go-subscription', google='opencode-google-subscription', antigravity=antigravity.PATH)
 POOLS = dict(claude='claude-subscription', chatgpt='chatgpt-subscription', go='opencode-go-subscription',
-             google='google-ai-subscription')
+             google='google-ai-subscription', antigravity='antigravity-subscription')
 FAMILIES = tuple(PATHS)
 STORE_FILE = 'opencode-account.json'
 LOCK = 'opencode-account'
@@ -69,7 +70,8 @@ ENV_ALLOWLIST = ('PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 
 LAUNCH_FLAGS = dict(OPENCODE_DISABLE_AUTOUPDATE='1', OPENCODE_DISABLE_MODELS_FETCH='1',
                     OPENCODE_DISABLE_PROJECT_CONFIG='1')
 REFUSED = ('opencode_claude_unsupported', 'opencode_chatgpt_unsupported', 'opencode_go_unsupported',
-           'opencode_go_workspace_mismatch', 'opencode_google_unsupported')  # refusal or change: continuity ends
+           'opencode_go_workspace_mismatch', 'opencode_google_unsupported',
+           'opencode_antigravity_unsupported')  # refusal or change: continuity ends
 REASONS = ('reader_busy', 'opencode_unavailable', 'opencode_exited', 'opencode_timeout', 'opencode_output_invalid',
            'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_go_provider_unlisted', *REFUSED,
            'observation_store_unsafe', 'observation_store_invalid')
@@ -794,6 +796,8 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
         return credentials.chatgpt(rows), {}
     if name == 'google':
         return credentials.google(rows), {}
+    if name == 'antigravity':
+        return credentials.antigravity(rows), {}
     found = credentials.console(rows)
     observed.append(_go_key(found))
     supported = _go(found, _api(command, PROVIDER, environ, deadline))
