@@ -22,7 +22,7 @@ SIBLINGS = {  # longer windows a boost needs fresh and consistent; a protection-
     'claude': {'5h': ('7d',)},
     'chatgpt': {'5h': ('7d',)},
     'go': {'5h': ('7d', 'monthly'), '7d': ('monthly',)},
-    'antigravity': {},  # one cached reading per group: no longer window to require
+    'antigravity': {'5h': ('7d',)},
 }
 FIELDS = frozenset(('used_percent', 'earliest', 'latest', 'reset_at', 'duration', 'discrete'))
 SAFE_INT = 2 ** 53  # larger integers are invalid input: the scorer never converts them to floats

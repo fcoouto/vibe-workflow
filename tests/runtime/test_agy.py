@@ -3,13 +3,18 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from runtime import storage
+from runtime.accounts import opencode_account, subscription_billing
 import runtime.plans.antigravity.agy as agy
+from runtime.plans.antigravity import route
+from tests.runtime.test_readers import reached_barrier
 
 NOW = int(time.time())
 def iso(value):
@@ -36,6 +41,176 @@ class AgyTest(unittest.TestCase):
         path.write_text('#!' + sys.executable + '\n' + body + '\n')
         path.chmod(0o700)
         return [str(path)]
+
+    def prove(self, account='ACCOUNT-1', force=False, at=NOW):
+        fixture = self.root / 'credential.json'
+        row = dict(id='invented-antigravity', integrationID='google', active=True,
+                   value=dict(type='oauth', methodID='antigravity', access='secret', refresh='secret',
+                              metadata=dict(antigravityAccountId=account)))
+        fixture.write_text(json.dumps(dict(mode='opencode', trace=str(self.root / 'trace'),
+                                           answers={'/api/credential': dict(data=[row])})))
+        command = [sys.executable, str(Path(__file__).with_name('native_reader.py')), str(fixture)]
+        with mock.patch('time.time', return_value=at):
+            return opencode_account.refresh(self.root / 'router.json', families=('antigravity',), force=force,
+                                            command=command, environ=self.env)['state']
+
+    def pool(self, count=1, group='claude'):
+        config = self.root / 'config'
+        config.mkdir(exist_ok=True)
+        account = dict(cachedQuotaUpdatedAt=NOW * 1000, cachedQuota={group: dict(
+            remainingFraction=0.8, resetTime=iso(NOW + 7200))})
+        (config / route.FILE).write_text(json.dumps(dict(accounts=[account] * count)))
+        return config
+
+    def candidate(self, model='claude-opus'):
+        return dict(route='opencode-antigravity-subscription:first', provider='google',
+                    pool='antigravity-subscription', account='antigravity-plan', model_id=model)
+
+    def marker(self, now=NOW, model='claude-opus'):
+        candidate = self.candidate(model)
+        return subscription_billing.marker(opencode_account.billing_fact(self.root / 'router.json', candidate, now),
+                                           candidate, now)
+
+    def usage(self):
+        return json.loads(opencode_account._store(self.root / 'router.json').read_text())['antigravity'][agy.FIELD]
+
+    def test_refresh_stores_a_bound_batch_and_meters_read_it(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool()
+        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'stored')
+        record = opencode_account._account(self.root / 'router.json', 'antigravity', int(time.time()))
+        found = agy.meters(self.usage(), record, route.read_pool(config / route.FILE), self.candidate(), int(time.time()))
+        self.assertEqual(set(found), {'5h', '7d'})
+        self.assertEqual(self.usage()['reset'], NOW + 3600)
+
+    def test_unbound_without_a_proved_account(self):
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=['/not-run']), 'unbound')
+
+    def test_busy_lock_returns_busy(self):
+        self.assertEqual(self.prove(), 'stored')
+        with storage._locked(opencode_account._store(self.root / 'router.json'), block=False, lock=agy.LOCK):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=['/not-run']), 'busy')
+
+    def test_due_timing(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool()
+        settings = self.root / 'router.json'
+        marker = self.marker()
+        def set_usage(**values):
+            record = json.loads(opencode_account._store(settings).read_text())['antigravity']['account']
+            opencode_account._transition(settings, 'antigravity', lambda part: {agy.FIELD: dict(
+                key=record['key'], generation=record['generation'], **values)})
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
+            self.assertTrue(agy.due(settings, self.candidate(), NOW, marker=marker))
+            set_usage(started=NOW, finished=NOW + 10, ok=True, reset=NOW + 30, ranking=None)
+            self.assertFalse(agy.due(settings, self.candidate(), NOW + 59, marker=marker))
+            self.assertTrue(agy.due(settings, self.candidate(), NOW + 60, marker=marker))
+            set_usage(started=NOW, finished=NOW + 10, ok=True, reset=NOW + 2000, ranking=None)
+            self.assertFalse(agy.due(settings, self.candidate(), NOW + 899, marker=marker))
+            # Refresh proof so billing is valid at the 900-second boundary.
+            self.prove(force=True, at=NOW + 899)
+            marker = self.marker(NOW + 899)
+            self.assertTrue(agy.due(settings, self.candidate(), NOW + 900, marker=marker))
+            set_usage(started=NOW, finished=NOW + 10, ok=False, reset=None, ranking=None)
+            self.assertFalse(agy.due(settings, self.candidate(), NOW + 909, marker=marker))
+            self.assertTrue(agy.due(settings, self.candidate(), NOW + 910, marker=marker))
+            set_usage(started=NOW, finished=None, ok=False, reset=None, ranking=None)
+            self.assertTrue(agy.due(settings, self.candidate(), NOW + 900, marker=marker))
+
+    def test_flash_and_unknown_groups_are_never_due(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool()
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
+            for model in ('gemini-flash', 'unknown'):
+                self.assertFalse(agy.due(self.root / 'router.json', self.candidate(model), NOW,
+                                         marker=self.marker(model=model)))
+
+    def test_several_plugin_accounts_use_no_source(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool(2)
+        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'stored')
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
+            self.assertEqual(opencode_account.ranking_meters(self.root / 'router.json', self.candidate(), NOW,
+                                                            marker=self.marker()), {})
+            self.assertFalse(agy.due(self.root / 'router.json', self.candidate(), NOW, marker=self.marker()))
+
+    def test_plugin_file_fallback_when_the_group_has_no_fresh_batch(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool(group='gemini-flash')
+        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'stored')
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
+            candidate = self.candidate('gemini-flash')
+            self.assertEqual(set(opencode_account.ranking_meters(self.root / 'router.json', candidate, NOW,
+                                                                 marker=self.marker(model='gemini-flash'))), {'5h'})
+
+    def test_a_rotation_during_the_read_publishes_nothing(self):
+        self.assertEqual(self.prove(), 'stored')
+        store = opencode_account._store(self.root / 'router.json')
+        command = self.fake('import json\np=' + repr(str(store)) + '\nv=json.load(open(p))\n'
+                            'v["antigravity"]["account"]["generation"]="a"*32\n'
+                            'open(p,"w").write(json.dumps(v))\nprint(' + repr(json.dumps(SAMPLE)) + ')')
+        self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'unbound')
+        self.assertIsNone(self.usage()['ranking'])
+
+    def test_stale_proof_at_publication_publishes_nothing(self):
+        self.assertEqual(self.prove(), 'stored')
+        values = agy.parse(SAMPLE, NOW, NOW + 1)
+        with mock.patch('time.time', side_effect=[NOW, NOW, NOW + 900, NOW + 900]), \
+                mock.patch.object(agy, 'read_meters', return_value=values):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env), 'unbound')
+        self.assertIsNone(self.usage()['ranking'])
+
+    def test_a_failed_read_keeps_the_previous_batch(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool()
+        answer = copy.deepcopy(SAMPLE)
+        answer['command']['data']['groups'][0]['buckets'][3]['reset_time'] = iso(NOW + 100)
+        values = agy.parse(answer, NOW, NOW + 1)
+        with mock.patch('time.time', return_value=NOW), mock.patch.object(agy, 'read_meters', return_value=values):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env), 'stored')
+        with mock.patch('time.time', return_value=NOW + 100), mock.patch.object(agy, 'read_meters', return_value={}):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env), 'failed')
+        record = opencode_account._account(self.root / 'router.json', 'antigravity', NOW + 100)
+        pool = route.read_pool(config / route.FILE)
+        self.assertEqual(set(agy.meters(self.usage(), record, pool, self.candidate(), NOW + 99)), {'5h', '7d'})
+        self.assertEqual(set(agy.meters(self.usage(), record, pool, self.candidate(), NOW + 100)), {'7d'})
+        self.assertEqual(agy.meters(self.usage(), record, pool, self.candidate(), NOW + 900), {})
+
+    def test_a_killed_worker_leaves_the_cooldown(self):
+        self.assertEqual(self.prove(), 'stored')
+        config = self.pool()
+        reached = self.root / 'reached.fifo'
+        os.mkfifo(reached)
+        command = self.fake('import time\nopen(' + repr(str(reached)) + ', "w").write("1")\ntime.sleep(60)')
+        harness = ('import sys\nfrom pathlib import Path\nfrom runtime.plans.antigravity import agy\n'
+                   'print(agy.refresh(Path(sys.argv[1]), environ=dict(PATH="/usr/bin:/bin", HOME=sys.argv[2]), '
+                   'command=[sys.argv[3]]))')
+        root = Path(__file__).resolve().parents[2]
+        worker = subprocess.Popen([sys.executable, '-B', '-c', harness, str(self.root / 'router.json'),
+                                   str(self.root), command[0]], cwd=root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=dict(os.environ, PYTHONPATH=str(root)))
+        self.addCleanup(worker.stdout.close)
+        try:
+            self.assertTrue(reached_barrier(reached, lambda: worker.poll() is None))
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'busy')
+        finally:
+            worker.kill()
+            worker.wait(10)
+        self.assertEqual(worker.stdout.read(), b'')
+        with storage._locked(opencode_account._store(self.root / 'router.json'), block=False, lock=agy.LOCK) as held:
+            self.assertIsNotNone(held)
+        started = self.usage()['started']
+        self.assertEqual((self.usage()['ok'], self.usage()['finished']), (False, None))
+        self.prove(force=True, at=started + 899)
+        with mock.patch.dict(os.environ, OPENCODE_CONFIG_DIR=str(config)):
+            marker = self.marker(started + 899)
+            self.assertFalse(agy.due(self.root / 'router.json', self.candidate(), started + 899, marker=marker))
+            with mock.patch('time.time', return_value=started + 899):
+                self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command), 'not_due')
+            self.assertTrue(agy.due(self.root / 'router.json', self.candidate(), started + 900, marker=marker))
 
     def test_sample_yields_named_meters(self):
         meters = agy.parse(SAMPLE, NOW, NOW + 2)

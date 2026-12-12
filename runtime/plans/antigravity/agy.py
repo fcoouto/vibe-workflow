@@ -2,6 +2,7 @@
 import json
 import math
 import os
+from pathlib import Path
 import selectors
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import time
 
 from runtime import processes, storage
 from runtime.plans.antigravity import route
+from runtime.selection import usage_balance
 
 TIMEOUT = 5.0
 MAX_OUTPUT = 256 << 10
@@ -113,3 +115,98 @@ def read_meters(*, timeout=TIMEOUT, environ=None, command=None):
         return parse(answer, started, math.ceil(time.time()))
     except (processes.ReadError, OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return {}
+
+
+def _bound(usage, record):
+    return usage if type(usage) is dict and record is not None and usage.get('key') == record['key'] \
+        and usage.get('generation') == record['generation'] else None
+
+
+def meters(usage, record, pool, candidate, now):
+    """Fresh group meters bound to the current account and a single plugin account."""
+    group = route.group_of(candidate.get('model_id'))
+    usage = _bound(usage, record)
+    if pool is None or len(route._usable(pool)) != 1 or usage is None or group not in ('claude', 'gemini-pro'):
+        return {}
+    found = usage_balance.batch_meters(usage.get('ranking'), now=now,
+                                       keep=lambda key: key in (group + ':5h', group + ':7d'))
+    return {key.split(':', 1)[1]: value for key, value in found.items()}
+
+
+def due(settings_path, candidate, now, *, marker):
+    """Whether a current Antigravity candidate needs a background read."""
+    from runtime.accounts import opencode_account as account, routing_observations as observations, subscription_billing
+    try:
+        if account.family(candidate) != 'antigravity' or candidate.get('pool') != account.POOLS['antigravity'] \
+                or type(marker) is not str or route.group_of(candidate.get('model_id')) not in ('claude', 'gemini-pro'):
+            return False
+        pool = route.read_pool(route.accounts_path(os.environ))
+        if pool is None or len(route._usable(pool)) != 1:
+            return False
+        part = account._part(observations._read(account._store(settings_path)), 'antigravity')
+        record = account._billable(part, now)
+        if record is None or subscription_billing.marker(account._fact('antigravity', record, candidate, 'unknown'),
+                                                         candidate, now) != marker:
+            return False
+        return account._usage_due(_bound(part.get(FIELD), record), now)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def refresh(settings_path, *, environ=None, command=None):
+    """Store one bounded usage attempt for the current proved binding."""
+    from runtime.accounts import continuity, opencode_account as account, routing_observations as observations
+    try:
+        if not isinstance(settings_path, Path) or not settings_path.is_absolute():
+            return 'failed'
+        store = account._store(settings_path)
+        if account._billable(account._part(observations._read(store), 'antigravity'), int(time.time())) is None:
+            return 'unbound'
+        with storage._locked(store, block=False, lock=LOCK) as held:
+            if held is None:
+                return 'busy'
+            bound, skip = {}, []
+
+            def start(part):
+                now = int(time.time())
+                record = account._billable(part, now)
+                usage = _bound(part.get(FIELD), record)
+                if record is None or not account._usage_due(usage, now):
+                    skip.append('unbound' if record is None else 'not_due')
+                    raise ValueError('skipped')
+                bound.update(key=record['key'], generation=record['generation'], started=now, finished=None,
+                             ok=False, reset=None, ranking=usage.get('ranking') if usage else None)
+                return {FIELD: dict(bound)}
+            try:
+                account._transition(settings_path, 'antigravity', start)
+            except ValueError:
+                if skip:
+                    return skip[0]
+                raise
+            found = read_meters(environ=environ, command=command)
+            finished = int(time.time())
+
+            def publish(part):
+                record = account._billable(part, int(time.time()))
+                usage = _bound(part.get(FIELD), record)
+                if usage is None or continuity._proved(part, bound['key']) != bound['generation'] \
+                        or usage.get('started') != bound['started'] or usage.get('ok') is not False:
+                    skip.append('unbound')
+                    raise ValueError('skipped')
+                change = dict(bound, finished=finished)
+                if found:
+                    first = next(iter(found.values()))
+                    change.update(ok=True, started=max(bound['started'], first['earliest']),
+                                  reset=min(meter['reset_at'] for meter in found.values()),
+                                  ranking=usage_balance.batch_after(bound['ranking'], earliest=first['earliest'],
+                                                                     latest=first['latest'], meters=found))
+                return {FIELD: change}
+            try:
+                account._transition(settings_path, 'antigravity', publish)
+            except ValueError:
+                if skip:
+                    return skip[0]
+                raise
+            return 'stored' if found else 'failed'
+    except Exception:
+        return 'failed'

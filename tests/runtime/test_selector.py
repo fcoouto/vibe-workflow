@@ -2150,10 +2150,12 @@ class HomePlanTest(unittest.TestCase):
         with mock.patch.dict(routing.HOME, google="opencode-google-subscription"):  # a wrong home flips the pick
             self.assertEqual(self.routes(self.select(Facts(), given))[:2], [GOOGLE_NEON, AG_NEON])
 
-    def hinted(self, used, left=7200, *, claude=CLAUDE_PLAIN):
+    def hinted(self, used, left=7200, *, claude=CLAUDE_PLAIN, weekly=None):
         hints = {CLAUDE_OPUS: claude}
         if used is not None:
             hints[AG_OPUS] = {"5h": fresh(used, left, 18000)}
+            if weekly is not None:
+                hints[AG_OPUS]["7d"] = weekly
         return Hinted(hints)
 
     def balance(self, source):
@@ -2161,7 +2163,7 @@ class HomePlanTest(unittest.TestCase):
         return self.select(source, models)
 
     def test_balancing_moves_tie_to_antigravity(self):
-        source = self.hinted(20)
+        source = self.hinted(20, weekly=fresh(30, 4 * 86400, 604800))
         result = self.balance(source)
         self.assertEqual(self.routes(result), [AG_OPUS, CLAUDE_OPUS])
         self.assertEqual(set(source.hint_reads), {CLAUDE_OPUS, AG_OPUS})
@@ -2169,8 +2171,12 @@ class HomePlanTest(unittest.TestCase):
         self.assertEqual(self.routes(self.balance(self.hinted(None)))[0], CLAUDE_OPUS)
 
     def test_antigravity_over_90_used_no_boost(self):
-        self.assertEqual(self.routes(self.balance(self.hinted(91, 1000)))[0], CLAUDE_OPUS)
-        self.assertEqual(self.routes(self.balance(self.hinted(90, 1000)))[0], AG_OPUS)
+        weekly = fresh(30, 4 * 86400, 604800)
+        self.assertEqual(self.routes(self.balance(self.hinted(91, 1000, weekly=weekly)))[0], CLAUDE_OPUS)
+        self.assertEqual(self.routes(self.balance(self.hinted(90, 1000, weekly=weekly)))[0], AG_OPUS)
+
+    def test_plugin_file_five_hour_alone_no_longer_boosts(self):
+        self.assertEqual(self.routes(self.balance(self.hinted(20)))[0], CLAUDE_OPUS)
 
 
 if __name__ == "__main__":
