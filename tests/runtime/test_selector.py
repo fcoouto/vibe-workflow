@@ -1923,6 +1923,30 @@ class UsageRefreshTest(PluginStore, unittest.TestCase):
         self.assertEqual((result["route"]["route"], result["usage_refresh"]), (flash, ["antigravity"]))
         self.assertEqual(ahead.due_reads, [flash, AG_OPUS])  # the supported route after it still asks
 
+    def test_antigravity_beside_a_plan_without_usage_scores_asks_for_nothing(self):
+        # The Google AI plan has no usage score, so no reading could move this pair: the read would change nothing.
+        raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-neon", 10, 4, 20, 60),
+                   ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: comparable, carbon first
+        for first, plan, pool in (("google", "gemini-4-carbon", "antigravity-gemini-4-neon-high"),
+                                  ("antigravity", "gemini-4-neon", "antigravity-gemini-4-carbon-high")):
+            with self.subTest(first=first):
+                source = Due()
+                result = self.select(source, raw=raw, models=[model("google-ai-plan", plan, released=0),
+                                                              *ag_models(pool)])
+                picks = [routing_paths.path_of(item["route"]) for item in [result["route"], *result["alternatives"]]]
+                self.assertEqual(picks, [f"opencode-{first}-subscription",
+                                         "opencode-antigravity-subscription" if first == "google"
+                                         else "opencode-google-subscription"])
+                self.assertNotIn("usage_refresh", result)
+                self.assertEqual(source.due_reads, [])
+        # A third plan that has a usage score makes the same Antigravity route worth reading again.
+        source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
+        result = self.select(source, raw=raw, models=[
+            model("google-ai-plan", "gemini-4-carbon", released=0), *ag_models("antigravity-gemini-4-neon-high"),
+            model("claude-agent", "claude-opus-5-5", released=0)])
+        self.assertEqual(result["usage_refresh"], ["antigravity"])
+        self.assertEqual(source.due_reads, [AG_NEON])
+
     def test_a_council_pick_never_asks_for_a_read(self):
         source = Due(self.weekly)
         answer = council.pick(dict(v=1, count=2, models=self.models), state_dir=self.root / "state", source=source,

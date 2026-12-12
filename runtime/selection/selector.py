@@ -435,7 +435,8 @@ def _usage_refresh(group, pool, qualifies):
     """The plans, sorted by name, whose usage read is wanted and due for a decided group: after the routes whose
     account changed are removed, a route of the plan must still be the baseline winner or one of its comparable
     rivals, beside another subscription. A plan is asked route by route, in group order, until one read is due.
-    Decided before any score, so an unknown slot can ask. Never changes the pick."""
+    Antigravity asks only beside another subscription that has a usage score: beside one without, no reading could
+    move the order. Decided before any score, so an unknown slot can ask. Never changes the pick."""
     try:
         changed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
         found = _group([item for item in group if item['route'] not in changed], qualifies)
@@ -443,9 +444,12 @@ def _usage_refresh(group, pool, qualifies):
         if found is None or not callable(due):
             return []
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
+        members = (found[0], *found[1])
+        scored = {opencode_account.family(item) for item in members}.intersection(usage_balance.SIBLINGS)
         return [plan for plan in ('antigravity', 'chatgpt')
-                if any(due(copy.deepcopy(item), current) is True for item in (found[0], *found[1])
-                       if opencode_account.family(item) == plan)]
+                if (plan == 'chatgpt' or scored - {plan})
+                and any(due(copy.deepcopy(item), current) is True for item in members
+                        if opencode_account.family(item) == plan)]
     except Exception:
         return []
 
