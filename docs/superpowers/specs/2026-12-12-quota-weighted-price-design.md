@@ -36,7 +36,8 @@ Non-goals:
 - The review fallback with no qualified independent route. It keeps its unbalanced order, as today.
 - A usage report for users. That would be a separate change.
 - New reads, polling, model calls, reservations, debits, task-size estimates or tunable weights.
-- Redesigning the Antigravity route (merged in PR #455). Its meters are an input.
+- Redesigning the Antigravity route (PR #455) or its `agy` usage reader (PR #459, release 0.21.0). Their meters are
+  an input.
 
 Anti-goals:
 
@@ -48,7 +49,8 @@ Anti-goals:
 
 - Advisory only: never launches, admits, reserves or spends; answers still report those as false.
 - Readings stay as shipped: on-demand, reused, fresh for 15 minutes or until reset, bound to the current account.
-  No new acquisition path. The ChatGPT background read keeps its rules; only its trigger is restated below.
+  No new acquisition path. The ChatGPT and Antigravity background reads keep their rules; only their trigger is
+  restated below.
 - Speak in levels and facts. Follow `AGENTS.md`: failing test first, independent review, validate, commit.
 
 ## Approaches
@@ -123,8 +125,13 @@ pace), and use a few exact steps instead of a continuous value.
   (designer's call: keeps the shipped gate in `_group` and the refresh rule in `docs/development.md`).
 - A review computes multipliers inside the qualified independent group only.
 - Readings are the stored hints `ranking_meters` already returns. No new read.
-- The ChatGPT background read (`_usage_refresh`) is wanted when a qualifying ChatGPT route priced within 15/8 of the
-  cheapest qualifier sits beside another subscription in that band and a read is due. Its other rules are unchanged.
+- A background read (`_usage_refresh`, a list of plans) is wanted for ChatGPT or Antigravity when a qualifying route
+  of that plan, priced within 15/8 of the cheapest qualifier, sits beside another subscription in that band and its
+  read is due. Antigravity no longer needs that other subscription to have a usage score: a boosted Antigravity route
+  can now pass an unmetered one (designer's call; it replaces the 0.21.0 rule, which existed only because the
+  bounded reorder could not move an unmetered winner). The other read rules are unchanged: only `claude` and
+  `gemini-pro` Antigravity routes ask, never with several plugin accounts, and a ChatGPT route held for quota still
+  asks while its pause can be revised.
 
 ### Settling
 
@@ -158,20 +165,24 @@ Synthetic; identical billing, access and scores unless a case says otherwise.
 12. An aging reading never raises `m`; a reading that expires before final confirmation restores the raw order; an
     account change during the pick drops the moved routes as today.
 13. Only one subscription path among qualifiers: no hint is read.
+14. An Antigravity route beside only an unmetered plan (the Google AI plan), in either order, asks for its read;
+    with a fresh 3/2 boost and a price within 1.5× it goes first.
 
 ## Files the change touches
 
-- `runtime/usage_balance.py`: add the multiplier (headroom check plus stepped `expiry_score`); remove `comparable`,
-  `reorder`, `MIN_GAIN`, `PRICE_RATIO`, `SCORE_RATIO` once unused.
-- `runtime/routing.py`: let the level order take an effective price per route; keep `_home_first` on the new tier.
-- `runtime/selector.py`: `_group`, `_balance`, `_settle`, `_usage_refresh` as above.
+- `runtime/selection/usage_balance.py`: add the multiplier (headroom check plus stepped `expiry_score`); remove
+  `comparable`, `reorder`, `MIN_GAIN`, `PRICE_RATIO`, `SCORE_RATIO` once unused.
+- `runtime/selection/routing.py`: let the level order take an effective price per route; keep `_home_first` on the new
+  tier.
+- `runtime/selection/selector.py`: `_group`, `_balance`, `_settle`, `_usage_refresh` as above.
 - Tests in `tests/runtime/test_usage_balance.py` and `tests/runtime/test_selector.py`.
 - `docs/development.md` "Subscription usage balance: what is known": restate the ordering and the refresh trigger.
 - `README.md` step 3 ("Balance"): update only through the `impeccable` skill, per `AGENTS.md`.
 
-Base: `main` at `b31a9a8`, which includes the Antigravity route (PR #455). Its home-plan tie-break and empty
-`SIBLINGS['antigravity']` carry over. Its inferred windows can boost through `expiry_score` and penalize only through
-headroom, which keeps that route's "a wrong guess only under-boosts" assumption.
+Base: `main` at `b89af13` (release 0.21.0), with the runtime folder layout (PR #458) and the `agy` usage reader
+(PR #459). The home-plan tie-break carries over. Antigravity's named `agy` meters score like Claude's and ChatGPT's
+(`SIBLINGS['antigravity'] = {'5h': ('7d',)}`); a plugin-file meter alone, whose window is inferred, can only penalize
+through headroom, never boost, which keeps that route's "a wrong guess only under-boosts" assumption.
 
 ## Left to the builder
 

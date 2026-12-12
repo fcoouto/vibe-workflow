@@ -4,11 +4,19 @@
 
 **Goal:** Replace the bounded "comparable" reorder in `smart_router_select` with one rule: sort qualifying picks by `price / m`, where `m` is a four-step usage multiplier.
 
-**Architecture:** `runtime/usage_balance.py` gains the pure multiplier and price-band helpers and loses `comparable`, `reorder` and their constants. `runtime/routing.py` gains one sort that takes an effective price per route and keeps the home-plan tie-break. `runtime/selector.py` keeps its reading, account-change and settling safety and swaps the comparison it feeds.
+**Architecture:** `runtime/selection/usage_balance.py` gains the pure multiplier and price-band helpers and loses `comparable`, `reorder` and their constants. `runtime/selection/routing.py` gains one sort that takes an effective price per route and keeps the home-plan tie-break. `runtime/selection/selector.py` keeps its reading, account-change and settling safety, swaps the comparison it feeds, and asks for background reads (ChatGPT and Antigravity) from the price band.
 
 **Tech Stack:** Python 3 standard library (`fractions.Fraction`), `unittest`.
 
 **Spec:** `docs/superpowers/specs/2026-12-12-quota-weighted-price-design.md`
+
+**Base:** `main` at `b89af13` (release 0.21.0): runtime folder layout (#458) and the `agy` usage reader (#459).
+
+**Test runs:**
+- Affected tier: `python3 -B -m unittest <modules>` with the modules each task names.
+- Full command: `python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js"`.
+- Full gate: `ci test` (the `test` job matrix in `.github/workflows/check.yml`) on the pull request; also run locally through `run_queued.py` on the final tree. About 3 minutes locally.
+- Per-test timeout: none; readers carry their own bounds.
 
 ## Global Constraints
 
@@ -19,7 +27,8 @@
 - Near-floor or below-level winner, council seats and the review fallback with no independent route: no reads, no multipliers, no refresh demand (unchanged).
 - A usage move never recomputes effort.
 - Rules, comments and docs name levels and facts, never models. Fixture model IDs in tests stay as they are.
-- Failing test first; run `python3 -B scripts/validate.py` and `python3 -B -m unittest discover -s tests -t .` before each commit.
+- Background-read demand: ChatGPT or Antigravity asks when a qualifying route of that plan is in the band beside another subscription and its read is due. Antigravity no longer needs that other subscription to have a usage score. Only `claude` and `gemini-pro` Antigravity routes ask, never with several plugin accounts; the paused-ChatGPT trigger (`_paused_usage_refresh`) is unchanged.
+- Failing test first; run `python3 -B scripts/validate.py` and the task's affected tier before each commit.
 - `README.md` changes go through the `impeccable` skill only.
 
 ## Review Focus
@@ -35,8 +44,8 @@
 ### Task 1: Multiplier, band and effective-price sort
 
 **Files:**
-- Modify: `runtime/usage_balance.py` (add constants and three functions; keep `comparable`/`reorder` for now)
-- Modify: `runtime/routing.py:103-146` (add `by_effective_price` next to `order`)
+- Modify: `runtime/selection/usage_balance.py` (add constants and three functions; keep `comparable`/`reorder` for now)
+- Modify: `runtime/selection/routing.py:104-146` (add `by_effective_price` next to `order`)
 - Test: `tests/runtime/test_usage_balance.py` (new class `MultiplierTest`), `tests/runtime/test_routing.py`
 
 **Interfaces:**
@@ -139,26 +148,26 @@ Add `from fractions import Fraction` to the imports of both test files. In `test
 Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing -v`
 Expected: FAIL with `AttributeError` on `multiplier`, `in_band`, `weigh`, `by_effective_price`.
 
-- [ ] **Step 3: Implement** the Interfaces above in `runtime/routing.py` and `runtime/usage_balance.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
+- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/routing.py` and `runtime/selection/usage_balance.py`. `usage_balance` already imports `routing`; `routing` must not import `usage_balance`.
 
 - [ ] **Step 4: Run the tests and confirm they pass**
 
-Run: `python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing -v`
-Expected: PASS.
+Run: `python3 -B scripts/validate.py && python3 -B -m unittest tests.runtime.test_usage_balance tests.runtime.test_routing tests.runtime.test_selector`
+Expected: `validation: passed`; PASS (the selector tests are unchanged in this task and must still pass).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add runtime/usage_balance.py runtime/routing.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py
+git add runtime/selection/usage_balance.py runtime/selection/routing.py tests/runtime/test_usage_balance.py tests/runtime/test_routing.py
 git commit -m "feat(router): add quota multiplier, price band and effective-price sort"
 ```
 
 ### Task 2: Wire the selector and retire the bounded reorder
 
 **Files:**
-- Modify: `runtime/selector.py:343-446` (`_expiry`, `_group`, `_balance`, `_usage_refresh`)
-- Modify: `runtime/usage_balance.py` (remove `comparable`, `reorder`, `_identity`, `_expiry_of`, `MIN_GAIN`, `PRICE_RATIO`, `SCORE_RATIO`; update the module docstring)
-- Test: `tests/runtime/test_selector.py`, `tests/runtime/test_usage_balance.py`
+- Modify: `runtime/selection/selector.py:345-455` (`_expiry`, `_group`, `_balance`, `_usage_refresh`)
+- Modify: `runtime/selection/usage_balance.py` (remove `comparable`, `reorder`, `_identity`, `_expiry_of`, `MIN_GAIN`, `PRICE_RATIO`, `SCORE_RATIO`; update the module docstring)
+- Test: `tests/runtime/test_selector.py`, `tests/runtime/test_usage_balance.py`, `tests/runtime/test_readers.py`
 
 **Interfaces:**
 - Consumes: `usage_balance.multiplier`, `usage_balance.in_band`, `usage_balance.weigh`, `usage_balance.expires_at` (Task 1).
@@ -166,7 +175,7 @@ git commit -m "feat(router): add quota multiplier, price band and effective-pric
   - `selector._multiplier(source, item, now) -> tuple[Fraction, int | None]`: replaces `_expiry`. `(m, end)`; `end` is `expires_at(hints, now=now)` when `m != 1`, else `None`.
   - `selector._group(ordered, qualifies) -> list | None`: `None` when `qualifies` is `None`, `ordered` is empty or `ordered[0]` does not qualify (near-floor or below level). Otherwise the qualifying items with `in_band(item, ordered[0])`, `ordered[0]` first; `None` unless at least two distinct `path` values are among them.
   - `selector._balance(ordered, pool, qualifies)`: read `_multiplier` for each band route once, keep `m != 1` in `multipliers`, `balanced = usage_balance.weigh(ordered, multipliers)`. Unchanged order returns `ordered`. Participants are `ordered[0]` plus every route with `m != 1`: run the existing per-scope account-change check over them, and set `pool['reordered']`, `pool['ranked'] = now`, `pool['expires'] = min(ends)` as today. Any exception returns `ordered`.
-  - `selector._usage_refresh(group, pool, qualifies)`: same as today, with `wanted` taken from the `_group` band.
+  - `selector._usage_refresh(group, pool, qualifies) -> list[str]`: the sorted plans among `('antigravity', 'chatgpt')` with a route in the `_group` band (after removing routes whose account changed) whose read is due, asked route by route in group order as today. Drop the `scored` condition: any other subscription in the band is enough for Antigravity. `_paused_usage_refresh` and the answer code that merges it stay as they are.
   - `_settle` and `_choose` keep their code.
 
 - [ ] **Step 1: Update and add failing tests** in `tests/runtime/test_selector.py`. Prices below are `(3 * input + output) / 4`. `CLAUDE_PLAIN` gives 1, `GO_HEALTHY` and `CHATGPT_SOON` give 3/2, and the reference weekly `fresh(40, 72 * 3600, 604800)` gives 5/4.
@@ -176,10 +185,13 @@ Change these expectations:
 - `test_an_alias_heavy_group_rechecks_each_scope_once_and_confirms_three`: pick `KIMI[1]`, alternatives `[KIMI[2], KIMI[3]]`, phases `{"_balance": 2, "_confirm": 3}` (the Claude baseline and the Go scope).
 - `test_a_stale_baseline_beyond_the_pick_limit_is_still_excluded`: unchanged expectations (`KIMI[1]`, then `[KIMI[2], KIMI[3]]`, both Claude routes excluded).
 - `test_the_price_bound_is_inclusive_at_exactly_one_and_a_half_times_the_baseline` becomes `test_an_exact_effective_price_tie_falls_to_score`. `claude=(0.15, 0.15, 76)` with `go=(0.225, 0.225, 75)` ties at 0.15, so the stronger `CLAUDE_ROUTE` wins. `go=(0.225, 0.224999, 75)` (one tick cheaper) picks `GO_ROUTE`.
-- `UsageRefreshTest.test_an_unknown_chatgpt_baseline_with_a_comparable_rival_asks_for_a_read`: the pick is now `CLAUDE_ROUTE` (6 / 1.25 = 4.8 < 5). `usage_refresh` stays true, `due_reads` stays `[CHATGPT_ROUTE]`, and `due_markers` equals the ChatGPT alternative's `account_marker`.
+- `UsageRefreshTest.test_an_unknown_chatgpt_baseline_with_a_comparable_rival_asks_for_a_read`: the pick is now `CLAUDE_ROUTE` (6 / 1.25 = 4.8 < 5). `usage_refresh` stays `["chatgpt"]`, `due_reads` stays `[CHATGPT_ROUTE]`, and `due_markers` equals the ChatGPT alternative's `account_marker`.
 - `test_a_chatgpt_rival_at_exactly_the_price_bound_asks_for_a_read`: use `gpt=(0.28125, 0.28125, 78)`, which asks. The case above it uses `gpt=(0.28125, 0.281251, 78)`, which asks nothing and has `due_reads == []`. `CLAUDE_ROUTE` wins both.
 - `test_an_unknown_chatgpt_baseline_without_a_comparable_rival_asks_for_nothing`: keep only the price case `gpt=(1, 5, 78)`. Move the score case `gpt=(3, 11, 80)` into the "asks" test above it: it now asks and `CLAUDE_ROUTE` wins.
 - `test_a_comparable_chatgpt_rival_of_another_baseline_asks_for_a_read`: the `beyond` case uses `gpt=(6, 30, 78)` (12 > 11.25).
+- `test_antigravity_beside_a_plan_without_usage_scores_asks_for_nothing` becomes `test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it`. In both orders (Google AI plan first, Antigravity first) `usage_refresh == ["antigravity"]` and `due_reads` names the Antigravity route. Add: with a fresh Antigravity reading that gives 3/2 (`{"5h": fresh(20, 3600, 18000), "7d": fresh(30, 4 * 86400, 604800)}`) in the Google-first order, the Antigravity route goes first (8 / 1.5 < 6). The third-plan case at the end stays as it is.
+- `test_flash_never_asks`: only its comment changes ("within 1.5 times its 6" becomes "within 15/8 of its 6").
+- `tests/runtime/test_readers.py` picks that assert `usage_refresh` (around lines 3805-3830): change an expectation only where the band or a multiplier changes it, and put the arithmetic in a comment.
 
 Add to `BalanceTest`:
 
@@ -236,27 +248,27 @@ Also fix the comments that describe the old rule. Do not change these tests' ass
 
 - [ ] **Step 2: Run the selector tests and confirm the new and changed ones fail**
 
-Run: `python3 -B -m unittest tests.runtime.test_selector -v`
+Run: `python3 -B -m unittest tests.runtime.test_selector tests.runtime.test_readers`
 Expected: FAIL on the tests above; every other test passes.
 
-- [ ] **Step 3: Implement** the Interfaces above in `runtime/selector.py`. Then remove the retired names from `runtime/usage_balance.py`. `grep -rn "comparable\|\.reorder(\|MIN_GAIN\|PRICE_RATIO\|SCORE_RATIO" runtime tests index.js src` must print nothing.
+- [ ] **Step 3: Implement** the Interfaces above in `runtime/selection/selector.py`. Then remove the retired names from `runtime/selection/usage_balance.py`, and rewrite the docstrings of `_group`, `_balance` and `_usage_refresh` for the band. `grep -rn "comparable\|\.reorder(\|MIN_GAIN\|PRICE_RATIO\|SCORE_RATIO" runtime tests index.js src` must print nothing.
 
-- [ ] **Step 4: Run the full suite**
+- [ ] **Step 4: Run the affected tier**
 
-Run: `python3 -B scripts/validate.py` and `python3 -B -m unittest discover -s tests -t .` and `node --test "tests/**/*.test.js"`
-Expected: `validation: passed`; all tests OK. The existing review, home-plan and moving-clock tests pass unchanged except where Step 1 lists a change.
+Run: `python3 -B scripts/validate.py && python3 -B -m unittest tests.runtime.test_selector tests.runtime.test_usage_balance tests.runtime.test_readers tests.runtime.test_council tests.runtime.test_agy tests.runtime.test_select_cli`
+Expected: `validation: passed`; all OK. The existing review, home-plan, Antigravity and moving-clock tests pass unchanged except where Step 1 lists a change.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add runtime/selector.py runtime/usage_balance.py tests/runtime/test_selector.py tests/runtime/test_usage_balance.py
+git add runtime/selection/selector.py runtime/selection/usage_balance.py tests/runtime/test_selector.py tests/runtime/test_usage_balance.py tests/runtime/test_readers.py
 git commit -m "feat(router): order qualifying picks by quota-weighted price"
 ```
 
 ### Task 3: Docs
 
 **Files:**
-- Modify: `docs/development.md` ("Subscription usage balance: what is known", currently near line 928)
+- Modify: `docs/development.md` ("Subscription usage balance: what is known", near line 1016)
 - Modify: `README.md` step 3 "Balance" (lines 59-61), via the `impeccable` skill
 - Modify: `docs/superpowers/specs/2026-11-26-subscription-usage-balance-design.md` status line
 
@@ -264,7 +276,7 @@ git commit -m "feat(router): order qualifying picks by quota-weighted price"
   - qualifiers within 15/8 of the cheapest qualifier are sorted by price ÷ m;
   - m is 4/5 under 10 points left on any fresh meter, 5/4 or 3/2 from the expiry score, else 1;
   - the worst swing is 1.875×.
-  Point to the new spec. In "Demand and bounds", replace "comparable, qualifying rivals" with "a qualifier within 15/8 of the cheapest qualifier's price". Add to the accepted limits: a wrong-account ChatGPT reading over 90% can push a pick at most 1.25× pricier.
+  Point to the new spec. In "Demand and bounds" (near line 1062), replace "comparable, qualifying rivals" with "a qualifier within 15/8 of the cheapest qualifier's price", and drop the sentence that Antigravity asks only beside a subscription with a usage score. Add to the accepted limits: a wrong-account ChatGPT reading over 90% can push a pick at most 1.25× pricier.
 - [ ] **Step 2:** Load the `impeccable` skill. Rewrite README step 3 so it says three things: usage moves a pick only among models that clear the level and within a small price margin; a plan whose allowance would reset unused counts cheaper; a plan close to a limit counts dearer. Keep the GIF alt text accurate: it says the plans are "nearly equal", which still holds.
 - [ ] **Step 3:** Add to the 26 November design's status line: "Ranking guardrails superseded by [Quota-Weighted Price](2026-12-12-quota-weighted-price-design.md), 12 December 2026."
 - [ ] **Step 4:** Run `python3 -B scripts/validate.py`. Expected: `validation: passed`.
@@ -274,3 +286,12 @@ git commit -m "feat(router): order qualifying picks by quota-weighted price"
 git add docs/development.md README.md docs/superpowers/specs/2026-11-26-subscription-usage-balance-design.md
 git commit -m "docs: describe quota-weighted price ordering"
 ```
+
+## After the tasks
+
+- Full gate on the final tree (see header), then the pull request's CI.
+- Live validation, only with the user's go-ahead for that run, using real readings and no inference:
+  1. Run the branch's `scripts/select.py` against the real state folder (`~/.local/state/vibe-workflow/smart-router`) for a level-2 review pick and a level-3 planning pick.
+  2. For every qualifier in the band, print its `m` from the stored meters (`usage_balance.multiplier`) and its effective price.
+  3. Expected: the order equals the sort by effective price, then the existing tie-breaks. An Antigravity Gemini Pro route with a fresh boost moves ahead of a cheaper route within 1.5x; a group over 90% used counts 1.25x dearer.
+  4. Record what was seen in the pull request, and in a qualification report after the next release.
