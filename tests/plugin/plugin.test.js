@@ -1434,8 +1434,10 @@ const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subage
   "active skill name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this " +
   "session's provider. Otherwise leave it unset."
 const ROUTER_NOTE = "Smart Router is on: when no exact model is named, consult smart_router_select first, describing " +
-  "the task by its facts: files, spec, risk. If it has no recommendation, show its notice in chat when present. Do not " +
-  "retry automatically or override a native denial; routing grants no launch or spending authority."
+  "the task by its facts: files, spec, risk. If quota exhaustion or expired provider access blocks a recommended " +
+  "launch before work starts, repeat the same smart_router_select request with the failed model_ref added to " +
+  "constraints.excluded_models. A failed launch does not count as a review. If there is no recommendation, show " +
+  "its notice when present and do not retry. Never override a native denial; routing grants no launch or spending authority."
 const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${MODEL_NOTE} ${ROUTER_NOTE}`
 const NEVER = "NEVER set this unless the user explicitly asks for a particular model or variant."
 const schema = () => ({ subagent: { description: "Spawns an agent in a child session.", input: { type: "object",
@@ -1811,7 +1813,8 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
   assert.ok(select.description.length < 2048)
   assert.match(select.description, /one task of a written plan/)
   assert.match(select.description, /estimate_agentic_effort_hours/)
-  assert.match(select.description, /One request per delegated task\. Rate risk by what a mistake would cost/)
+  assert.match(select.description, /One request per delegated task unless quota exhaustion or expired provider access prevents launch\./)
+  assert.match(select.description, /Rate risk by what a mistake would cost/)
   assert.doesNotMatch(select.description, /Rate the task, not the project/)
   assert.doesNotMatch(select.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
   const feedback = h.tools.get("smart_router_feedback")
