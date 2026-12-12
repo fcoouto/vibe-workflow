@@ -9,7 +9,8 @@ import time
 import urllib.parse
 import urllib.request
 
-from runtime import routing, storage
+from runtime.selection import routing
+from runtime import storage
 
 URL = 'https://openrouter.ai/api/v1/models'
 HOST = 'openrouter.ai'

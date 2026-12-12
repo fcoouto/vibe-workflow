@@ -1,5 +1,6 @@
 """Claude-only account-bound snapshot for scoped-limit interpretation; no adapter."""
-from runtime import routing, storage
+from runtime.selection import routing
+from runtime import storage
 
 MAX_MODELS = 32
 BINDING_FIELDS = ('client_version', 'connection', 'controls')
@@ -10,7 +11,7 @@ def _path(settings_path):
 
 
 def _binding(settings_path, client):
-    from runtime import claude_usage
+    from runtime.plans.claude import usage as claude_usage
     return claude_usage.binding(settings_path) if client == 'claude-code' else None
 
 

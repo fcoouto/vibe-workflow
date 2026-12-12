@@ -13,7 +13,8 @@ from fractions import Fraction
 import math
 import re
 
-from runtime import routing, storage
+from runtime.selection import routing
+from runtime import storage
 
 BOOST_WINDOWS = ('5h', '7d')
 LENGTHS = {window: length for window, length in storage.RATE_WINDOWS.values()}  # the purported duration of 5h and 7d

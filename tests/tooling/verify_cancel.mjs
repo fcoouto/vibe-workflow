@@ -103,7 +103,8 @@ try {
 import json, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from runtime import claude_usage, processes
+from runtime import processes
+from runtime.plans.claude import usage as claude_usage
 settings = Path(sys.argv[2])
 assert claude_usage.account(settings, int(time.time())) is None
 with processes._pool_lock(settings, "opencode-account", 0) as outer:

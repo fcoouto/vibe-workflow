@@ -3,7 +3,10 @@ once from the Codex login, assumed to be the same ChatGPT account) or, without i
 shortens a still-valid pause."""
 import time
 
-from runtime import codex_reset, continuity, storage, usage_balance
+from runtime.plans.chatgpt import codex as codex_reset
+from runtime.accounts import continuity
+from runtime import storage
+from runtime.selection import usage_balance
 
 FILE = 'chatgpt-limit.json'
 FALLBACK = 3600

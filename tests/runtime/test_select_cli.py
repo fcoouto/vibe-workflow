@@ -124,7 +124,7 @@ print(json.dumps(dict(id=2, result=dict(rateLimitsByLimitId=dict(codex=dict(limi
 class UsageRefreshCliTest(unittest.TestCase):
     """The private `--usage-refresh` mode: exact `{}` in, one fixed state out, never beside another mode."""
     def setUp(self):
-        from runtime import opencode_account
+        from runtime.accounts import opencode_account
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()

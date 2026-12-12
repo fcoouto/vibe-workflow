@@ -26,7 +26,7 @@ import os  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runtime import opencode_account  # noqa: E402
+from runtime.accounts import opencode_account
 
 PLUGIN_ID = 'id: "vibe-workflow",'
 LIVE_ID = 'id: "vibe-workflow-live",'

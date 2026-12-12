@@ -51,8 +51,10 @@ import subprocess
 import threading
 import time
 
-from runtime import claude_quota, processes as lifecycle, routing, routing_observations as observations, \
-    routing_paths, storage, usage_balance
+from runtime.plans.claude import quota as claude_quota
+from runtime import processes as lifecycle, storage
+from runtime.selection import routing, routing_paths, usage_balance
+from runtime.accounts import routing_observations as observations
 
 PATH = 'claude-native-subscription'
 POOL = 'claude-subscription'
@@ -251,7 +253,7 @@ def parse_account(init, use):
     other source) nor an `apiKeySource` (a key). The subscription type is the normalized one of the same exchange's
     usage answer: initialization carries only the user-visible plan label ("Claude Max"), which is never matched."""
     key = parse_identity(init, use)
-    from runtime import native_catalog
+    from runtime.plans.claude import catalog as native_catalog
     models = native_catalog.from_claude_initialize(init)
     version = init.get('claude_code_version')
     if not models or not routing._text(version):
@@ -441,7 +443,8 @@ def _bound_exhaustion(settings_path, route, now, native, *, required=False, earl
     """`(binding_current, remaining)` from one state read: whether `native` is still the current account's binding,
     and the seconds until its bound quota's reset (None when that account has no usable quota row). This takes no
     lock; it is the gate's private read, and `exhaustion_left` is its public number-or-None form."""
-    from runtime import native_catalog, opencode_account
+    from runtime.plans.claude import catalog as native_catalog
+    from runtime.accounts import opencode_account
     if settings_path is None or type(route) is not dict or route.get('pool') != POOL \
             or opencode_account.family(route) != 'claude':
         return False, None
@@ -478,7 +481,8 @@ def ranking_meters(settings_path, route, now, *, native):
     """Claude ranking hints for `route`, bound to the login `native` (the OpenCode fact's native digest): fresh account
     windows, and scoped meters only where the bound catalog covers the route's model. Empty unless the stored batch
     belongs to that login and generation; a malformed meter is dropped alone."""
-    from runtime import native_catalog, opencode_account
+    from runtime.plans.claude import catalog as native_catalog
+    from runtime.accounts import opencode_account
     if settings_path is None or type(route) is not dict or route.get('pool') != POOL \
             or opencode_account.family(route) != 'claude':
         return {}
@@ -501,7 +505,7 @@ def exhaustion_left(settings_path, route, now, *, native=None):
     `native` is the opaque native binding of the billing read that proved this route's account (`opencode_account`'s
     record). Omitted, it is the current OpenCode Claude account's own binding, or None without one. A binding that no
     longer matches the account gives None: no quota is applied. This takes no lock."""
-    from runtime import opencode_account
+    from runtime.accounts import opencode_account
     if native is None:
         found = opencode_account._account(settings_path, 'claude', now)
         native = found['native'] if found is not None else None
@@ -601,7 +605,7 @@ def usable(settings_path, now):
 def billing_fact(settings_path, route, now):
     """An account-bound fact for `route` (`subscription_billing.problem`'s shape) while the account read is current;
     `paid_crossover` reports the account's own overflow state and gates nothing."""
-    from runtime import subscription_billing
+    from runtime.accounts import subscription_billing
     current = account(settings_path, now) if applies(route) else None
     if current is None:
         return None
@@ -756,7 +760,7 @@ def _expect(key, generation, change):
 def _fresh(settings_path, need, now):
     """Whether the required metadata is current (the account and the catalog snapshot bound to the client's current
     binding, whatever the quota state) and then each demanded window (none with `need=()`) has a fresh reading."""
-    from runtime import native_catalog
+    from runtime.plans.claude import catalog as native_catalog
     snapshot = native_catalog.stored(settings_path, CLIENT)
     current = native_catalog._binding(settings_path, CLIENT)
     if account(settings_path, now) is None or snapshot is None or type(current) is not dict \
@@ -778,7 +782,7 @@ def _record(settings_path, init, use, started, received, held):
     and only after every row is stored, the confirmed exchange. A usage problem still records the account and catalog,
     with no confirmed exchange, so no earlier row stays usable. Rows are bound to the key and generation, so another
     account's or generation's rows never match; nothing earlier is re-dated."""
-    from runtime import native_catalog
+    from runtime.plans.claude import catalog as native_catalog
     key = parse_identity(init, use)
     check_quiet(use)
     _transition(settings_path, _observe(key, held))  # recorded before the catalog can refuse the exchange
@@ -876,7 +880,7 @@ def refresh(settings_path, *, need=None, force=False, command=None, environ=None
 
 def probe_limit(settings_path, *, expected, reset_at, command=None, environ=None, timeout=TIMEOUT):
     """Compatibility entry for the existing limit worker."""
-    from runtime import claude_probe
+    from runtime.plans.claude import probe as claude_probe
 
     return claude_probe.probe_limit(settings_path, expected=expected, reset_at=reset_at,
                                     command=command, environ=environ, timeout=timeout)

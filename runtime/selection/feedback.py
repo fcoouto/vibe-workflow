@@ -6,8 +6,8 @@ from pathlib import Path
 import math
 import re
 
-from runtime import routing
-from runtime import scores
+from runtime.selection import routing
+from runtime.selection import scores
 from runtime import storage
 
 FILE = 'router-feedback.json'

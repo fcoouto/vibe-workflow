@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from runtime import antigravity, routing, routing_paths, scores, selector, usage_balance
+from runtime.plans.antigravity import route as antigravity
+from runtime.selection import routing, routing_paths, scores, selector, usage_balance
 from tests.runtime import test_selector as sel
 
 # Labelled evidence, not rules: the ids the design spec's evidence lists for the plugin's catalog (2026-12-12).

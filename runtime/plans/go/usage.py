@@ -9,7 +9,9 @@ import subprocess
 import sys
 import time
 
-from runtime import continuity, processes, routing, storage, usage_balance
+from runtime.accounts import continuity
+from runtime import processes, storage
+from runtime.selection import routing, usage_balance
 
 WINDOWS = dict(rolling=5 * 3600, weekly=7 * 86400, monthly=31 * 86400)
 ALIAS = dict(rolling='5h', weekly='7d')
@@ -72,10 +74,10 @@ def request(key, deadline, *, env, cancelled=lambda: False):
     if cancelled() or left <= 0 or os.environ.get('VCW_TEST_HOME') or not routing._text(key) or not key.isascii() \
             or any(c.isspace() for c in key):
         return None
-    boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.opencode_go import child; ' \
+    boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.plans.go.usage import child; ' \
            'sys.exit(child(float(sys.argv[2])))'
     try:
-        with subprocess.Popen([sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[1]),
+        with subprocess.Popen([sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[3]),
                                str(left)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               env=env, cwd='/') as worker:
             data = key.encode('ascii')

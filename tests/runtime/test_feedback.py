@@ -26,9 +26,9 @@ def session(number):
 class FeedbackTest(unittest.TestCase):
     def setUp(self):
         try:
-            self.feedback = importlib.import_module("runtime.feedback")
+            self.feedback = importlib.import_module("runtime.selection.feedback")
         except ImportError:
-            self.fail("runtime/feedback.py is missing")
+            self.fail("runtime/selection/feedback.py is missing")
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -431,7 +431,7 @@ class FeedbackSubmitTest(unittest.TestCase):
         return value
 
     def test_rater_id_names_the_creator_and_key(self):
-        from runtime import selector
+        from runtime.selection import selector
         self.assertEqual(selector.rater_id(self.entry(provider="openai", id="gpt-6-2", model="gpt-6-2",
                                                       family="gpt-6"), state_dir=self.state),
                          dict(creator="openai", key="gpt-6-2"))
@@ -440,12 +440,12 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertIsNone(selector.rater_id(self.entry(provider="unknown-lab"), state_dir=self.state))
 
     def test_submit_resolves_rater_and_refuses_self(self):
-        from runtime import selector
+        from runtime.selection import selector
         result = selector.feedback_submit(self.request(rater=self.entry()), state_dir=self.state, now=NOW)
         self.assertEqual(result, dict(state="refused", reason="self_rating"))
 
     def test_unknown_rater_counts_half(self):
-        from runtime import feedback, selector
+        from runtime.selection import feedback, selector
         result = selector.feedback_submit(self.request(rater=self.entry(provider="unknown-lab")),
                                           state_dir=self.state, now=NOW)
         self.assertEqual(result, dict(state="recorded"))
@@ -454,7 +454,7 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertAlmostEqual(entry["wr"], 0.5 * 3)
 
     def test_same_model_on_another_provider_is_refused_as_self_rating(self):
-        from runtime import selector
+        from runtime.selection import selector
         for model in (dict(provider="other-host", id="claude-x-5-2"), dict(provider="other-host", id="vendor/Claude-X-5-2")):
             with self.subTest(model=model):
                 result = selector.feedback_submit(self.request(rater=None, rater_model=model),
@@ -462,7 +462,7 @@ class FeedbackSubmitTest(unittest.TestCase):
                 self.assertEqual(result, dict(state="refused", reason="self_rating"))
 
     def test_claude_agent_alias_resolves_through_the_stored_catalog(self):
-        from runtime import selector
+        from runtime.selection import selector
         with mock.patch.object(selector.native_catalog, "stored",
                                return_value=dict(models=[dict(alias="opus", resolved="claude-x-5-2")])):
             result = selector.feedback_submit(
@@ -471,7 +471,7 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertEqual(result, dict(state="refused", reason="self_rating"))
 
     def test_a_different_model_not_on_the_plan_still_counts_half(self):
-        from runtime import feedback, selector
+        from runtime.selection import feedback, selector
         result = selector.feedback_submit(
             self.request(rater=None, rater_model=dict(provider="other-host", id="mystery-9")),
             state_dir=self.state, now=NOW)
@@ -480,7 +480,7 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertAlmostEqual(entry["w"], 0.5)
 
     def test_a_failing_score_cache_keeps_the_normalized_key_for_the_self_check(self):
-        from runtime import selector
+        from runtime.selection import selector
         with mock.patch.object(selector.scores, "load", side_effect=OSError("unreadable")):
             result = selector.feedback_submit(
                 self.request(rater=None, rater_model=dict(provider="other-host", id="claude-x-5-2")),
@@ -488,7 +488,7 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertEqual(result, dict(state="refused", reason="self_rating"))
 
     def test_a_routed_rater_is_not_judged_by_its_display_id(self):
-        from runtime import feedback, selector
+        from runtime.selection import feedback, selector
         routed = self.entry(provider="openai", id="claude-x-5-2", model="gpt-6-2", family="gpt-6")
         result = selector.feedback_submit(
             self.request(rater=routed, rater_model=dict(provider="openai", id="claude-x-5-2")),
@@ -498,14 +498,14 @@ class FeedbackSubmitTest(unittest.TestCase):
         self.assertAlmostEqual(entry["w"], 1.0)
 
     def test_rater_model_must_be_a_provider_id_pair(self):
-        from runtime import selector
+        from runtime.selection import selector
         for bad in ("opus", dict(provider="p"), dict(provider=1, id="x")):
             with self.subTest(bad=bad):
                 self.assertEqual(selector.feedback_submit(self.request(rater_model=bad), state_dir=self.state, now=NOW),
                                  dict(state="refused", reason="invalid"))
 
     def test_submit_invalid_shape(self):
-        from runtime import selector
+        from runtime.selection import selector
         base = self.request()
         missing = dict(base)
         del missing["rated"]

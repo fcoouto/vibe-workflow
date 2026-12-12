@@ -4,7 +4,7 @@ import json
 import math
 import unittest
 
-from runtime import scores, usage_balance
+from runtime.selection import scores, usage_balance
 
 NOW = 1893570000
 HOUR = 3600

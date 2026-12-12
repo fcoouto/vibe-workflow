@@ -14,8 +14,10 @@ import time
 if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname(os.path.realpath(__file__)):
     del sys.path[0]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import continuity, council, google_limit, opencode_account
-from runtime.selector import check_setup, feedback_submit, refresh, result, select
+from runtime.accounts import continuity, opencode_account
+from runtime.selection import council
+from runtime.plans.google import limit as google_limit
+from runtime.selection.selector import check_setup, feedback_submit, refresh, result, select
 
 MAX_BYTES = 65536
 _cancelled = False

@@ -2,7 +2,9 @@
 import os
 import time
 
-from runtime import claude_quota, claude_usage as native, routing, storage
+from runtime.plans.claude import quota as claude_quota, usage as native
+from runtime.selection import routing
+from runtime import storage
 
 PROBE_FILE = 'claude-limit-probe.json'
 PROBE_LOCK = '.claude-limit-probe.lock'
@@ -90,7 +92,7 @@ def _probe(settings_path, *, expected, reset_at, current, cancelled, deadline, c
     if not owned and not _hint(reset_at, int(time.time())):
         return dict(state='skipped')
     try:
-        from runtime import native_catalog
+        from runtime.plans.claude import catalog as native_catalog
 
         _budget(deadline, cancelled)
         command = command or native.default_command(environ)

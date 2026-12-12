@@ -11,7 +11,9 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from runtime import google_limit, opencode_account, storage
+from runtime.plans.google import limit as google_limit
+from runtime.accounts import opencode_account
+from runtime import storage
 
 NOW = 1_800_000_000
 DAY = 86400

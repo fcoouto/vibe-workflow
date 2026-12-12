@@ -11,6 +11,21 @@ COMMAND = "python3 -B -m unittest discover -s tests -t ."
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_runtime_modules_that_locate_the_repo_count_their_folder_depth(self):
+        # A helper process or rules file found through Path(__file__).parents[n] breaks silently when a module moves.
+        import ast
+        import importlib
+        for name in ("runtime.accounts.opencode_account", "runtime.plans.go.usage", "runtime.selection.routing_paths"):
+            with self.subTest(module=name):
+                source = Path(importlib.import_module(name).__file__)
+                depths = {node.slice.value for node in ast.walk(ast.parse(source.read_text()))
+                          if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+                          and node.value.attr == "parents" and isinstance(node.slice, ast.Constant)}
+                self.assertEqual(len(depths), 1)
+                self.assertEqual(source.resolve().parents[depths.pop()], ROOT)
+        from runtime.selection import routing_paths
+        self.assertTrue(routing_paths.RULES.is_file())
+
     def test_filtered_discovery_without_a_top_level_dir_is_refused(self):
         # test_routing.py is pure logic, so the unrefused run is harmless; it still passes or fails on its own merits.
         done = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_routing.py"],

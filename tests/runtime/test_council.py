@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from runtime import council, scores
+from runtime.selection import council, scores
 from tests.runtime import test_selector as sel
 
 NOW = 2_000_000
@@ -211,7 +211,8 @@ class PickTest(unittest.TestCase):
                           ("google-ai-plan", "gemini-4-neon", "google")])
 
     def test_antigravity_seat_is_concrete(self):
-        from runtime import antigravity, routing
+        from runtime.plans.antigravity import route as antigravity
+        from runtime.selection import routing
         self.fetch = sel.Fetch(sel.AG_BODY)
         self.models = sel.ag_models()
         self.warm()

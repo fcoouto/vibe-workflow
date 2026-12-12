@@ -10,7 +10,8 @@ from unittest import mock
 import urllib.request
 import urllib.response
 
-from runtime import scores, storage
+from runtime.selection import scores
+from runtime import storage
 
 
 def model(id_, score=None, prompt='0.000002', completion='0.00001', created=1000, **extra):
