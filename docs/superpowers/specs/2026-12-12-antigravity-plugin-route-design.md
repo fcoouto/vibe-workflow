@@ -103,7 +103,7 @@ OpenCode CLI 2.3.2 on `PATH`, plugin `opencode-antigravity-auth` 2.1.2 installed
 Read-only: `opencode models`, `/api/model` and `/api/credential` on a private loopback server, and
 the plugin's compiled `dist/`. No inference ran.
 
-- **Catalog.** 21 models under provider `google` with IDs `antigravity-<backend id>`. Examples
+- **Catalog.** 20 models under provider `google` with IDs `antigravity-<backend id>`. Examples
   (labelled, not rules): `antigravity-claude-opus-5-5-{low,medium,high}`,
   `antigravity-claude-sonnet-5-5-{low,medium,high}`, `antigravity-gemini-4-carbon-{low,medium,high}`,
   `antigravity-gemini-4-neon-{low,medium,high,xhigh}`,
@@ -354,7 +354,7 @@ whether the plugin's own transport passes through OpenCode's HTTP hooks is unkno
 
 ## Testing
 
-- Coverage (user requirement): a fixture of the 21 observed IDs plus a synthetic OpenRouter cache
+- Coverage (user requirement): a fixture of the 20 observed IDs plus a synthetic OpenRouter cache
   holding the six entries above; assert every base resolves with `score_source: "openrouter"`, the
   expected creator and key, none borrowed and none unscored, and that each model lands at the
   level its score implies.

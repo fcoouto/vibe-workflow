@@ -863,6 +863,77 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
 
+## Google Antigravity plugin: what is known
+
+The design is `docs/superpowers/specs/2026-12-12-antigravity-plugin-route-design.md`. The
+route covers `google` models whose ID starts with `antigravity-`, served by the community
+plugin `opencode-antigravity-auth`. The plugin's own warning is "Unofficial plugin. Google may
+restrict accounts using third-party clients." The route is automatic once the models are listed
+and the credential is proved; there is no opt-in.
+
+**Observed live on 12 December 2026** (OpenCode CLI 2.3.2, plugin 2.1.2 signed in, read-only:
+`opencode models`, `/api/model`, `/api/credential` and the plugin's compiled `dist/`; no
+inference):
+
+- 20 model IDs under provider `google`, each `antigravity-<backend id>`. Every entry has
+  `variants: []`, so effort is part of the ID (`-low`, `-medium`, `-high`, `-xhigh`). Models
+  come from two labs. Two IDs carry a `-tiered-<effort>` segment; their meaning is unknown.
+- `/api/credential` holds one active `google` row of type `oauth` with `methodID`
+  `antigravity` and a `metadata.antigravityAccountId`. The `google-ai-plan` row is separate.
+- The plugin's accounts file (`antigravity-accounts.json`, mode 0600, in OpenCode's config
+  directory) had no quota cache on this machine.
+- Every folded base has an exact entry in the local OpenRouter cache under its own lab.
+
+**Read from the plugin's code (not observed):** the plugin writes per-account `cachedQuota`
+(one fraction and reset per quota group), `cachedQuotaUpdatedAt`, and `rateLimitResetTimes`
+after a 429. Its default cache TTL is 30 minutes and its soft guard skips accounts at 90% used.
+
+**What Smart Router does (verified by synthetic tests only: fake catalogs, credential rows,
+accounts files and clocks in isolated homes):**
+
+- Folds effort suffixes into virtual variants, one base per model. `-tiered-<effort>` folds into
+  the same base; the plain ID is the target whenever it offers the effort. The pick returns the
+  concrete ID with no `#effort` in `model_ref`.
+- Scores each base by its own lab's OpenRouter entry. An unrecognised base model never borrows
+  another lab's score: it is unscored, but a dated `<key>-MMDD` OpenRouter row of the same key
+  still scores it.
+- Proves the account from the credential row alone (an API-key `google` row, another method, a
+  missing account ID or two active rows are refused). It reads the accounts file only for quota:
+  bounded, no symlink, at most 1 MiB, and only the fields the gate needs.
+- Blocks a quota group only when every usable account (enabled, no verification required) is
+  blocked for it: a future rate-limit mark, or a cache under 30 minutes old at 10% or less
+  remaining with a future reset. It reports `quota_exhausted` with the earliest known reset.
+  A stale cache never blocks; a future rate-limit mark does, whatever the cache's age. Other
+  groups stay eligible. A model-scoped rate-limit mark matches by base model, so a mark on
+  one effort blocks the whole model.
+- A readable file with no usable account excludes the route as `billing_unverified`. A missing or
+  unreadable file, or a missing cache, blocks nothing. A malformed account entry (not an object)
+  makes the whole file count as unreadable, so nothing blocks; this can hide a real
+  `billing_unverified`.
+- Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
+  Gemini models on this route). The rule applies only between copies of one model.
+- `smart_router_select` can then move a tie by usage balancing; the Council keeps the home-plan
+  rule only. Balancing meters need a cache under 900 s old and exactly one usable account. The
+  window is inferred from the time to reset: 5 hours if it is within 5 hours, else 7 days if
+  within 7 days, else no meter.
+
+**Not verified:**
+
+- Live selection, a named council seat and a dispatch with a returned `model_ref`: each needs
+  the user's authorization, and any inference needs explicit approval.
+- Whether the background quota refresh fills `cachedQuota` without the plugin's `/ag` check.
+- How promptly the plugin persists `rateLimitResetTimes`. Smart Router adds no pause of its own.
+- Antigravity's reset windows per group and which bucket the cached fraction belongs to. The
+  gate uses reset times as given; the balancing window is an inference, so the pace veto can
+  misfire.
+- What `-tiered-<effort>` IDs mean.
+- Whether the model-scoped mark key is sent with or without the `antigravity-` prefix; both are
+  matched.
+- Behaviour after switching the `google` connection to an API key. The credential check refuses
+  the route.
+- Other OpenCode and plugin versions.
+- `scripts/live_check.py` never probes this route.
+
 ## Claude subscription limits: what is known
 
 The design is `docs/superpowers/specs/2026-11-26-claude-quota-evidence-design.md`; this section

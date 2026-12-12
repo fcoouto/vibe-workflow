@@ -1,4 +1,4 @@
-"""Only the three OpenCode subscription paths; configuration is not qualification."""
+"""Only the shipped subscription paths; configuration is not qualification."""
 import json
 from pathlib import Path
 
