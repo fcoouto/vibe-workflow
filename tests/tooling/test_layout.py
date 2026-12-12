@@ -2,6 +2,7 @@ import os
 import pwd
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,19 @@ class DiscoveryTest(unittest.TestCase):
     def test_home_is_not_the_real_home(self):
         real = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
         self.assertNotEqual(os.path.realpath(os.environ["HOME"]), real, f"tests ran against the real home; run: {COMMAND}")
+
+    def test_runner_home_drops_an_xdg_config_home_outside_it(self):
+        # A runner-made home is deferred to; an XDG_CONFIG_HOME outside that home must not survive the import.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            home, outside = os.path.join(tmp, "home"), os.path.join(tmp, "outside-config")
+            os.makedirs(home)
+            env = dict(os.environ, HOME=home, VCW_TEST_HOME=home, XDG_CONFIG_HOME=outside)
+            env.pop("OPENCODE_CONFIG_DIR", None)
+            done = subprocess.run([sys.executable, "-B", "-c", "import os, tests; print(repr(os.environ.get('XDG_CONFIG_HOME')))"],
+                                  cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), "None")
 
 
 if __name__ == "__main__":
