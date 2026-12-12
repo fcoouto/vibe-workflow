@@ -11,7 +11,7 @@
 **Spec:** `docs/superpowers/specs/2026-12-12-antigravity-plugin-route-design.md`
 
 **Tests:**
-- Affected tier, per task: the runtime tier `python3 -B -m unittest discover -s tests/runtime -t .` (the changed modules plus their callers: account, selector, council, quota modules all share it) and/or `node --test tests/plugin/<module>.test.js`, run from the repo root. Tasks that touch `config/routes.json` or `tests/__init__.py` run the full command through the queue: `python3 -B '/Users/fcouto/.cache/opencode/npm/@fcoouto/vibe-workflow@latest/1797033168269/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 60 -- sh -c '<full command>'`.
+- Affected tier, per task: the runtime tier `python3 -B -m unittest discover -s tests/runtime -t .` (the changed modules plus their callers: account, selector, council, quota modules all share it) and/or `node --test tests/plugin/<module>.test.js`, run from the repo root. Tasks that touch `config/routes.json` or `tests/__init__.py` run the full command through the queue: `python3 -B '~/.cache/opencode/npm/@fcoouto/vibe-workflow@latest/1797033168269/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 60 -- sh -c '<full command>'`.
 - Full command: `python3 -B scripts/validate.py && python3 -B -m unittest discover -s tests -t . && node --test "tests/**/*.test.js" && python3 -B scripts/package.py --output "$(mktemp -d)/dist"`.
 - Where the full gate runs: `ci test`, meaning all four matrix jobs of `.github/workflows/check.yml` (`ubuntu-latest`/`macos-latest` × Python `3.11`/`3.x`), on the pushed branch head.
 - Expected duration: unknown.
