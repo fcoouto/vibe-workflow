@@ -203,8 +203,10 @@ alongside them, and one request checks that each is ready.
   security reviews. They install when you turn on [Security Review](#security-review).
 
 Agents get reminders to use Impeccable for UI work and Vercel React Best
-Practices for substantive React and Next.js changes. Ask in plain language;
-no slash commands needed.
+Practices for substantive React and Next.js changes. In onboarded projects, a
+branch that changes the UI also gets an Impeccable polish pass before its pull
+request, and the pull request lists what it fixed. Ask in plain language; no
+slash commands needed.
 
 Opt into [Creative Tim UI](https://skills.sh/creativetimofficial/ui/creative-tim-ui)
 during onboarding to build the project's UI on its design guidelines: spacing,
