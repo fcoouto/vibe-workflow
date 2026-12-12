@@ -126,12 +126,20 @@ OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude
                "council_pick", "feedback", "google_limit", "google_limit_clear")
 
 
+def _members(pairs):
+    """A JSON object's members as a dict; a repeated key raises, so a later member never replaces a refused one."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError()
+    return found
+
+
 def usage_refresh(args, raw):
     """The internal usage reads: exactly `{"plans": [...]}` in, a nonempty list of distinct plan names, and no other
     mode beside it; only each named plan's fixed state out. One plan's failed read never costs the other's."""
     if len(raw) > MAX_BYTES or any(getattr(args, mode) for mode in OTHER_MODES):
         raise ValueError()
-    request = json.loads(raw)
+    request = json.loads(raw, object_pairs_hook=_members)
     plans = request["plans"] if type(request) is dict and set(request) == {"plans"} else None
     if type(plans) is not list or not plans \
             or not all(type(plan) is str and plan in USAGE_PLANS for plan in plans) or len(set(plans)) != len(plans):

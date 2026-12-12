@@ -172,6 +172,7 @@ class UsageRefreshCliTest(unittest.TestCase):
                     b'{"plans": ["chatgpt", "chatgpt"]}', b'{"plans": ["go"]}', b'{"plans": ["chatgpt", "go"]}',
                     b'{"plans": "chatgpt"}', b'{"plans": [true]}', b'{"plans": [["chatgpt"]]}', b'{"plans": null}',
                     b'{"plans": ["chatgpt"], "extra": 1}', CHATGPT_ONLY + CHATGPT_ONLY, b"x" * 65537,
+                    b'{"plans": ["go"], "plans": ["chatgpt"]}', b'{"plans": ["chatgpt"], "plans": ["chatgpt"]}',
                     CHATGPT_ONLY + b" " * 65536):  # the last is valid but for its size
             with self.subTest(raw=raw[:24]):
                 self.assertEqual(self.run_cli(raw), b'{"state":"failed"}\n')
