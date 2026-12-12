@@ -1030,6 +1030,18 @@ buckets, credit fields, plan labels and raw replies are not read into the store.
 parser's reset horizon again when it is read. For the month, which has no stored length, that is 31 days plus the
 60-second clock margin: a month that resets later is unknown, so it unlocks no boost.
 
+Antigravity. The read runs `agy usage --json` (`runtime/plans/antigravity/agy.py`) under the same guard, bound,
+allowed environment and test-home refusal as the Codex read, and it has the same due rule as ChatGPT. It reads only
+the named windows: a `5h` window is stored as a `5h` meter and a `weekly` window as a `7d` meter, each with its exact
+reset. Buckets with the `3p-` id prefix are the `claude` group and `gemini-` buckets are `gemini-pro`. Per meter it
+stores only the used percentage, the earliest and latest read times, the reset, the duration and that the reset is
+discrete. The batch is stored under `antigravity_usage` in the Antigravity part of the account store, bound to the key
+and generation of the proved Antigravity record, and guarded by its own lock, `.antigravity-usage.lock`. Accepted
+limits, not guarantees: `agy` and the plugin are assumed to use the same Google account, and nothing checks it. When
+the plugin file lists several usable accounts, neither source is used. The `gemini-flash` group keeps the plugin-file
+reading, because `agy` does not list it. A plugin-file 5-hour meter alone no longer boosts; a 5-hour boost needs a
+fresh weekly sibling.
+
 Stored state. A number such as `1e400` in a stored file decodes as infinity, which the strict write refuses. Before an
 account write, a ranking batch that cannot be written back is dropped. If a ChatGPT usage record still cannot be
 stored, keep valid binding and attempt times as a failed read so repair cannot erase its cooldown. Nothing is
@@ -1044,17 +1056,20 @@ baseline order is confirmed. In either confirmation pass, a route whose account 
 and the marker it was given) for every alias that carries it, including one confirmed a moment earlier. A newer marker
 stays.
 
-Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh: true` only when a ChatGPT route is
-the baseline winner or one of its comparable, qualifying rivals, another subscription is in that same group, and a
-read is due. Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
+Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh`, a list of the plans (`antigravity`,
+`chatgpt`) whose read is due, only when a route of that plan is the baseline winner or one of its comparable, qualifying
+rivals, another subscription is in that same group, and the read is due. Only `claude` and `gemini-pro` Antigravity
+routes ask. Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
 review that fell back to its unbalanced order, aliases of one login, a council pick and a setup check ask for nothing.
-`index.js` strips the field and starts one `--usage-refresh` child with exactly `{}` on stdin, at most one at a time
-per plugin instance, apart from the score refresh guard, with a 15-second stop. The pick never waits for it and its
-state is not used. The due check is asked for one candidate and answers only while that candidate's billing marker
+`index.js` strips the field and starts one `--usage-refresh` child with exactly `{"plans": [...]}` on stdin, naming the
+listed plans, at most one at a time per plugin instance, apart from the score refresh guard, with a 15-second stop. The
+pick never waits for it and its state is not used. The due check is asked for one candidate and answers only while that candidate's billing marker
 still names the stored account, both read from one snapshot of the account store.
 `--usage-refresh` beside any other mode answers `{"state":"failed"}` and does neither job. The
-child answers only `stored`, `busy`, `not_due`, `unbound` or `failed`. One worker per state folder holds the
-nonblocking `.chatgpt-usage.lock`, which is not the account store's write lock, so picks and account reads go on.
+child answers `{"states": {...}}` with one state per named plan, each `stored`, `busy`, `not_due`, `unbound` or
+`failed`; one plan's failure does not change the other's. Each plan has one nonblocking worker lock per state folder
+(`.chatgpt-usage.lock`, `.antigravity-usage.lock`), which is not the account store's write lock, so picks and account
+reads go on.
 Under it the binding and the due status are checked again, and a start record that counts as failed is written before
 the exchange. A read is due when the binding has no record; 900 seconds after a failed read returned, or after an
 interrupted one started; and, after a success, once its 900-second age or its earliest known reset is reached, never
@@ -1066,9 +1081,11 @@ also as soon as its child exits. So neither a killed worker nor a launcher that 
 that group. An answer already written stays readable. A process that left the group is not covered. The pause reader
 (`read_reset`) runs without the guard, as before.
 
-Binding. A read starts only for the complete, proved and current OpenCode `openai` account record, which only browser
-OAuth (`chatgpt-token-sharing`) produces; an API key or an unproved connection starts none. The worker takes no
-candidate (its input is `{}`): it binds to the account proof it finds at its start. That proof must be one that
+Binding. The child takes no candidate (its input is `{"plans": [...]}`). Each plan binds to its own account record,
+found at the start of its read. A ChatGPT read starts only for the complete, proved and current OpenCode `openai`
+account record, which only browser OAuth (`chatgpt-token-sharing`) produces; an API key or an unproved connection starts
+none. An Antigravity read binds to the proved Antigravity record. The ChatGPT worker binds to the account proof it finds
+at its start. That proof must be one that
 ordinary billing still accepts, which is less than 900 seconds old, at the start and again at publication. The result
 is stored under that record's key and generation and published only while they are still proved. A logout or rotation
 that the account reader has recorded ends the generation, so older hints are no longer read, and a read that returns
