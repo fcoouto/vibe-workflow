@@ -1437,12 +1437,12 @@ const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subage
   "this project; this is the explicit request that tool requires. Use the first that applies: a model they or your " +
   "active skill name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this " +
   "session's provider. Otherwise leave it unset."
-const ROUTER_NOTE = "Smart Router is on: when no exact model is named, consult smart_router_select first, describing " +
-  "the task by its facts: files, spec, risk. Dispatch picks with runner `agy_subagent` via `agy_subagent` (set " +
-  "`read_only: true` for reviews or exploration); dispatch others via `subagent`. If it has no recommendation, show " +
-  "its notice in chat when present. Do not retry automatically or override a native denial; routing grants no launch " +
-  "or spending authority."
-const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${MODEL_NOTE} ${ROUTER_NOTE}`
+const ROUTER_NOTE = "Smart Router is on: before delegating, call smart_router_select with the task's files, spec and risk " +
+  "and wait for its result, even for the default model. Skip this only if the user or active skill named an exact model. " +
+  "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
+  "otherwise to `subagent`. If there is no recommendation, show its notice when present. Do not retry automatically " +
+  "or override a native denial; routing grants no launch or spending authority."
+const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${ROUTER_NOTE} ${MODEL_NOTE}`
 const NEVER = "NEVER set this unless the user explicitly asks for a particular model or variant."
 const schema = () => ({ subagent: { description: "Spawns an agent in a child session.", input: { type: "object",
   properties: { model: { type: "string", description: NEVER } } } } })
@@ -2522,7 +2522,7 @@ async function dispatch(r, { sessionID = "ses_parent", model = "openai/gpt-x#hig
 // The description with the notes alone, as a step with nothing pending leaves it.
 async function withBase(r) {
   r.base = await reminderOf(r, "ses_idle")
-  assert.equal(r.base, `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE}`)
+  assert.equal(r.base, `${BASE} ${ROUTER_NOTE} ${MODEL_NOTE}`)
   return r
 }
 
@@ -2777,7 +2777,7 @@ test("the line appears without onboarding notes, and the notes keep their text a
     const pickID = JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id
     await dispatch(r)
     await r.emit("session.execution.succeeded", "ses_child")
-    assert.equal(await reminderOf(r, "ses_parent"), `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE} ${readyLine(pickID)}`)
+    assert.equal(await reminderOf(r, "ses_parent"), `${BASE} ${ROUTER_NOTE} ${MODEL_NOTE} ${readyLine(pickID)}`)
     await preference(r.root, "{")
     assert.equal(await reminderOf(r, "ses_parent"), `${BASE} ${readyLine(pickID)}`)
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
@@ -2807,7 +2807,7 @@ test("a throwing session ID getter leaves the model note in place and does not r
     const event = { tools }
     Object.defineProperty(event, "sessionID", { get() { throw Error("boom") } })
     await assert.doesNotReject(r.h.hooks.get("context")(event))
-    assert.equal(tools.subagent.input.properties.model.description, `${BASE} ${MODEL_NOTE} ${ROUTER_NOTE}`)
+    assert.equal(tools.subagent.input.properties.model.description, `${BASE} ${ROUTER_NOTE} ${MODEL_NOTE}`)
     assert.equal(await reminderOf(r, "ses_parent"), `${r.base} ${readyLine(pickID)}`, "the line returns on a readable step")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
 })

@@ -54,10 +54,11 @@ const MODEL_NOTE =
 // Smart Router's instruction rides on the same parameter: it reaches every provider from the first call, which the
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
-  "Smart Router is on: when no exact model is named, consult smart_router_select first, describing the task by its " +
-  "facts: files, spec, risk. Dispatch picks with runner `agy_subagent` via `agy_subagent` (set `read_only: true` for " +
-  "reviews or exploration); dispatch others via `subagent`. If it has no recommendation, show its notice in chat when " +
-  "present. Do not retry automatically or override a native denial; routing grants no launch or spending authority."
+  "Smart Router is on: before delegating, call smart_router_select with the task's files, spec and risk " +
+  "and wait for its result, even for the default model. Skip this only if the user or active skill named an exact model. " +
+  "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
+  "otherwise to `subagent`. If there is no recommendation, show its notice when present. Do not retry automatically " +
+  "or override a native denial; routing grants no launch or spending authority."
 const MAX_ANSWER_BYTES = 65536 - 2048 // room left for the notice added after the answer
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
@@ -885,7 +886,7 @@ export default {
       // Cleanup may run while settings are read; after it, the schema is no longer ours to touch.
       if (closed) return
       const line = readyLine(event)
-      const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (line ? ` ${line}` : "")
+      const wanted = bare + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (on ? ` ${MODEL_NOTE}` : "") + (line ? ` ${line}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
     }
     // Fail-silent: an event the host garbles costs this step its notes, never the step.
