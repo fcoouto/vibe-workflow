@@ -2,8 +2,10 @@
 
 ## What opens
 
-Click **Completed · AGY Agent · Review fallback behavior** to open a native
-OpenCode child session. In priority order:
+Click **Completed · Vibe Agent · Review fallback behavior** to open a native
+OpenCode child session. Use **Vibe Agent** for new handoffs, follow-ups and
+all outcomes, including the plain fallback. Keep `agy_subagent` and the
+AGY model and provider identities unchanged. In priority order:
 
 1. The footer shows the lab, model and reasoning level, for example
    `Google (AGY) / Gemini 4 Neon High`. Use the selected AGY model, the
@@ -26,6 +28,15 @@ OpenCode 2.5.1's web UI and experimental transcript import demonstrated the
 snapshot with fabricated data. The server plugin alone lacks that import
 method. Use the Desktop plugin's own client on the same server, without
 discovering credentials, calling another CLI or registering a provider.
+
+## CLI adapter boundary
+
+The shared Vibe Agent handoff takes a normalized turn: caller, role, task
+label, original prompt, reply, timing, CLI name, lab, display name and
+canonical provider/model/variant. The adapter owns model resolution and
+execution. Keep AGY parsing, catalog lookup and ACP state out of the
+shared notices, snapshot and Desktop code. Test another CLI with synthetic
+data. No adapter registry, additional providers or new execution paths.
 
 ## Delivery and failure
 
