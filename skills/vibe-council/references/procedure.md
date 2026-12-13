@@ -40,7 +40,9 @@ picked ones.
      answer.
    - If `ready` is false, or any seat is not `ok`, stop and ask the user. Statuses:
      `unknown_model`, `unknown_variant`, `provider_not_on_plan`, `billing_unverified`,
-     `quota_exhausted`, `unchecked`. Offer a seat's `candidates` only as options.
+     `quota_exhausted`, `agy_disabled`, `unchecked`. For `agy_disabled`, tell
+     the user that `/vibe-agy-cli on` enables the CLI across all projects.
+     Offer a seat's `candidates` only as options.
      Never substitute a model yourself.
    - If the tool returns `ready` false with a reason (`invalid_request`,
      `models_unavailable`, `roster_unavailable`, or for a pick `no_models`,

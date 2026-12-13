@@ -11,6 +11,13 @@ import { makeRoutable } from "../../src/routes.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
+process.env.XDG_STATE_HOME = await realpath(process.env.VCW_TEST_HOME)
+const grant = join(process.env.XDG_STATE_HOME, "vibe-workflow/agy-cli/enabled.json")
+await mkdir(join(grant, ".."), { recursive: true, mode: 0o700 })
+async function enableAgy(t) {
+  await writeFile(grant, "true\n", { mode: 0o600 })
+  t.after(() => rm(grant, { force: true }))
+}
 
 // Shapes as OpenCode 2.2.6 returns them: Model.Info with ms timestamps, inside a { location, data } envelope.
 const info = (over = {}) => ({ id: "gpt-x", modelID: "gpt-x", providerID: "openai", type: "chat", family: "gpt",
@@ -237,7 +244,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -252,7 +259,8 @@ async function fixture(body, models = listed(info()), extra = {}) {
     h.tools.get("smart_router_select").execute({ v: 2, work_kind: "review", task, ...extra }, { signal, sessionID }) }
 }
 
-test("inclusions pass discovered labels and retry exclusions together, ignoring caller models", async () => {
+test("inclusions pass discovered labels and retry exclusions together, ignoring caller models", async t => {
+  await enableAgy(t)
   const f = await fixture(`import json, sys
 req = json.load(sys.stdin)
 assert req["constraints"] == {"included_models": ["Bright Bird#quick"], "excluded_models": ["agy-acp/bird#high"]}
@@ -281,7 +289,8 @@ test("inclusion failures give distinct next steps", async () => {
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("decorating a named pick bounds UTF-8 diagnostics without losing counts or the runner", async () => {
+test("decorating a named pick bounds UTF-8 diagnostics without losing counts or the runner", async t => {
+  await enableAgy(t)
   const f = await fixture(echo)
   try {
     const entries = Array.from({ length: 43 }, (_, n) => "字".repeat(249) + n)
@@ -336,7 +345,8 @@ print(Path("answer.json").read_text())
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("modelRef sets runner agy_subagent for agy-acp picks and keeps standard model_ref", async () => {
+test("modelRef sets runner agy_subagent for agy-acp picks and keeps standard model_ref", async t => {
+  await enableAgy(t)
   const f = await fixture(`from pathlib import Path
 print(Path("answer.json").read_text())
 `)
@@ -819,7 +829,23 @@ test("a score refresh in flight does not block the usage read, and a finished re
   }
 })
 
-test("an Antigravity read starts one child that is told its plan; no known plan or a child in flight starts none", async () => {
+test("off drops stale AGY picks, alternatives and queued usage without dropping ChatGPT", async t => {
+  const f = await fixture(usageSelect)
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  const route = { provider: "agy-acp", model: "bird", effort: "high" }
+  await writeFile(join(f.root, "answer.json"), selectedWith({ route }))
+  assert.equal(JSON.parse((await f.execute()).content).state, "no_selection")
+  await writeFile(join(f.root, "usage-release"), "")
+  await writeFile(join(f.root, "answer.json"), selectedWith({ alternatives: [route], usage_refresh: ["chatgpt", "antigravity"] }))
+  const result = JSON.parse((await f.execute()).content)
+  assert.deepEqual(result.alternatives, [])
+  assert.equal(result.state, "selected")
+  assert.ok(await until(async () => (await logged(f.root, "usage")).length === 1))
+  assert.equal((await logged(f.root, "usage"))[0].stdin, '{"plans":["chatgpt"]}')
+})
+
+test("an Antigravity read starts one child that is told its plan; no known plan or a child in flight starts none", async t => {
+  await enableAgy(t)
   const f = await fixture(usageSelect)
   try {
     for (const value of [true, ["go"], []]) {
@@ -3036,24 +3062,51 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("models() drops plain google models and merges local agy-acp models", async () => {
+test("models() drops plain google models and merges local agy-acp models only after opt-in", async t => {
+  const commands = new Map()
+  t.after(() => rm(grant, { force: true }))
   const f = await fixture(selected, listed(
     info({ id: "host-only", providerID: "agy-acp" }),
     info({ id: "invalid#low" }),
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" }),
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan",
       variants: [{ id: "high" }, { id: "low#high" }] })),
-  { options: { agy_models_command: ["python3", "-c", `print("bad#low\\ngemini-4-neon-high\\tGemini (High)")`] } })
+  { options: { agy_models_command: ["python3", "-c", `print("bad#low\\ngemini-4-neon-high\\tGemini (High)")`] },
+    command: { transform: async cb => cb({ add: entry => commands.set(entry.name, entry) }) },
+    session: { hook: async () => {}, synthetic: async () => {} } })
   try {
+    const set = text => commands.get("vibe-agy-cli").execute({ sessionID: "parent", prompt: { text } })
+    await set("on")
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
     assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"], ["agy-acp", "gemini-4-neon"]])
     assert.deepEqual(models[0].variants, ["high"])
     assert.deepEqual(Object.keys(models[1]).sort(), Object.keys(models[0]).sort())
+    await set("off")
+    await f.execute()
+    const remaining = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
+    assert.deepEqual(remaining, [models[0]])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("an AGY quota failure waits for its group pause before returning", async () => {
+test("revocation during session lookup prevents an approval request", async t => {
+  await enableAgy(t)
+  let asked = false
+  const f = await fixture(echo, listed(), {
+    session: { hook: async () => {}, get: async () => {
+      await rm(grant, { force: true })
+      return { location: { directory: f.root } }
+    } },
+    permission: { assert: async () => { asked = true } },
+  })
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  const answer = await f.h.tools.get("agy_subagent").execute({ prompt: "review" }, { sessionID: "parent" })
+  assert.equal(JSON.parse(answer.content).error, "agy_disabled")
+  assert.equal(asked, false)
+})
+
+test("an AGY quota failure waits for its group pause before returning", async t => {
+  await enableAgy(t)
   const acp = `import sys,json
 for line in sys.stdin:
     msg = json.loads(line)
@@ -3187,7 +3240,8 @@ test("a request without edit tools reads no session", async (t) => {
   assert.equal(counted(), 0)
 })
 
-test("agy_subagent completion links and marks Smart Router picks ready to rate", async () => {
+test("agy_subagent completion links and marks Smart Router picks ready to rate", async t => {
+  await enableAgy(t)
   const afterHooks = []
   const f = await fixture(`from pathlib import Path
 print(Path("answer.json").read_text())

@@ -66,6 +66,12 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
 
+**Antigravity CLI is off by default, including after an upgrade.** Run
+`/vibe-agy-cli on` once to let Vibe Workflow list models, check quota and
+delegate tasks through `agy` across all your projects. Check permission with
+`/vibe-agy-cli`. Run `/vibe-agy-cli off` to block new calls and resumes.
+Running tasks can finish. OpenCode’s `google-ai-plan` works independently.
+
 <details>
 <summary><strong>Guardrails</strong></summary>
 
@@ -74,9 +80,6 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 - Each session gets one vote per model and kind of work.
 - Smart Router keeps ratings on your machine and sends them nowhere.
 - Smart Router never spends money. It only suggests.
-- Antigravity runs delegated subagents and Council seats locally through the
-  official `agy` CLI over ACP (`agy_subagent`), alongside OpenCode's native
-  `google-ai-plan` connection.
 
 </details>
 

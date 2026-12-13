@@ -15,6 +15,13 @@ import {
   readOnlyAllows,
 } from "../../src/agy-acp.js"
 
+const state = await realpath(await mkdtemp(join(tmpdir(), "agy-test-state-")))
+process.env.XDG_STATE_HOME = state
+const grant = join(state, "vibe-workflow/agy-cli/enabled.json")
+await mkdir(join(grant, ".."), { recursive: true, mode: 0o700 })
+test.beforeEach(() => writeFile(grant, "true\n", { mode: 0o600 }))
+test.after(() => rm(state, { recursive: true }))
+
 const FAKE_ACP = `
 import sys, json
 
@@ -532,6 +539,7 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
   t.after(await plugin.setup({
     location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
     options: { agy_acp_command: command, state_dir: directory },
+    command: { transform: async cb => cb({ add: entry => options.commands?.set(entry.name, entry) }) },
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
     agent: options.agent,
@@ -540,6 +548,62 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
   return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
 }
+
+test("vibe-agy-cli off in another project lets a turn finish but blocks its resume", async t => {
+  await rm(grant)
+  const a = new Map(), b = new Map()
+  const send = (commands, text) => commands.get("vibe-agy-cli").execute({ sessionID: "parent", prompt: { text } })
+  const run = await noticeHarness(t, () => {}, async request => {
+    if (request.action === "edit") await send(b, "off")
+  }, { commands: a })
+  await noticeHarness(t, () => {}, undefined, { commands: b })
+  await send(a, "on")
+  const first = await run({ prompt: "EDIT_FIRST" })
+  assert.equal(first.status, "completed")
+  assert.equal((await run({ session_id: first.session_id })).error, "agy_disabled")
+})
+
+test("revoking before dispatch blocks starts and resumes without replay", async t => {
+  let checks = 0
+  const notices = []
+  const run = await noticeHarness(t, n => notices.push(n), async () => {
+    if (++checks === 2) await writeFile(grant, "false\n")
+  })
+  const first = await run()
+  assert.equal(first.status, "completed")
+  notices.length = 0
+  for (const input of [{ session_id: first.session_id }, {}]) {
+    const reply = await run(input)
+    assert.equal(reply.error, "agy_disabled")
+    assert.equal(reply.hint, "/vibe-agy-cli on")
+  }
+  assert.equal(checks, 2)
+  await writeFile(grant, "true\n")
+  assert.deepEqual(notices, [])
+})
+
+test("opt-out during ACP configuration prevents sending the task", async t => {
+  const { directory, log, command } = await fakeCommand(t)
+  await writeFile(command[2], FAKE_ACP.replace('elif method == "session/set_config_option":',
+    `elif method == "session/set_config_option":\n        open(${JSON.stringify(grant)}, "w").write("false\\n")`))
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const result = await runner.run({ prompt: "private" }, { directory, sessionID: "parent" })
+  assert.equal(result.error, "agy_disabled")
+  assert.doesNotMatch(await readFile(log, "utf8"), /session\/prompt/)
+})
+
+test("revocation during native role lookup prevents an approval request", async t => {
+  const calls = []
+  const run = await noticeHarness(t, undefined, c => calls.push(c), {
+    agent: { get: async () => {
+      await writeFile(grant, "false\n")
+      return { permissions: [] }
+    } },
+  })
+  assert.equal((await run()).error, "agy_disabled")
+  assert.deepEqual(calls, [])
+})
 
 test("native role allowlists work without ignoring targeted AGY rules on launch or resume", { timeout: 10000 }, async t => {
   const calls = []
@@ -842,6 +906,11 @@ print("gemini-4-neon-low\\tGemini 4 Neon (Low)")
   assert.deepEqual(first, second)
   assert.equal(first.length, 1)
   assert.deepEqual(first[0].variants, ["low", "high"])
+  assert.equal(await readFile(counterFile, "utf8"), "1")
+  await writeFile(grant, "false\n")
+  assert.deepEqual(await models.list(), [])
+  models.clear()
+  assert.deepEqual(await models.list(), [])
   assert.equal(await readFile(counterFile, "utf8"), "1")
 })
 

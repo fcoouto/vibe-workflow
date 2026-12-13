@@ -116,6 +116,29 @@ test("candidates with no release date keep their list order", async () => {
   assert.deepEqual(a.seats[0].candidates, ["openai/gpt-6.3-luna", "openai/gpt-6.1-luna", "openai/gpt-6.2-luna"])
 })
 
+test("named disabled seat is not substituted, even when the catalog is empty", async () => {
+  for (const list of [[], [entry("agy-acp", "bird")]]) {
+    const roster = createRoster({ models: async () => list, agyEnabled: () => false, providers: new Set(["agy-acp"]) })
+    const result = await roster(req(seat("Bird", "agy-acp/bird")))
+    assert.equal(result.ready, false)
+    assert.equal(result.seats[0].status, "agy_disabled")
+    assert.equal(result.seats[0].runner, undefined)
+  }
+})
+
+test("automatic seats recheck AGY consent after selection", async () => {
+  let enabled = true
+  const roster = createRoster({ models: async () => [entry("agy-acp", "bird")], agyEnabled: () => enabled,
+    pick: async () => {
+      enabled = false
+      return { state: "picked", reason: null, attribution: "scores", seats: [
+        { provider: "agy-acp", id: "bird", variant: null, score: 55, creator: null, paid_overflow: "unknown" }] }
+    } })
+  const result = await roster({ v: 1, count: 1 })
+  assert.equal(result.ready, false)
+  assert.deepEqual(result.seats, [])
+})
+
 test("council named seat rejects plain google and marks agy-acp seat with runner agy_subagent", async () => {
   const routable = (provider) => ["agy-acp", "openai", "anthropic"].includes(provider)
   const list = [...LIST, entry("agy-acp", "gemini-4-neon"), entry("google", "gemini-4-neon")]
@@ -124,7 +147,8 @@ test("council named seat rejects plain google and marks agy-acp seat with runner
     calls.push(entries)
     return { state: "checked", seats: entries.map((e) => ({ provider: e.provider, id: e.id, status: "ok", paid_overflow: "blocked" })), ...FALSE }
   }
-  const roster = createRoster({ models: async () => list, check, providers: new Set(["agy-acp", "openai", "anthropic"]), routable })
+  const roster = createRoster({ models: async () => list, check, providers: new Set(["agy-acp", "openai", "anthropic"]), routable,
+    agyEnabled: () => true })
   const a = await roster(req(seat("Plain", "google/gemini-4-neon"), seat("Gem", "agy-acp/gemini-4-neon", "high"),
     seat("Astra", "openai/gpt-6.2-astra", "high")))
   assert.equal(a.seats[0].status, "provider_not_on_plan")

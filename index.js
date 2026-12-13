@@ -12,7 +12,8 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -411,7 +412,8 @@ export default {
     let readingUsage = false
     function usageLater(wanted, signal) {
       if (!Array.isArray(wanted) || readingUsage || closed || signal?.aborted) return
-      const plans = ["antigravity", "chatgpt"].filter((name) => wanted.includes(name))
+      const plans = ["antigravity", "chatgpt"].filter((name) => wanted.includes(name) &&
+        (name !== "antigravity" || agyEnabled()))
       if (!plans.length) return
       readingUsage = true
       runRouter({ plans }, { directory, stateDir: state, operation: "usage_refresh" })
@@ -422,6 +424,7 @@ export default {
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
     const testOptions = Object.hasOwn(process.env, "VCW_TEST_HOME") ? ctx.options : null
+    await registerAgyCommand(ctx)
     const agyModels = createAgyModels({ command: testOptions?.agy_models_command })
     async function models() {
       const host = (async () => {
@@ -448,6 +451,7 @@ export default {
         } catch { return [] }
       })()
       const [fromHost, fromAgy] = await Promise.all([host, localAgy])
+      if (fromAgy.length && !agyEnabled()) return fromHost
       return [...fromHost, ...fromAgy].slice(0, 512)
     }
     async function runRouter(request, { directory, stateDir, signal, operation, allowFetch }) {
@@ -666,6 +670,11 @@ export default {
           refreshLater(refresh)
           usageLater(usageRefresh, signal)
         }
+        const after = answer.state === "selected" ? await inspectRouter() : null
+        if (answer.route?.provider === AGY_PROVIDER && !agyEnabled()) answer = noModels()
+        if (Array.isArray(answer.alternatives) && answer.alternatives.some(r => r?.provider === AGY_PROVIDER) && !agyEnabled()) {
+          answer.alternatives = answer.alternatives.filter(r => r?.provider !== AGY_PROVIDER)
+        }
         let notice = null
         const identified = typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256
         const belowLevel = answer.state === "selected" && answer.below_level === true && Number.isSafeInteger(answer.level)
@@ -689,7 +698,6 @@ export default {
         if (answer.state === "selected") {
           const pickID = randomBytes(8).toString("hex")
           pickFields = { pick_id: pickID }
-          const after = await inspectRouter()
           if (identified && !closed && generation === started && after.state === "on") {
             // A size group the selector does not name is never guessed. A below-level pick is a fallback, not the
             // model's level, so its card would lower the model unfairly. Neither kind is rateable.
@@ -839,6 +847,7 @@ export default {
       description: agySubagentDescription,
       input: agySubagentInput,
       execute: async (request, context = {}) => {
+        if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         const { sessionID, agent, messageID, id, signal } = context
         if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
           return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
@@ -852,6 +861,7 @@ export default {
         const role = request.read_only === true ? "explore" : "general"
         const source = { type: "tool", messageID, id }
         const resources = await launchTargets(ctx, agent, session, role)
+        if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         const notice = async (text, description, metadata) => {
