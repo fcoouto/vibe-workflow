@@ -959,11 +959,16 @@ native `google-ai-plan` connection.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
-- `agy_subagent` checks OpenCode's `subagent` permission before launch. The working directory must
+- Before launch or resume, `agy_subagent` checks the caller's `subagent` permission for both
+  the runner and the native role (`general` for implementation, `explore` for read-only).
+  Forwarded actions use that role in the originating OpenCode session. OpenCode handles
+  approvals and prompts, including Desktop Auto-accept when applicable. AGY receives only
+  one-time approvals. The working directory must
   be the parent session directory or a descendant. A missing session directory blocks delegation.
   Forwarded file requests cannot traverse symlinks and must identify all targets, including both
   ends of a move. For requests AGY forwards, OpenCode checks
-  `read`, `edit` or `shell` against the paths or command text. This does not run OpenCode's
+  `read`, `edit` or `shell` against the paths or command text. AGY's `Target` and `Replacement`
+  strings describe edit content, not permission targets. This does not run OpenCode's
   native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
   edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
@@ -975,6 +980,9 @@ native `google-ai-plan` connection.
   or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
   Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
   Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
+  An empty `end_turn` reports the first permission failure in that turn: `agy_permission_blocked`
+  for local validation or read-only restrictions, `agy_permission_denied` for a rejected OpenCode
+  check, and `agy_no_final_reply` when neither was observed. Approval waits count toward the deadline.
 
 **Not verified:**
 

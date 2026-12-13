@@ -819,10 +819,10 @@ export default {
         if (typeof dir !== "string" || !isAbsolute(dir)) {
           return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
         }
-        const assert = (check) => ctx.permission.assert({
-          sessionID, agent, source: { type: "tool", messageID, id }, ...check,
-        })
-        await assert({ action: "subagent", resources: [AGY_RUNNER] })
+        const role = request.read_only === true ? "explore" : "general"
+        const source = { type: "tool", messageID, id }
+        await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources: [role, AGY_RUNNER] })
+        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert })
         return { content: JSON.stringify(answer) }
       },

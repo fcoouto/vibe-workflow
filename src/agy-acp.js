@@ -203,6 +203,9 @@ function toolPaths(toolCall) {
     if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|cwd)$/i.test(key)) {
       if (Array.isArray(value) && !value.length) return null
       for (const path of Array.isArray(value) ? value : [value]) paths.push(path)
+    } else if (key === "Target" || key === "Replacement") {
+      if (toolCall.kind !== "edit" || typeof input.Path !== "string" ||
+          typeof input.Target !== "string" || typeof input.Replacement !== "string") return null
     } else if (!/^(?:content|filecontent|targetcontent|replacementcontent|startline|endline|query|pattern|description|allowmultiple|overwrite)$/i.test(key)
                || typeof value === "object") return null
   }
@@ -345,6 +348,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         if (method !== "session/prompt") return reject(new Error(`agy_acp_timeout:${method}`))
         notify("session/cancel", { sessionId: params.sessionId })
         // A late update from an unacknowledged turn must not reach a later prompt.
+        listeners.delete(params.sessionId)
         sessions.delete(params.sessionId)
         resolve({ stopReason: signal?.aborted ? abortReason(signal) : "timeout" })
       }
@@ -369,8 +373,16 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         const sessionId = params?.sessionId
         const turn = listeners.get(sessionId)
         const proc = child
-        if (turn) turn.workStarted = true
-        const allowed = turn && await onPermission({ ...turn.context, toolCall: params?.toolCall })
+        let allowed = false
+        if (turn) {
+          turn.workStarted = true
+          try {
+            allowed = await onPermission({ ...turn.context, toolCall: params?.toolCall })
+            if (!allowed) turn.permissionError ??= "agy_permission_blocked"
+          } catch {
+            turn.permissionError ??= "agy_permission_denied"
+          }
+        }
         if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
         const optionId = selectOption(params?.options, allowed && listeners.get(sessionId) === turn
@@ -528,9 +540,7 @@ export function createAgySubagent({
       onPermission: async (request) => {
         if (readOnly && !readOnlyAllows(request.toolCall)) return false
         if (typeof permission === "function") {
-          try {
-            return (await permission(request)) !== false
-          } catch { return false }
+          return (await permission(request)) !== false
         }
         return !SENSITIVE_PATH.test(toolCallText(request.toolCall))
       },
@@ -652,7 +662,7 @@ export function createAgySubagent({
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
         if (!cancelled && (!hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {
           const error = replyBytes > MAX_REPLY_BYTES ? "agy_reply_too_large"
-            : stopReason !== "end_turn" ? "agy_incomplete_reply" : "agy_no_final_reply"
+            : stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
           return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
         }
         return {

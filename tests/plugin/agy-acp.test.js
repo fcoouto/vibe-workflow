@@ -51,6 +51,8 @@ def ask_permission(session_id, tool_call):
         if not line:
             return None
         msg = json.loads(line)
+        if msg.get("method") == "session/cancel":
+            return {}
         if msg.get("id") == req_id:
             return msg.get("result", {}).get("outcome", {})
 
@@ -63,7 +65,9 @@ for line in sys.stdin:
     params = msg.get("params") or {}
     log({"method": method, "params": params, "sandbox": mode_flag})
 
-    if method == "initialize":
+    if "result" in msg:
+        log({"late":msg["result"]})
+    elif method == "initialize":
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
     elif method == "session/new":
         counter += 1
@@ -132,6 +136,17 @@ for line in sys.stdin:
                     if "NO_REPLY" not in text:
                         send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
                     break
+            continue
+        if "EDIT_FIRST" in text:
+            path = sessions[sid]["cwd"] + "/tests/run/test_adapters.py"
+            decision = ask_permission(sid, {"kind":"edit", "locations":[{"path":path}],
+                "rawInput":{"Path":path, "Target":"private text", "Replacement":"new text"}})
+            log({"edit":decision})
+            if decision.get("optionId") == "allow_once":
+                update(sessionUpdate="agent_message_chunk", content="allow_once")
+            elif "SECOND_BLOCK" in text:
+                ask_permission(sid, {"kind":"other"})
+            send({"jsonrpc":"2.0", "id":msg_id, "result":{"stopReason":"end_turn"}})
             continue
         if "CHECK_PERMS" in text:
             r1 = ask_permission(sid, {"kind": "read", "name": "read_file", "title": "Read src/app.js", "rawInput": {"Path": "src/app.js"}})
@@ -220,6 +235,20 @@ test("forwarded file permissions require every target, including both ends of a 
     { action: "edit", resources: ["src/a", "src/b"] })
 })
 
+test("AGY edit text requires a valid edit path even with location hints", async (t) => {
+  const { directory } = await fakeCommand(t)
+  const text = { Target: "old", Replacement: "" }
+  const input = { Path: "src/a", ...text }
+  const check = (rawInput, kind = "edit", path = "src/a") =>
+    hostAction({ kind, rawInput, locations: [{ path }] }, directory, directory)
+  assert.deepEqual(check(input), { action: "edit", resources: ["src/a"] })
+  for (const bad of [text, { ...input, Path: "../outside" }, { ...input, Path: ["src/a"] },
+    { ...input, Target: false }, { ...input, Replacement: {} }, { Path: "src/a", Target: "old" },
+    { Path: "src/a", Replacement: "" }, { ...input, unknown: "src/b" }]) assert.equal(check(bad), null)
+  assert.equal(check(input, "read"), null)
+  assert.equal(check(input, "edit", "../outside"), null)
+})
+
 test("readOnlyAllows permits normal reads and denies writes, subagents, unknown tools, and sensitive paths", () => {
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read src/index.js" }), true)
   assert.equal(readOnlyAllows({ kind: "search", name: "grep_search", title: "Search routes" }), true)
@@ -251,8 +280,8 @@ async function fakeCommand(t) {
   return { directory, log, command: ["python3", "-B", script, log] }
 }
 
-test("plugin passes raw file targets to host permissions and denies without a host", async (t) => {
-  const { directory, command } = await fakeCommand(t)
+test("plugin checks launches as the caller and forwarded requests as the native role", { timeout: 10000 }, async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
   const saved = process.env.VCW_TEST_HOME
   process.env.VCW_TEST_HOME = directory
   t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
@@ -260,6 +289,8 @@ test("plugin passes raw file targets to host permissions and denies without a ho
   const context = { sessionID: "parent", agent: "build", messageID: "msg", id: "call" }
   for (const available of [true, false]) {
     const calls = []
+    let denyLaunch = false
+    let editDecision = () => {}
     let location = { directory }
     const tools = new Map()
     const cleanup = await plugin.setup({
@@ -268,31 +299,87 @@ test("plugin passes raw file targets to host permissions and denies without a ho
       skill: { transform: async () => {} }, session: { hook: async () => {}, get: async () => ({ location }) },
       permission: available ? { assert: async (request) => {
         calls.push(request)
+        if (denyLaunch && request.resources.includes("general")) throw new Error("launch denied")
+        if (request.action === "edit" && request.agent === "general") return editDecision()
         if (request.resources.includes("src/app.js") || request.action === "shell") throw new Error("denied")
       } } : undefined,
     })
     t.after(cleanup)
     const run = async (input = {}) => JSON.parse((await tools.get("agy_subagent").execute(
       { prompt: "CHECK_PERMS", ...input }, context)).content)
-    const result = await run()
+    const approved = await run({ prompt: "EDIT_FIRST" })
     if (!available) {
-      assert.equal(result.status, "error")
+      assert.equal(approved.error, "agy_permission_unavailable")
       continue
     }
+    assert.equal(approved.reply, "allow_once")
+    assert.deepEqual(calls.map(c => c.agent), ["build", "general"])
+    assert.deepEqual(calls[0].resources, ["general", "agy_subagent"])
+    assert.deepEqual(calls[1].resources, ["tests/run/test_adapters.py"])
+    assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call" && !c.save))
+    const resume = { session_id: approved.session_id, prompt: "EDIT_FIRST" }
+    denyLaunch = true
+    await assert.rejects(run(resume), /launch denied/)
+    assert.doesNotMatch(await readFile(log, "utf8"), /session\/load/)
+    denyLaunch = false
+    const pending = Promise.withResolvers()
+    const asked = Promise.withResolvers()
+    editDecision = () => { asked.resolve(); return pending.promise }
+    const waiting = run(resume)
+    await asked.promise
+    assert.equal((await readFile(log, "utf8")).match(/"edit":/g)?.length, 1)
+    pending.resolve()
+    assert.equal((await waiting).reply, "allow_once")
+    editDecision = () => { throw new Error("private detail") }
+    const denied = await run({ ...resume, prompt: "EDIT_FIRST SECOND_BLOCK" })
+    assert.equal(denied.error, "agy_permission_denied")
+    assert.equal(denied.session_id, approved.session_id)
+    assert.doesNotMatch(JSON.stringify([calls, denied]), /private text|new text|private detail/)
+    assert.equal((await run({ ...resume, prompt: "NO_TEXT" })).error, "agy_no_final_reply")
+    assert.equal((await run({ prompt: "EDIT_FIRST", read_only: true })).error, "agy_permission_blocked")
+    calls.length = 0
+    const result = await run()
     const perms = JSON.parse(result.reply)
     assert.equal(perms.edit.optionId, "reject_once")
     assert.equal(perms.read.optionId, "reject_once")
     assert.equal(perms.shell.optionId, "reject_once")
     assert.equal(perms.other.optionId, "reject_once")
     assert.deepEqual(calls.map(c => [c.action, c.resources]), [
-      ["subagent", ["agy_subagent"]], ["read", ["src/app.js"]], ["edit", ["src/app.js"]], ["shell", ["git status"]],
+      ["subagent", ["general", "agy_subagent"]], ["read", ["src/app.js"]], ["edit", ["src/app.js"]], ["shell", ["git status"]],
     ])
-    assert.ok(calls.every(c => c.agent === "build" && c.source.messageID === "msg" && c.source.id === "call"))
+    assert.deepEqual(calls.map(c => c.agent), ["build", "general", "general", "general"])
+    calls.length = 0
     assert.equal(JSON.parse((await run({ read_only: true })).reply).read.optionId, "reject_once")
+    assert.deepEqual(calls.map(c => [c.agent, c.resources]), [
+      ["build", ["explore", "agy_subagent"]], ["explore", ["src/app.js"]],
+    ])
     assert.equal((await run({ cwd: join(directory, "outside") })).error, "invalid_cwd")
     assert.equal((await run({ cwd: "/" })).error, "invalid_cwd")
     location = undefined
     assert.equal((await run()).error, "invalid_session")
+  }
+})
+
+test("late approvals cannot authorize a cancelled or timed-out edit", { timeout: 10000 }, async (t) => {
+  for (const timing of ["pending", "timeout", "queued"]) {
+    const { directory, command, log } = await fakeCommand(t)
+    const controller = new AbortController()
+    const pending = Promise.withResolvers()
+    const runner = createAgySubagent({ command, promptTimeoutMs: timing === "timeout" ? 250 : 2000, permission: () => {
+      if (timing === "queued") {
+        // Abort between the host decision and the queued ACP response.
+        queueMicrotask(() => queueMicrotask(() => controller.abort()))
+        return true
+      }
+      if (timing === "pending") controller.abort()
+      return pending.promise
+    } })
+    t.after(() => runner.close())
+    const result = await runner.run({ prompt: "EDIT_FIRST" }, { directory, signal: controller.signal })
+    assert.equal(result.stop_reason, timing === "timeout" ? "timeout" : "cancelled")
+    pending.resolve(true)
+    assert.equal((await runner.run({ prompt: "next" }, { directory })).status, "completed")
+    assert.match(await readFile(log, "utf8"), /"optionId": "reject_once"/)
   }
 })
 
@@ -362,7 +449,7 @@ test("empty or interrupted reviews are not successes; only the caller resumes th
   for (const prompt of interrupted) {
     const result = await review(prompt)
     assert.equal(result.status, "error", prompt)
-    assert.equal(result.error, "agy_no_final_reply")
+    assert.equal(result.error, prompt.includes("FAILED_TOOL") ? "agy_permission_blocked" : "agy_no_final_reply")
     assert.ok(result.session_id)
     const resumed = await review("Finish the review", result.session_id)
     assert.equal(resumed.session_id, result.session_id)
