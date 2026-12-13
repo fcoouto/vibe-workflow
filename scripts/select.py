@@ -42,18 +42,24 @@ def encode(answer):
         except UnicodeEncodeError:
             return (json.dumps(value, separators=(",", ":"), allow_nan=False) + "\n").encode()
     data = dump(answer)
-    listed = answer.get("unmatched") if type(answer) is dict else None
-    if len(data) > MAX_BYTES and type(listed) is list and listed:
+    for field in ("unmatched", "unmatched_included"):
+        if len(data) <= MAX_BYTES or type(answer) is not dict:
+            break
+        listed = answer.get(field)
+        if type(listed) is not list or not listed:
+            continue
         def cut(count):
-            value = {key: item for key, item in answer.items() if key != "unmatched"}
+            value = {key: item for key, item in answer.items() if key != field}
             if count:
-                value["unmatched"] = listed[:count]
-            return dict(value, unmatched_more=len(listed) - count)
+                value[field] = listed[:count]
+            value[field + "_more"] = answer.get(field + "_more", 0) + len(listed) - count
+            return value
         low, high = 0, len(listed) - 1
         while low < high:
             middle = (low + high + 1) // 2
             low, high = (middle, high) if len(dump(cut(middle))) <= MAX_BYTES else (low, middle - 1)
-        data = dump(cut(low))
+        answer = cut(low)
+        data = dump(answer)
     if len(data) > MAX_BYTES:
         raise ValueError()
     return data

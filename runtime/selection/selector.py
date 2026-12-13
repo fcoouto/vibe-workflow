@@ -2,6 +2,7 @@
 from pathlib import Path
 import copy
 import math
+import re
 import time
 
 from runtime.plans.antigravity import route as antigravity
@@ -78,6 +79,70 @@ def excluded(item, key, entries):
 
 def _constrained(item, key, constraints):
     return excluded(item, key, constraints.get('excluded_models', []))
+
+
+def _model_name(text):
+    # Keep namespaces: a provider-qualified org/id must not match another org's id.
+    return '/'.join(re.sub(r'[\W_]+', '-', part.casefold()).strip('-') for part in text.split('/'))
+
+
+def _inclusions(models, routed, keys, entries, cache):
+    """Resolve names against the whole catalog, including routes currently out of quota."""
+    labels = {(m['provider'], m['id']): m['name'] for m in models if routing._text(m.get('name'))}
+    names, owners, creators = {}, {}, {}
+    for item in routed:
+        route, provider = item['route'], item['provider']
+        key = keys[route]
+        creator = _fixed(item['path'], item['model_id']) or _creator(cache, key)
+        owners[route] = creator
+        if creator:
+            creators.setdefault(key, set()).add(creator)
+        ids = (item['model'], *antigravity.concrete(item))
+        aliases = (*ids, key, *(labels.get((provider, ident)) for ident in ids))
+        names[route] = {_model_name(name) for name in aliases if name}
+
+    def identity(item):
+        route = item['route']
+        key = keys[route]
+        # An unknown creator cannot join two conflicting labs.
+        return key or route, owners[route] if len(creators.get(key, ())) > 1 else None
+
+    allowed, missing, unsupported = {}, [], False
+    for entry in dict.fromkeys(entries):
+        ref, _, effort = entry.partition('#')
+        provider, _, text = ref.partition('/') if '/' in ref else (None, '', ref)
+        query = _model_name(text)
+        scope = [item for item in routed if provider is None or item['provider'] == provider]
+        matches = [item for item in scope if query and query in names[item['route']]]
+        if not matches and query and '/' not in query and not any(c.isdigit() for c in query):
+            matches = [item for item in scope if any(scores.family_key(name) == query for name in names[item['route']])]
+        if not matches:
+            missing.append(entry)
+            continue
+        choices = {}
+        for item in matches:
+            pair = f"{item['provider']}/{item['model']}"
+            ident = identity(item)
+            choices[ident] = min(pair, choices.get(ident, pair))
+        if len(choices) > 1:
+            return {}, dict(reason='ambiguous_model', candidates=sorted(choices.values())[:5])
+        supported = False
+        for item in scope:
+            if identity(item) not in choices or effort and effort not in item['variants']:
+                continue
+            supported = True
+            route = item['route']
+            if not effort:
+                allowed[route] = None
+            elif allowed.setdefault(route, []) is not None:
+                allowed[route].append(effort)
+        if not supported:
+            missing.append(entry)
+            unsupported = True
+    details = dict(unmatched_included=missing) if missing else {}
+    if not allowed:
+        details['reason'] = 'unsupported_effort' if unsupported else 'model_not_found'
+    return allowed, details
 
 
 def _usable_row(entry):
@@ -177,6 +242,8 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, keys={}, creators={}, labs={}, named=set(),
                 allkeys=None, routed=[], had=False, cache=None, wanted=set(), now=now, fixed=fixed, source=source)
     if not unique:
+        if 'included_models' in constraints:
+            pool['details'] = dict(unmatched_included=list(dict.fromkeys(constraints['included_models'])))
         return dict(pool, reason='no_models')
     source = pool['source'] = source if source is not None else routing_observations.LocalSource(anchor)
     source.acquire_billing(list(unique.values()), now)
@@ -191,15 +258,28 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     paused = []
     kept, excluded = routing_observations.eligible(routed, source, now, paused=paused)
     held = pool['held'] = []
+    cache = scores.load(state_dir) if kept or paused else None
+    had = _has_scores(cache)
+    if not had and (kept or paused):
+        cache = _fetch_first(state_dir, sorted({allkeys[item['route']] for item in kept + paused}), now, fetch)
+    allowed = {}
+    if 'included_models' in constraints:
+        allowed, details = _inclusions(models, routed, allkeys, constraints['included_models'], cache)
+        pool['included'] = True
+        pool['details'] = details
+        if 'reason' in details:
+            return dict(pool, reason=details.pop('reason'))
+        allowed = {route: efforts for route, efforts in allowed.items()
+                   if not _constrained(unique[route], allkeys[route], constraints)}
+        if not allowed:
+            return dict(pool, reason='no_recommendation')
+        kept, paused, excluded = ([item for item in rows if item['route'] in allowed]
+                                  for rows in (kept, paused, excluded))
     pool.update(excluded=excluded, kept=len(kept), rechecked=set())
     if not kept and not paused:
         return dict(pool, reason='no_eligible_route')
     pending = {item['route'] for item in paused}
     keys = pool['keys'] = {item['route']: allkeys[item['route']] for item in kept + paused}
-    cache = scores.load(state_dir)
-    had = _has_scores(cache)
-    if not had:
-        cache = _fetch_first(state_dir, sorted(set(keys.values())), now, fetch)
     if not _has_scores(cache):
         return dict(pool, reason='scores_unavailable' if kept else 'no_eligible_route')
     pool.update(had=had, cache=cache)
@@ -208,7 +288,11 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
-        key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
+        key = keys[item['route']]
+        efforts = allowed.get(item['route'])
+        effort = routing.effort_for(level, efforts or item['variants'], long=long, work_kind=work_kind)
+        if efforts and effort is None:
+            effort = efforts[0]
         fixed = _fixed(item['path'], item['model_id'])
         own = scores.lookup(cache, key, fixed)
         if item['path'] == antigravity.PATH and fixed is None and own is not None \
@@ -223,7 +307,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         elif item['context_limit'] is not None and item['context_limit'] < tokens:
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='context_limit'))
-        elif _constrained(item, key, constraints):
+        elif not allowed and _constrained(item, key, constraints):
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
@@ -537,6 +621,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     if pool['allkeys'] is not None:
         unmatched = _unmatched(pool['routed'], pool['allkeys'], constraints.get('excluded_models', []))
     details = _reported(unmatched)
+    details.update(pool.get('details', {}))
     held = pool.get('held', [])
     if pool['reason'] and not held:
         details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), pool['now'],

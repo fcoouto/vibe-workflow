@@ -5,7 +5,7 @@ WORK_KINDS = ('implementation', 'review', 'investigation', 'planning', 'testing'
 MAX_INTEGER = 2**53 - 1
 MAX_ID = 256
 MAX_CLOCK_DRIFT = 60
-CONSTRAINT_FIELDS = ('excluded_models',)
+CONSTRAINT_FIELDS = ('excluded_models', 'included_models')
 FACTS = {'files': ('1-2', '3+', 'cross-system'), 'spec': ('exact', 'prose', 'open'),
          'risk': ('reversible', 'shared', 'critical')}
 BASE = dict(planning=3, review=2, investigation=2, implementation=1, testing=1, writing=1)
@@ -75,6 +75,15 @@ def check_constraints(constraints):
     for value in constraints.values():
         if type(value) is not list or len(value) > 256 or not all(_text(item) for item in value):
             raise ValueError('invalid_request')
+    if 'included_models' in constraints:
+        entries = constraints['included_models']
+        if not entries:
+            raise ValueError('invalid_request')
+        for entry in entries:
+            model, sep, effort = entry.partition('#')
+            if not all(part.strip() for part in model.split('/')) or sep and (
+                    not effort.strip() or '#' in effort or '/' in effort):
+                raise ValueError('invalid_request')
     return {key: list(value) for key, value in constraints.items()}
 
 

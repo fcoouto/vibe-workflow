@@ -30,6 +30,17 @@ def run(root, entries):
 
 
 class SelectCliSizeTest(unittest.TestCase):
+    def test_selected_route_survives_two_multibyte_diagnostic_lists(self):
+        from scripts.select import encode
+        entries = ["字" * 250 + str(n) for n in range(100)]
+        raw = encode(dict(state="selected", route={"model": "chosen"}, unmatched=entries,
+                          unmatched_included=entries))
+        answer = json.loads(raw)
+        self.assertLessEqual(len(raw), LIMIT)
+        self.assertEqual(answer["route"], {"model": "chosen"})
+        for field in ("unmatched", "unmatched_included"):
+            self.assertEqual(len(answer.get(field, [])) + answer[field + "_more"], 100)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

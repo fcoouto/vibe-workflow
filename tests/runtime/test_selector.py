@@ -541,6 +541,86 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual((result["state"], result["reason"], {e["reason"] for e in result["excluded"]}),
                          ("no_selection", "no_recommendation", {"constraint"}))
 
+    def included(self, entries, excluded=(), **kw):
+        return self.run_select(self.request(constraints=dict(included_models=entries, excluded_models=list(excluded)), **kw))
+
+    def test_inclusion_is_a_union_with_route_exclusions(self):
+        native = dict(self.models[0], name="Bright Bird 5.5")
+        copy = dict(model("opencode-go", "org/alias"), model=native["id"], name="Alias")
+        for models in ([native, copy, self.models[1]], [copy, self.models[1], native]):
+            for entry in ("BRIGHT_bird", "Bright Bird 5.5", native["id"], "alias"):
+                result = self.included([entry, entry, "missing"], ["claude-agent/" + native["id"] + "#high", "absent"],
+                                       models=models)
+                self.assertEqual(result["state"], "selected", result)
+                self.assertEqual(result["route"]["provider"], "opencode-go")
+                self.assertEqual(result["alternatives"], [])
+                self.assertEqual(result["unmatched_included"], ["missing"])
+                self.assertEqual(result["unmatched"], ["absent"])
+                self.assertFalse(any(result[k] for k in ("admission", "reservation", "spend_permit")))
+            result = self.included(["Bright Bird"], ["opencode-go/org/alias#low"], models=models)
+            self.assertEqual((result["route"]["provider"], result["alternatives"]), ("claude-agent", []))
+            self.assertIsNone(self.included(["opencode-go/org/alias"], ["opencode-go/org/alias"], models=models)["route"])
+        self.assertEqual(len(self.fetch.calls), 1)
+
+    def test_inclusion_does_not_guess_versions_labs_or_partial_names(self):
+        versions = [model("openai", f"bright-{n}-bird") for n in range(1, 7)]
+        self.source.exhausted.add(PATHS[1])
+        for given in (versions, versions[::-1]):
+            answer = self.included(["bright bird", self.models[0]["id"]], models=given + self.models)
+            self.assertEqual((answer["reason"], answer["route"]), ("ambiguous_model", None))
+            self.assertEqual(answer["candidates"], [f"openai/bright-{n}-bird" for n in range(1, 6)])
+        for entry in ("bright 7 bird", "bird", "unknown/bright-1-bird"):
+            self.assertEqual(self.included([entry], models=versions)["reason"], "model_not_found")
+        clash = [model(provider, "same") for provider in ("openai", "claude-agent", "opencode-go")]
+        self.assertEqual(self.included(["same"], models=clash)["reason"], "ambiguous_model")
+        held = [model("openai", "bright-1-bird"), model("claude-agent", "bright-2-bird")]
+        self.assertEqual(self.included(["bright bird"], models=held)["reason"], "ambiguous_model")
+
+    def test_inclusion_efforts_and_provider_are_never_dropped(self):
+        ident = self.models[0]["id"]
+        rows = [dict(self.models[0], variants=["quick", "slow", "high"]), *ag_models(ident + "-low")]
+        answer = self.included([ident + "#slow", ident + "#quick", ident + "#missing"], models=rows)
+        self.assertEqual(answer["state"], "selected", answer)
+        self.assertEqual((answer["route"]["effort"], answer["alternatives"]), ("slow", []))
+        self.assertEqual(answer["unmatched_included"], [ident + "#missing"])
+        answer = self.included([ident + "#slow", "claude-agent/" + ident, "agy-acp/" + ident + "#low"], models=rows)
+        self.assertEqual({r["provider"]: r["effort"] for r in [answer["route"], *answer["alternatives"]]},
+                         {"claude-agent": "high", "agy-acp": "low"})
+        self.assertEqual(self.included(["agy-acp/" + ident + "#high"], models=rows)["reason"], "unsupported_effort")
+        self.source.exhausted.add(PATHS[0])
+        result = self.included([ident + "#high"], models=rows)
+        self.assertEqual((result["reason"], result["excluded"][0]["reason"]), ("no_eligible_route", "quota_exhausted"))
+
+    def test_inclusion_keeps_excluded_and_unrequested_pauses_out_of_recovery(self):
+        self.source = DueRecheckFacts()
+        for entries, excluded in ((["unknown"], []), ([self.models[2]["id"]], ["openai/gpt-6-2-sol#high"])):
+            result = self.included(entries, excluded)
+            self.assertEqual(result["state"], "no_selection")
+            self.assertNotIn("usage_refresh", result)
+        self.assertEqual(self.source.rechecks, [])
+        self.assertEqual(self.included([self.models[2]["id"]])["route"]["provider"], "openai")
+        self.assertEqual(len(self.source.rechecks), 1)
+
+    def test_inclusion_reports_only_in_scope_failures(self):
+        self.fetch = Fetch(body(("anthropic/other", 10, 1, 1, 62), ("openai/blank", 20, 1, 1, None)))
+        outsider = model("claude-agent", "other")
+        rows = [model("openai", "blank"), model("opencode-go", "blank"), outsider]
+        self.assertEqual(self.included(["blank"], models=rows)["reason"], "unscored")
+        self.assertEqual(self.included(["unlisted"], models=[model("openai", "unlisted"),
+                                                           model("opencode-go", "unlisted"), outsider])["reason"], "unscored")
+        target = dict(outsider, context=10)
+        result = self.included(["other"], models=[target, *self.models], task=dict(TASK, context_tokens=20))
+        self.assertEqual((result["route"], result["excluded"][0]["reason"]), (None, "context_limit"))
+        self.source.states[PATHS[1]] = dict(unverified=True)
+        result = self.included(["blank"], models=[rows[0], outsider])
+        self.assertEqual((result["route"], result["excluded"][0]["reason"]), (None, "billing_unverified"))
+
+    def test_inclusion_missing_price_never_substitutes_an_outsider(self):
+        data = json.loads(BODY)
+        del data["data"][0]["pricing"]
+        self.fetch = Fetch(json.dumps(data).encode())
+        self.assertEqual(self.included([self.models[0]["id"]])["reason"], "unscored")
+
     def test_excluded_models_matches_every_format(self):
         self.fetch = Fetch(FEEDBACK_BODY)
         glm = model("opencode-go", "glm-5.3-flash")
