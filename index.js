@@ -225,6 +225,7 @@ const agySubagentInput = {
   type: "object", additionalProperties: false, required: ["prompt"],
   properties: {
     prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
+    description: { type: "string", maxLength: 100, description: "Short public task label for chat notices. Omit on follow-up to reuse it. Never include private details." },
     model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
     effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Thinking level when the model ref omits it." },
     read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
@@ -823,7 +824,24 @@ export default {
         const source = { type: "tool", messageID, id }
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources: [role, AGY_RUNNER] })
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
-        const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert })
+        const notice = async (text, description, metadata) => {
+          try {
+            await ctx.session.synthetic?.({ sessionID, resume: false, text, description, metadata },
+              { signal: AbortSignal.timeout(3000) })
+          } catch {}
+        }
+        let finish
+        const onDispatch = (resumed, label) => {
+          const action = resumed ? "Updated" : "Started"
+          const sent = notice(`${action} AGY Agent`, `${action} AGY Agent · ${label}`)
+          // OpenCode treats every subagent notice as an outcome, even without a state.
+          finish = (status) => sent.then(() => {
+            const state = status === "completed" || status === "cancelled" ? status : "error"
+            return notice(`AGY task ${state}`, label, { source: "subagent", agent: "AGY", state })
+          })
+        }
+        const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert, onDispatch })
+        void finish?.(answer.status)
         return { content: JSON.stringify(answer) }
       },
     }))

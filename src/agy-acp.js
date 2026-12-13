@@ -334,7 +334,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     try { writeMessage({ jsonrpc: "2.0", method, params }) } catch {}
   }
 
-  function request(method, params, timeoutMs, signal) {
+  function request(method, params, timeoutMs, signal, onSent) {
     return new Promise((resolve, reject) => {
       if (closed || !child?.stdin?.writable) return reject(new Error("agy_acp_unavailable"))
       const id = nextId++
@@ -361,8 +361,10 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         writeMessage({ jsonrpc: "2.0", id, method, params })
       } catch (err) {
         cleanup()
-        reject(err)
+        return reject(err)
       }
+      // A notice failure must never reject a prompt that is already running.
+      try { onSent?.() } catch {}
     })
   }
 
@@ -579,6 +581,7 @@ export function createAgySubagent({
     if (!worker) return { status: "unavailable", error: "agy_unavailable", model_ref: modelRef }
 
     let sessionId = typeof input?.session_id === "string" && input.session_id.trim() ? input.session_id.trim() : null
+    const resumed = !!sessionId
     const parent = typeof context.sessionID === "string" ? context.sessionID.trim() : ""
     let session = worker.sessions.get(sessionId)
     if (sessionId) {
@@ -657,7 +660,12 @@ export function createAgySubagent({
         const result = await worker.request("session/prompt", {
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
-        }, promptTimeoutMs, context.signal)
+        }, promptTimeoutMs, context.signal, () => {
+          const label = typeof input.description === "string"
+            ? input.description.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim() : ""
+          session.description = [...label].slice(0, 100).join("") || session.description || "Delegated task"
+          context.onDispatch?.(resumed, session.description)
+        })
         const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
         if (!cancelled && (!hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {

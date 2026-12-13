@@ -360,6 +360,74 @@ test("plugin checks launches as the caller and forwarded requests as the native 
   }
 })
 
+async function noticeHarness(t, synthetic, permission = () => {}) {
+  const { directory, command } = await fakeCommand(t)
+  const saved = process.env.VCW_TEST_HOME
+  process.env.VCW_TEST_HOME = directory
+  t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
+  const tools = new Map()
+  t.after(await plugin.setup({
+    location: { directory }, options: { agy_acp_command: command, state_dir: directory },
+    tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
+    skill: { transform: async () => {} }, permission: { assert: permission },
+    session: { hook: async () => {}, get: async () => ({ location: { directory } }), synthetic },
+  }))
+  return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
+    { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
+}
+
+test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => {
+  const notices = []
+  const asked = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  const run = await noticeHarness(t, n => notices.push(n), request => {
+    if (request.action === "edit") { asked.resolve(); return pending.promise }
+  })
+  const first = run({ prompt: "EDIT_FIRST private prompt", description: " Check\n\u202eaccess " })
+  await asked.promise
+  pending.resolve()
+  assert.deepEqual(notices.map(n => n.description), ["Started AGY Agent · Check access"])
+  const result = await first
+  assert.equal(result.reply, "allow_once")
+  const resume = { session_id: result.session_id }
+  assert.equal((await run({ ...resume, description: "Foreign" }, { sessionID: "other" })).error, "invalid_session")
+  await run(resume)
+  assert.deepEqual(notices.map(n => n.description), [
+    "Started AGY Agent · Check access", "Check access",
+    "Updated AGY Agent · Check access", "Check access",
+  ])
+  assert.equal(notices[0].metadata?.source, undefined)
+  assert.deepEqual(notices[1].metadata, { source: "subagent", agent: "AGY", state: "completed" })
+  await run({ ...resume, description: "New label", prompt: "PARTIAL max_tokens" })
+  assert.equal(notices[4].description, "Updated AGY Agent · New label")
+  assert.equal(notices[5].metadata.state, "error")
+  await run({ ...resume, prompt: "PARTIAL cancelled" })
+  assert.equal(notices[7].description, "New label")
+  assert.equal(notices[7].metadata.state, "cancelled")
+  await run({ prompt: "UNRELATED_ERROR" })
+  assert.equal(notices[9].description, "Delegated task")
+  assert.equal(notices[9].metadata.state, "error")
+  assert.ok(notices.every(n => n.sessionID === "parent" && n.resume === false))
+  assert.doesNotMatch(JSON.stringify(notices), /agy-ses-|private detail|private prompt|allow_once|Part 1|draft|Foreign/)
+})
+
+test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
+  const notices = []
+  const stuck = Promise.withResolvers()
+  const run = await noticeHarness(t, async n => {
+    notices.push(n)
+    if (notices.length === 1) return stuck.promise
+    throw new Error("notice unavailable")
+  })
+  assert.equal((await run({ description: "A".repeat(100) })).status, "completed")
+  assert.equal(notices.length, 1)
+  stuck.resolve()
+  assert.equal((await run()).status, "completed")
+  assert.equal(notices.length, 4)
+  assert.equal(notices[1].description, "A".repeat(100))
+  assert.equal(notices[3].metadata.state, "completed")
+})
+
 test("late approvals cannot authorize a cancelled or timed-out edit", { timeout: 10000 }, async (t) => {
   for (const timing of ["pending", "timeout", "queued"]) {
     const { directory, command, log } = await fakeCommand(t)
