@@ -361,17 +361,22 @@ test("plugin checks launches as the caller and forwarded requests as the native 
 })
 
 test("late approvals cannot authorize a cancelled or timed-out edit", { timeout: 10000 }, async (t) => {
-  for (const abort of [true, false]) {
+  for (const timing of ["pending", "timeout", "queued"]) {
     const { directory, command, log } = await fakeCommand(t)
     const controller = new AbortController()
     const pending = Promise.withResolvers()
-    const runner = createAgySubagent({ command, promptTimeoutMs: abort ? 2000 : 250, permission: () => {
-      if (abort) controller.abort()
+    const runner = createAgySubagent({ command, promptTimeoutMs: timing === "timeout" ? 250 : 2000, permission: () => {
+      if (timing === "queued") {
+        // Abort between the host decision and the queued ACP response.
+        queueMicrotask(() => queueMicrotask(() => controller.abort()))
+        return true
+      }
+      if (timing === "pending") controller.abort()
       return pending.promise
     } })
     t.after(() => runner.close())
     const result = await runner.run({ prompt: "EDIT_FIRST" }, { directory, signal: controller.signal })
-    assert.equal(result.stop_reason, abort ? "cancelled" : "timeout")
+    assert.equal(result.stop_reason, timing === "timeout" ? "timeout" : "cancelled")
     pending.resolve(true)
     assert.equal((await runner.run({ prompt: "next" }, { directory })).status, "completed")
     assert.match(await readFile(log, "utf8"), /"optionId": "reject_once"/)

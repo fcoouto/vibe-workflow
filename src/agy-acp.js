@@ -348,6 +348,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         if (method !== "session/prompt") return reject(new Error(`agy_acp_timeout:${method}`))
         notify("session/cancel", { sessionId: params.sessionId })
         // A late update from an unacknowledged turn must not reach a later prompt.
+        listeners.delete(params.sessionId)
         sessions.delete(params.sessionId)
         resolve({ stopReason: signal?.aborted ? abortReason(signal) : "timeout" })
       }
