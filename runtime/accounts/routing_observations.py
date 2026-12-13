@@ -36,7 +36,7 @@ class LocalSource:
     def quota_recheck_key(self, route):
         from runtime.accounts import opencode_account
         family = opencode_account.family(route)
-        return family if family in ('chatgpt', 'claude', 'go') else None
+        return family if family in ('chatgpt', 'claude', 'go', 'antigravity') else None
 
     def recheck_quota(self, route, *, marker, deadline, cancelled):
         from runtime.plans.claude import probe as claude_probe, usage as claude_usage
@@ -50,6 +50,10 @@ class LocalSource:
         if family == 'go':
             return opencode_account.recheck_go_quota(self.settings_path, route, marker=marker,
                                                       deadline=deadline, cancelled=cancelled)
+        if family == 'antigravity':
+            from runtime.plans.antigravity import agy
+            return agy.refresh(self.settings_path, paused=True, deadline=deadline, cancelled=cancelled,
+                               candidate=route, marker=marker)
         if family != 'claude':
             return None
 

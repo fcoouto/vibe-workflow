@@ -9,8 +9,8 @@ keep attracting recommendations or take unrelated routes out of service.
 Use one shared deadline rule where each adapter still knows the observation
 time, exact scope and strength of the evidence. A blanket pause at selection
 time would lose that information and could restart on every pick. Separate
-provider defaults would drift. Reuse existing records and the read-only
-Antigravity cache, with a coverage check for every configured path.
+provider defaults would drift. Reuse existing records, with a coverage
+check for every configured path.
 
 ## Rules
 
@@ -29,12 +29,10 @@ Antigravity cache, with a coverage check for every configured path.
   OpenCode Go: use explicit rate-limited workspace windows. Per-model demand
   tracking does not turn a workspace reading into a model-specific quota.
   Keep account bindings, ordering and existing recheck budgets.
-- Antigravity: zero remaining in a timestamped account/group cache is hard
-  exhaustion. Count the fallback from the cache update, even after the
-  ordinary 30-minute freshness period. A valid reset also lasts beyond
-  that freshness period for zero only. Keep model-specific marks, the
-  separate low-balance guard and the rule that every usable account must
-  be blocked for that route. Never write the plugin's account file.
+- Antigravity: use an unambiguous zero from `agy usage` for a group and
+  window, or a live `agy acp` quota failure for the group. Count the
+  fallback from the observation. Keep pauses independent of ranking
+  freshness and never use an estimated reset as a ranking meter.
 - Apply this to selection and council. No new probes, polling, inference,
   launch retries, notice classifiers or changes to permissions. Future plans
   must identify their authoritative signal, scope and recovery and exercise

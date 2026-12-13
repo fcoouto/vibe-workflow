@@ -168,6 +168,7 @@ class MultiplierTest(unittest.TestCase):
         self.assertEqual(self.m('antigravity', {'5h': meter(90, 1000 / HOUR, 5)}), 1)  # no weekly sibling: no boost
 
     def test_headroom_penalty_wins_and_covers_every_window_kind(self):
+        self.assertEqual(self.m('claude', {'7d': meter(93, 72, 168)}), Fraction(4, 5))
         healthy = {'7d': meter(90, 2, 168)}
         for key, value in (('5h', meter(95, 0.1, 5)), ('monthly', meter(98, 240, None)),
                            ('duration:86400', meter(95, 10, None, discrete=False)), (SCOPE, meter(98, 48, 168))):

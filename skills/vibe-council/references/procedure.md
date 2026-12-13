@@ -71,15 +71,22 @@ picked ones.
 
    The brief never contains its own folder path. Never put secrets or personal data
    in it.
-5. **Dispatch** every member in parallel with the `subagent` tool:
-   - `agent: "explore"`
-   - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
-     (the `#<variant>` suffix)
-   - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
+5. **Dispatch** every member in parallel:
+   - For seats with `runner: "agy_subagent"` (provider `agy-acp`), call `agy_subagent`:
+     - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
+     - `read_only: true`
+     - `prompt`: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
+   - For all other seats, call the `subagent` tool:
+     - `agent: "explore"`
+     - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
+       (the `#<variant>` suffix)
+     - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
 
    Every member gets the same prompt. No member sees another's answer. The native
-   `explore` agent denies edits, writes and subagents and asks before reading `.env`
-   files, but it still allows shell. "No Git writes" rests on the brief.
+   `explore` agent still allows shell commands. AGY uses plan mode with `--sandbox`;
+   its CLI rules govern automatic workspace reads, including files it can read without
+   asking OpenCode. Keep sensitive data out of the brief and workspace. "No Git writes"
+   also rests on the brief.
 6. **Save answers** to `answers/<seat>.md`. Use the lowercased seat name with spaces
    turned into `-`; seat names that give the same file name count as the same seat.
    Round 2 answers go to `answers/<seat>-r2.md`.

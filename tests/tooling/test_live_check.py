@@ -93,6 +93,11 @@ class CleanupTest(unittest.TestCase):
 
 
 class IsolatedPromptTest(unittest.TestCase):
+    def test_direct_review_prompt_has_no_wrapper_deadline(self):
+        with mock.patch.object(live_check, "_run", return_value="") as run:
+            live_check.run_model(Path("/clone"), "a/one", {}, prompt="Delegate a review")
+        self.assertIsNone(run.call_args.kwargs["timeout"])
+
     def events(self):
         return "\n".join(json.dumps(event) for event in [
             {"type": "text", "sessionID": "ses_a", "part": {"id": "p1", "type": "text", "text": "done"}},
@@ -104,6 +109,8 @@ class IsolatedPromptTest(unittest.TestCase):
 
         def fake_run(argv, cwd=None, timeout=120, data=None, env=None):
             calls.append((argv, cwd, data, env))
+            if argv[:2] == ["opencode", "run"]:
+                self.assertIsNone(timeout, "the validator must not cut short a delegated prompt")
             if argv[:3] == ["opencode", "session", "list"]:
                 return json.dumps([{"id": "ses_a", "directory": "/clone"}])
             return self.events() if argv[:3] == ["opencode", "run", "--standalone"] else ""
@@ -130,11 +137,24 @@ class IsolatedPromptTest(unittest.TestCase):
                          ("smart_router_feedback", {"pick_id": "abc"}, "{\"state\":\"recorded\"}"))
         self.assertEqual(result["runs"][0]["reply"], "done")
 
+    def test_nonzero_isolated_run_exits_unsuccessfully_without_raw_diagnostics(self):
+        output = io.StringIO()
+        event = json.dumps({"type": "error", "error": {"type": "provider.quota", "message": "private detail"}})
+        failure = subprocess.CalledProcessError(1, ["opencode"], output=event)
+        with mock.patch("sys.argv", ["live_check.py", "--isolated", "--prompt", "test"]), \
+                mock.patch.object(live_check, "prepare", return_value=Path("/clone")), \
+                mock.patch.object(live_check, "_run", side_effect=failure), contextlib.redirect_stdout(output):
+            self.assertEqual(live_check.main(), 1)
+        self.assertNotIn("private detail", output.getvalue())
+        self.assertIn("quota_exhausted", output.getvalue())
+
     def test_the_default_prompt_mode_still_uses_the_api(self):
         calls = []
 
         def api(method, path, data=None, timeout=60):
             calls.append(path)
+            if path.endswith("/wait"):
+                self.assertIsNone(timeout, "let the delegated tool enforce its own deadline")
             return {"id": "ses_x"} if path == "/api/session" else []
         with mock.patch.object(live_check, "prepare", return_value=Path("/clone")), \
                 mock.patch.object(live_check, "_api", side_effect=api):
@@ -461,15 +481,15 @@ class PathTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authorized"):
             live_check.authorized_paths(dup)
 
-    def test_antigravity_plugin_route_is_accepted_but_never_probed(self):
+    def test_agy_acp_route_is_accepted_but_never_probed(self):
         config = json.loads(live_check.ROUTES.read_text())
-        rule = next((rule for rule in config["paths"] if rule["provider"] == "google"), None)
+        rule = next((rule for rule in config["paths"] if rule["provider"] == "agy-acp"), None)
         self.assertIsNotNone(rule)
-        self.assertEqual((rule["path"], rule["model_prefix"], rule["billing_class"]),
-                         ("opencode-antigravity-subscription", "antigravity-", "included_subscription"))
-        self.assertNotIn("google", live_check.authorized_paths(config))
-        self.assertNotIn("google", live_check.PATHS)
-        self.assertNotIn("google", live_check.AUTHORIZED)
+        self.assertEqual((rule["path"], rule["billing_class"]),
+                         ("agy-acp-subscription", "included_subscription"))
+        self.assertNotIn("agy-acp", live_check.authorized_paths(config))
+        self.assertNotIn("agy-acp", live_check.PATHS)
+        self.assertNotIn("agy-acp", live_check.AUTHORIZED)
 
     def test_each_malformed_route_config_refuses_for_its_own_reason(self):
         # Every case keeps all three authorized routes, so only the one named defect can make the check refuse.
@@ -626,6 +646,28 @@ class PathTest(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), before)
             blocked = [item for item in summary["results"] if item.get("outcome") == "could_not_select"]
             self.assertEqual([item["path"] for item in blocked], ["openai"])
+
+    def test_nonzero_provider_exit_reports_quota_and_cleans_only_owned_sessions(self):
+        project = str(self.folder / "project")
+        event = {"type": "error", "sessionID": "ses_limit",
+                 "error": {"type": "provider.unknown", "message": "You've hit your weekly limit · private detail"}}
+        def fake_run(argv, **kwargs):
+            if argv[1] == "run":
+                raise subprocess.CalledProcessError(1, argv, output=json.dumps(event))
+            if argv[2] == "list":
+                return json.dumps([{"id": "ses_limit", "directory": project}])
+            return ""
+        with mock.patch.object(live_check, "_run", side_effect=fake_run) as run:
+            summary = self.check(runner=live_check.run_model)
+        self.assertFalse(summary["recorded"])
+        self.assertEqual({row["outcome"] for row in summary["results"]}, {"quota_exhausted"})
+        self.assertNotIn("private detail", str(summary))
+        self.assertTrue(any(call.args[0][1:4] == ["session", "delete", "ses_limit"] for call in run.call_args_list))
+
+    def test_process_failure_is_not_a_missing_note(self):
+        summary = self.check(runner=mock.Mock(side_effect=subprocess.CalledProcessError(1, ["private"])))
+        self.assertEqual({row["outcome"] for row in summary["results"]}, {"run_error"})
+        self.assertNotIn("private", str(summary))
 
     def test_an_error_event_fails_a_probe_even_when_its_reply_passes(self):
         before = self.path.read_bytes()

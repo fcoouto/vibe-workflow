@@ -42,18 +42,24 @@ def encode(answer):
         except UnicodeEncodeError:
             return (json.dumps(value, separators=(",", ":"), allow_nan=False) + "\n").encode()
     data = dump(answer)
-    listed = answer.get("unmatched") if type(answer) is dict else None
-    if len(data) > MAX_BYTES and type(listed) is list and listed:
+    for field in ("unmatched", "unmatched_included"):
+        if len(data) <= MAX_BYTES or type(answer) is not dict:
+            break
+        listed = answer.get(field)
+        if type(listed) is not list or not listed:
+            continue
         def cut(count):
-            value = {key: item for key, item in answer.items() if key != "unmatched"}
+            value = {key: item for key, item in answer.items() if key != field}
             if count:
-                value["unmatched"] = listed[:count]
-            return dict(value, unmatched_more=len(listed) - count)
+                value[field] = listed[:count]
+            value[field + "_more"] = answer.get(field + "_more", 0) + len(listed) - count
+            return value
         low, high = 0, len(listed) - 1
         while low < high:
             middle = (low + high + 1) // 2
             low, high = (middle, high) if len(dump(cut(middle))) <= MAX_BYTES else (low, middle - 1)
-        data = dump(cut(low))
+        answer = cut(low)
+        data = dump(answer)
     if len(data) > MAX_BYTES:
         raise ValueError()
     return data
@@ -120,10 +126,21 @@ def google_limit_clear(state_dir, raw):
                                           event_id=request["event_id"])
 
 
+def agy_limit_mark(state_dir, raw):
+    """Live ACP quota pause mark: `{observed_at_ms, event_id, group[, retry_after_seconds]}` in, fixed state out."""
+    request = google_request(state_dir, raw, ("observed_at_ms", "event_id", "group"), ("retry_after_seconds",))
+    retry = request.get("retry_after_seconds")
+    if request["group"] not in ("claude", "gemini-pro") \
+            or retry is not None and (type(retry) is not int or not 0 < retry <= agy.MAX_PAUSE):
+        raise ValueError()
+    return agy.record_limit(state_dir / "router.json", group=request["group"],
+                            observed_at_ms=request["observed_at_ms"], retry_after_seconds=retry)
+
+
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
 USAGE_PLANS = ("chatgpt", "antigravity")  # the order the reads run in
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
-               "council_pick", "feedback", "google_limit", "google_limit_clear")
+               "council_pick", "feedback", "google_limit", "google_limit_clear", "agy_limit")
 
 
 def _members(pairs):
@@ -174,6 +191,7 @@ def main():
     parser.add_argument("--usage-refresh", action="store_true")
     parser.add_argument("--google-limit", action="store_true")
     parser.add_argument("--google-limit-clear", action="store_true")
+    parser.add_argument("--agy-limit", action="store_true")
     args = parser.parse_args()
     # The worker refuses every other mode itself, with its fixed state; all other calls keep the usage error.
     if args.allow_fetch and not args.check_setup and not args.usage_refresh:
@@ -191,6 +209,8 @@ def main():
             answer = google_limit_mark(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.google_limit_clear:
             answer = google_limit_clear(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
+        elif args.agy_limit:
+            answer = agy_limit_mark(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.check_setup:
             answer = check_setup(state_dir=Path(args.state_dir), allow_fetch=args.allow_fetch)
         else:
@@ -204,8 +224,8 @@ def main():
         encoded = encode(answer)
     except (Exception, KeyboardInterrupt):
         answer = dict(state="failed") if args.usage_refresh or args.chatgpt_limit or args.claude_limit \
-            or args.google_limit or args.google_limit_clear or args.council_roster or args.council_pick \
-            or args.feedback else \
+            or args.google_limit or args.google_limit_clear or args.agy_limit or args.council_roster \
+            or args.council_pick or args.feedback else \
             dict(state="setup_needed", reason="selector_unavailable") if args.check_setup \
             else result("blocked", "selector_unavailable")
         encoded = (json.dumps(answer, separators=(",", ":")) + "\n").encode()

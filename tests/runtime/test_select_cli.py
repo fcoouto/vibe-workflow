@@ -30,6 +30,17 @@ def run(root, entries):
 
 
 class SelectCliSizeTest(unittest.TestCase):
+    def test_selected_route_survives_two_multibyte_diagnostic_lists(self):
+        from scripts.select import encode
+        entries = ["字" * 250 + str(n) for n in range(100)]
+        raw = encode(dict(state="selected", route={"model": "chosen"}, unmatched=entries,
+                          unmatched_included=entries))
+        answer = json.loads(raw)
+        self.assertLessEqual(len(raw), LIMIT)
+        self.assertEqual(answer["route"], {"model": "chosen"})
+        for field in ("unmatched", "unmatched_included"):
+            self.assertEqual(len(answer.get(field, [])) + answer[field + "_more"], 100)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -155,8 +166,10 @@ class UsageRefreshCliTest(unittest.TestCase):
 
     def bind(self, state, family):
         binding = dict(key="a" * 32, generation="b" * 32)
-        self.account._transition(state / "router.json", family, lambda part: dict(
-            identity=binding, account=dict(binding, observed_at=int(time.time()))))
+        account = dict(binding, observed_at=int(time.time()))
+        if family == "antigravity":
+            account["source"] = "agy-acp"
+        self.account._transition(state / "router.json", family, lambda part: dict(identity=binding, account=account))
 
     def run_process(self, raw, *flags, state=None):
         return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(state or self.state), *flags],
@@ -336,6 +349,11 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(ineligible, "--google-limit").stdout, b'{"state":"skipped"}\n')
         self.assertEqual(self.run_cli(self.clear(), "--google-limit-clear").stdout, b'{"state":"skipped"}\n')
         self.assertFalse((self.state / "google-limit.json").exists())
+        agy_ok = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="gemini-pro",
+                                 retry_after_seconds=600)).encode()
+        self.assertEqual(self.run_cli(agy_ok, "--agy-limit").stdout, b'{"state":"unbound"}\n')
+        agy_bad = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="unknown")).encode()
+        self.assertEqual(self.run_cli(agy_bad, "--agy-limit").stdout, b'{"state":"failed"}\n')
 
     def test_malformed_mark_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),

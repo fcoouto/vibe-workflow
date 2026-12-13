@@ -2,6 +2,7 @@
 from pathlib import Path
 import copy
 import math
+import re
 import time
 
 from runtime.plans.antigravity import route as antigravity
@@ -67,17 +68,96 @@ def _key(route, catalog):
     return scores.normalize(route['model_id'] or route['model'])
 
 
-def excluded(item, key, entries):
+def _excluded(item, key, entries):
     """True when an excluded_models entry names this route: its bare model name, its catalog key or its route name
     exactly, or its provider/model with any #variant dropped from the entry. A folded route also answers to every
     concrete id folded into it."""
     names = (item['model'], *antigravity.concrete(item))
     pairs = [f"{item['provider']}/{name}" for name in names]
-    return any(entry in (*names, key, item['route']) or entry.split('#', 1)[0] in pairs for entry in entries)
+    for entry in entries:
+        if entry.split('#', 1)[0] in pairs or entry in (key, item['route']):
+            return True
+        if entry in names:
+            # A failed provider can disappear from discovery before reselection.
+            if '/' not in entry or not any(rule['provider'] == entry.partition('/')[0]
+                                           for rule in routing_paths.load_rules()['paths']):
+                return True
+    return False
 
 
-def _constrained(item, key, constraints):
-    return excluded(item, key, constraints.get('excluded_models', []))
+def _model_name(text):
+    # Keep namespaces: a provider-qualified org/id must not match another org's id.
+    return '/'.join(re.sub(r'[\W_]+', '-', part.casefold()).strip('-') for part in text.split('/'))
+
+
+def _inclusions(models, routed, keys, entries, cache):
+    """Resolve names against the whole catalog, including routes currently out of quota."""
+    labels = {(m['provider'], m['id']): m['name'] for m in models if routing._text(m.get('name'))}
+    names, owners, creators = {}, {}, {}
+    for item in routed:
+        route, provider = item['route'], item['provider']
+        key = keys[route]
+        creator = _fixed(item['path'], item['model_id']) or _creator(cache, key)
+        namespace = (item['model_id'] or item['model']).rpartition('/')[0]
+        owner = namespace.casefold() or creator
+        owners[route] = owner
+        if owner:
+            creators.setdefault(key, set()).add(owner)
+        ids = (item['model'], *antigravity.concrete(item))
+        aliases = (*ids, key, *(labels.get((provider, ident)) for ident in ids))
+        names[route] = {_model_name(name) for name in aliases if name}
+
+    def identity(item):
+        route = item['route']
+        key = keys[route]
+        # An unknown creator cannot join two conflicting labs.
+        return key or route, owners[route] if len(creators.get(key, ())) > 1 else None
+
+    allowed, missing, unsupported = {}, [], False
+    for entry in dict.fromkeys(entries):
+        ref, _, effort = entry.partition('#')
+        provider, _, text = ref.partition('/') if '/' in ref else (None, '', ref)
+        query = _model_name(text)
+        scope = [item for item in routed if provider is None or item['provider'] == provider]
+        matches = [item for item in scope if query and query in names[item['route']]]
+        versionless = not matches and query and '/' not in query and not any(c.isdigit() for c in query)
+        if versionless:
+            matches = [item for item in scope if any(scores.family_key(name) == query for name in names[item['route']])]
+        if not matches:
+            missing.append(entry)
+            continue
+        choices = {}
+        for item in matches:
+            pair = f"{item['provider']}/{item['model']}"
+            ident = identity(item)
+            choices[ident] = min(pair, choices.get(ident, pair))
+        if len(choices) > 1:
+            return {}, dict(reason='ambiguous_model', candidates=sorted(choices.values())[:5])
+        concrete = next((variant for item in matches for variant, target in item.get('targets', {}).items()
+                         if variant and (_model_name(target) == query or
+                                         versionless and scores.family_key(_model_name(target)) == query)), None)
+        if concrete and effort and concrete != effort:
+            missing.append(entry)
+            unsupported = True
+            continue
+        effort = effort or concrete
+        supported = False
+        for item in matches if provider else scope:
+            if identity(item) not in choices or effort and effort not in item['variants']:
+                continue
+            supported = True
+            route = item['route']
+            if not effort:
+                allowed[route] = None
+            elif allowed.setdefault(route, []) is not None:
+                allowed[route].append(effort)
+        if not supported:
+            missing.append(entry)
+            unsupported = True
+    details = dict(unmatched_included=missing) if missing else {}
+    if not allowed:
+        details['reason'] = 'unsupported_effort' if unsupported else 'model_not_found'
+    return allowed, details
 
 
 def _usable_row(entry):
@@ -177,6 +257,8 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, keys={}, creators={}, labs={}, named=set(),
                 allkeys=None, routed=[], had=False, cache=None, wanted=set(), now=now, fixed=fixed, source=source)
     if not unique:
+        if 'included_models' in constraints:
+            pool['details'] = dict(unmatched_included=list(dict.fromkeys(constraints['included_models'])))
         return dict(pool, reason='no_models')
     source = pool['source'] = source if source is not None else routing_observations.LocalSource(anchor)
     source.acquire_billing(list(unique.values()), now)
@@ -184,6 +266,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     now = pool['now'] = int(time.time()) if fixed is None else fixed
     # One route-to-key map per request, read after acquisition, serves both the exclusion filter and `unmatched`.
     routed = pool['routed'] = list(unique.values())
+    exclusions = constraints.get('excluded_models', [])
     catalog = native_catalog.stored(anchor, 'claude-code') if any(r['path'] == CLAUDE for r in routed) else None
     allkeys = pool['allkeys'] = {item['route']: _key(item, catalog) for item in routed}
     if seen is not None:
@@ -191,15 +274,28 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     paused = []
     kept, excluded = routing_observations.eligible(routed, source, now, paused=paused)
     held = pool['held'] = []
+    cache = scores.load(state_dir) if kept or paused else None
+    had = _has_scores(cache)
+    if not had and (kept or paused):
+        cache = _fetch_first(state_dir, sorted({allkeys[item['route']] for item in kept + paused}), now, fetch)
+    allowed = {}
+    if 'included_models' in constraints:
+        allowed, details = _inclusions(models, routed, allkeys, constraints['included_models'], cache)
+        pool['included'] = True
+        pool['details'] = details
+        if 'reason' in details:
+            return dict(pool, reason=details.pop('reason'))
+        allowed = {route: efforts for route, efforts in allowed.items()
+                   if not _excluded(unique[route], allkeys[route], exclusions)}
+        if not allowed:
+            return dict(pool, reason='no_recommendation')
+        kept, paused, excluded = ([item for item in rows if item['route'] in allowed]
+                                  for rows in (kept, paused, excluded))
     pool.update(excluded=excluded, kept=len(kept), rechecked=set())
     if not kept and not paused:
         return dict(pool, reason='no_eligible_route')
     pending = {item['route'] for item in paused}
     keys = pool['keys'] = {item['route']: allkeys[item['route']] for item in kept + paused}
-    cache = scores.load(state_dir)
-    had = _has_scores(cache)
-    if not had:
-        cache = _fetch_first(state_dir, sorted(set(keys.values())), now, fetch)
     if not _has_scores(cache):
         return dict(pool, reason='scores_unavailable' if kept else 'no_eligible_route')
     pool.update(had=had, cache=cache)
@@ -208,7 +304,11 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
-        key, effort = keys[item['route']], routing.effort_for(level, item['variants'], long=long, work_kind=work_kind)
+        key = keys[item['route']]
+        efforts = allowed.get(item['route'])
+        effort = routing.effort_for(level, efforts or item['variants'], long=long, work_kind=work_kind)
+        if efforts and effort is None:
+            effort = efforts[0]
         fixed = _fixed(item['path'], item['model_id'])
         own = scores.lookup(cache, key, fixed)
         if item['path'] == antigravity.PATH and fixed is None and own is not None \
@@ -223,7 +323,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         elif item['context_limit'] is not None and item['context_limit'] < tokens:
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='context_limit'))
-        elif _constrained(item, key, constraints):
+        elif not allowed and _excluded(item, key, exclusions):
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
@@ -246,7 +346,7 @@ def _unmatched(routed, keys, entries):
     """Entries (request order, no duplicates) that name no route, whatever its eligibility, quota or score.
     `keys` maps each route name to its catalog key."""
     return [entry for entry in dict.fromkeys(entries)
-            if not any(excluded(item, keys[item['route']], [entry]) for item in routed)]
+            if not any(_excluded(item, keys[item['route']], [entry]) for item in routed)]
 
 
 def _catalog_or_none(state_dir):
@@ -291,7 +391,10 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
             continue
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
         fact = subscription_billing.fact(pool['source'], item, current)
-        if subscription_billing.marker(fact, item, current) != item['account_marker']:
+        changed = subscription_billing.marker(fact, item, current) != item['account_marker']
+        problem = None if changed else routing_observations.rechecked_problem(
+            pool['source'], item, current, fact, required=item['route'] in pool.get('rechecked', ()))
+        if changed or problem == 'billing_unverified':
             pool['excluded'].append(dict(route=item['route'], reason='account_changed'))
             if binding_wide:
                 lost.add(binding)
@@ -301,8 +404,7 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
                                             for candidate in stale)
                     chosen = [candidate for candidate in chosen if candidate not in stale]
                     found = bool(qualifies and any(qualifies(candidate) for candidate in chosen))
-        elif problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
-                                                               required=item['route'] in pool.get('rechecked', ())):
+        elif problem:
             pool['excluded'].append(dict(route=item['route'], reason=problem))
         elif len(chosen) < limit:
             chosen.append(item)
@@ -486,6 +588,33 @@ def _adjusted(pool, store, item, work_kind, size_group, anchor):
                 catalog_id=dict(key=key, creator=creator, family=family))
 
 
+def _named_fallback(ordered, candidates, pool, qualifies):
+    """Keep the baseline model order. Only subscription copies of one identity compete on price."""
+    groups = {}
+    for item in ordered + ([] if not qualifies else routing.strongest(candidates)):
+        identity = item['key'], pool['creators'][item['route']]
+        groups.setdefault(identity, {})[item['route']] = item
+    by_route = {item['route']: item for item in candidates}
+    lost, checked = set(), 0
+    for copies in groups.values():
+        for failure in pool['excluded'][checked:]:
+            if failure['reason'] == 'account_changed' and failure['route'] in by_route:
+                lost.add(_binding(by_route[failure['route']]))
+            by_route.pop(failure['route'], None)
+        checked = len(pool['excluded'])
+        group = [item for route, item in copies.items() if route in by_route and _binding(item) not in lost]
+        if not group:
+            continue
+        chosen = _settle(group, pool, _any_copy)
+        if chosen:
+            return chosen, not qualifies or not qualifies(chosen[0]), False, group, _any_copy
+    return [], False, False, None, None
+
+
+def _any_copy(item):
+    return True  # Membership in a named fallback group, not a quality claim.
+
+
 def _choose(candidates, level, anchor, pool, reviewing, lab):
     ordered = routing.order(candidates, level, anchor) if anchor is not None else []
     below = False
@@ -503,6 +632,8 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
         else:
             failed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
             ordered = [item for item in ordered if item['route'] not in failed]
+    if pool.get('included') and not independent and (below or reviewing is not None):
+        return _named_fallback(ordered, candidates, pool, qualifies)
     if not independent and reviewing is not None:
         # A review with no qualified independent route keeps the original baseline order, never balanced.
         chosen = _confirm(ordered, pool, 3, qualifies)
@@ -510,6 +641,10 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
         chosen, group = _settle(ordered, pool, qualifies), ordered
     if qualifies and not any(qualifies(item) for item in chosen):
         chosen = []
+    if pool.get('included'):
+        if not chosen and candidates:
+            return _named_fallback([], candidates, pool, qualifies)
+        below = bool(chosen) and not qualifies(chosen[0])
     return chosen, below, independent, group, qualifies
 
 
@@ -525,13 +660,9 @@ def _reconsider(pool, wanted, held, *, needs_more, cancelled):
 
 
 def _public(item):
-    """A pick as the caller sees it. An Antigravity pick names the concrete id its effort selects, which already
-    carries that effort (`effort_in_id`); `effort` stays for display."""
+    """A pick as the caller sees it."""
     hidden = ('_quota_evidence', 'key') + antigravity.PRIVATE  # `key` only lets ranking pair copies of one model
-    shown = {key: value for key, value in item.items() if key not in hidden}
-    if item['path'] == antigravity.PATH:
-        shown.update(model=antigravity.target(item, item['effort']), effort_in_id=True)
-    return shown
+    return {key: value for key, value in item.items() if key not in hidden}
 
 
 def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled):
@@ -541,6 +672,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     if pool['allkeys'] is not None:
         unmatched = _unmatched(pool['routed'], pool['allkeys'], constraints.get('excluded_models', []))
     details = _reported(unmatched)
+    details.update(pool.get('details', {}))
     held = pool.get('held', [])
     if pool['reason'] and not held:
         details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), pool['now'],

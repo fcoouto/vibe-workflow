@@ -14,6 +14,7 @@ if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname
 
 import argparse  # noqa: E402
 import datetime  # noqa: E402
+from functools import partial  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -225,22 +226,31 @@ def _owned_by(project, session, env, expected):
     return False
 
 
-def run_model(project, model, env, prompt=INJECTION_PROMPT, timeout=300):
+def run_model(project, model, env, prompt=INJECTION_PROMPT, timeout=None):
     """One first-call prompt on one model in an isolated private server; text parts form the reply."""
     expected = _resolved(project)
     # OpenCode takes its directory from PWD, which cwd alone leaves pointing at the caller; empty stdin keeps the
     # caller's input out of the prompt.
-    out = _run(["opencode", "run", "--standalone", "--archived", *(["-m", model] if model else []),
-                "--format", "json", prompt],
-               cwd=project, timeout=timeout, data="", env={**env, "PWD": str(project)})
+    errors = []
+    try:
+        out = _run(["opencode", "run", "--standalone", "--archived", *(["-m", model] if model else []),
+                    "--format", "json", prompt],
+                   cwd=project, timeout=timeout, data="", env={**env, "PWD": str(project)})
+    except subprocess.CalledProcessError as error:
+        # A failed run can still emit a provider error and a session that needs cleanup.
+        out = error.stdout or ""
+        errors.append({"type": "process_exit", "code": error.returncode})
     # One event per line. Only top-level `text` events are the model's reply; a `tool_use` event is one tool call,
     # and the text nested in its result is the tool's output, not the reply.
-    texts, tools, sessions, errors = {}, {}, [], []
+    texts, tools, sessions = {}, {}, []
     for event in _events(out):
         if not isinstance(event, dict):
             continue
         if event.get("type") == "error" or "error" in event:
-            errors.append(event)
+            error = event.get("error")
+            quota = isinstance(error, dict) and (error.get("type") == "provider.quota" or
+                    str(error.get("message", "")).startswith("You've hit your weekly limit"))
+            errors.append({"type": "quota_exhausted" if quota else "run_error"})
         session, part = event.get("sessionID"), event.get("part")
         if isinstance(session, str) and session.startswith("ses") and session not in sessions:
             sessions.append(session)
@@ -359,10 +369,18 @@ def _answer(runner, project, model, env, **prompt):
     try:
         return runner(project, model, env, **prompt)
     except (subprocess.SubprocessError, OSError, ValueError) as error:
-        return {"reply": f"run failed: {error}", "tool_calls": 0}
+        return {"reply": "", "tool_calls": 0, "errors": [{"type": type(error).__name__}]}
 
 
-def check_injection(record_path=RECORD, runner=run_model, version_text=None, today=None, host_models=None,
+def _probe_outcome(answer, passed):
+    if {"type": "quota_exhausted"} in answer.get("errors", []):
+        return "quota_exhausted"
+    if answer.get("errors"):
+        return "run_error"
+    return "delivered" if passed else "not_delivered"
+
+
+def check_injection(record_path=RECORD, runner=partial(run_model, timeout=300), version_text=None, today=None, host_models=None,
                     picker=None):
     """Ask one model per subscription path to quote both tool parameters, then run the shell-note probe.
 
@@ -419,16 +437,16 @@ def check_injection(record_path=RECORD, runner=run_model, version_text=None, tod
                 passed = not errored and injection_passes(answer["reply"], answer["tool_calls"], notes)
                 results.append({"path": provider, "model": model, "replaced": replaced, "paid_overflow": overflow,
                                 "pass": passed,
-                                "outcome": "run_error" if errored else "delivered" if passed else "not_delivered",
-                                "excerpt": "" if passed else answer["reply"][:200],
+                                "outcome": _probe_outcome(answer, passed),
+                                "excerpt": "" if passed or errored else answer["reply"][:200],
                                 "session_left": None if answer.get("deleted", True) else answer.get("session")})
             model = chosen[SHELL_PROBE_PATH][0]
             answer = _answer(runner, project, model, shell_probe_env(work, project), prompt=SHELL_PROMPT)
             errored = bool(answer.get("errors"))
             passed = not errored and shell_probe_passes(answer)
             results.append({"path": SHELL_PROBE_PATH, "model": model, "probe": "shell-note", "pass": passed,
-                            "outcome": "run_error" if errored else "delivered" if passed else "not_delivered",
-                            "excerpt": "" if passed else answer["reply"][:200],
+                            "outcome": _probe_outcome(answer, passed),
+                            "excerpt": "" if passed or errored else answer["reply"][:200],
                             "session_left": None if answer.get("deleted", True) else answer.get("session")})
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -529,7 +547,7 @@ def check_isolated(prompts, settings=None, origin=None, keep=False):
             shutil.rmtree(work, ignore_errors=True)
 
 
-def check(prompts, settings=None, origin=None, keep=False, wait=900, isolated=False):
+def check(prompts, settings=None, origin=None, keep=False, wait=None, isolated=False):
     if isolated:
         return check_isolated(prompts, settings, origin, keep)
     work = Path(tempfile.mkdtemp(prefix="vibe-live-check-")).resolve()
@@ -577,8 +595,9 @@ def main():
         summary = check_injection()
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["recorded"] else 1
-    print(json.dumps(check(args.prompt, args.settings, args.origin, args.keep, isolated=args.isolated), indent=2, ensure_ascii=False))
-    return 0
+    result = check(args.prompt, args.settings, args.origin, args.keep, isolated=args.isolated)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 1 if any(run.get("errors") for run in result.get("runs", [])) else 0
 
 
 if __name__ == "__main__":

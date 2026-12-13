@@ -138,6 +138,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.effort_for(3, ['low', 'high'], long=True), 'high')
 
     def test_constraints_are_bounded_lists(self):
+        good = dict(included_models=['plan/org/model#high', 'Display Name'], excluded_models=[])
+        self.assertEqual(routing.check_constraints(good), good)
+        for entries in ([], ['m'] * 257, [' '], ['a' * 257], ['a#'], ['/x'], ['x/'], ['a##x'], ['#high'],
+                        ['a//b'], ['m\n'], [None], 'm'):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                routing.check_constraints(dict(included_models=entries))
         self.assertEqual(routing.check_constraints(dict(excluded_models=['m'])), dict(excluded_models=['m']))
         for bad in (dict(other=['x']), dict(allowed_strategy_ids=['x']), dict(excluded_models='m'),
                     dict(excluded_models=['m'] * 257), 'x'):
@@ -145,7 +151,7 @@ class RoutingTest(unittest.TestCase):
                 routing.check_constraints(bad)
 
     def test_allowed_fields_are_gone(self):
-        self.assertEqual(routing.CONSTRAINT_FIELDS, ('excluded_models',))
+        self.assertEqual(routing.CONSTRAINT_FIELDS, ('excluded_models', 'included_models'))
         for bad in (dict(allowed_models=['m']), dict(allowed_efforts=['low']), dict(allowed_harnesses=['x'])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 routing.check_constraints(bad)
@@ -206,7 +212,7 @@ class HomeTest(unittest.TestCase):
     def test_home_plans(self):
         self.assertEqual(routing.HOME, {'anthropic': 'opencode-claude-subscription',
                                         'openai': 'opencode-chatgpt-subscription',
-                                        'google': 'opencode-antigravity-subscription'})
+                                        'google': 'agy-acp-subscription'})
 
 
 class SeatsTest(unittest.TestCase):

@@ -49,7 +49,9 @@ by one level-1 Smart Router pick on its path, reported with its paid-overflow st
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
 The user pre-authorized that pick (council `51429ec7c824_router-engine-required`). Picks are sticky: the
 record keeps the models used, so a weekly price change never swaps a working model. Each run's session is deleted afterwards
-(`--archived` only hides it). A model passes only when its reply contains all four description notes verbatim, the primary-checkout note from
+(`--archived` only hides it). A nonzero exit still supplies session IDs for ownership-checked cleanup.
+Provider errors report `run_error` or `quota_exhausted`, distinct from a missing note.
+A model passes only when its reply contains all four description notes verbatim, the primary-checkout note from
 its start through its last sentence (so a clipped description fails), and it
 made no tool call. With git workflow also on, one more prompt on the `claude-agent` path's model
 runs exactly one `git switch -c vibe-injection-probe` in the clone, a primary checkout. It passes only when
@@ -479,13 +481,30 @@ record were not changed.
 
 ## Steering
 
-A coordinator may narrow a pick but not pin one. `excluded_models` takes a pick's `model_ref`, a catalog
+For ordinary delegation with Smart Router on, consult `smart_router_select` even for a named model.
+Only the user's explicit choice or an active skill requirement belongs in `constraints.included_models`.
+The user takes precedence. Pass the original names or IDs, adding `provider/` and `#effort` only when
+specified. A name can reach any subscription carrying that identity. The optional list takes 1–256
+nonblank entries of at most 256 printable characters each. Use the union, then apply exclusions.
+
+Matching uses discovered names, IDs and catalog keys. A concrete AGY ID retains its effort suffix.
+Provider-qualified IDs keep their namespace. A versionless shorthand must identify one model
+across the whole catalog, including exhausted routes. Ask which model the user meant on `ambiguous_model`;
+`candidates` lists up to five choices. `model_not_found` and `unsupported_effort` distinguish missing names
+from missing variants. `unmatched_included` reports entries with no match, including unsupported efforts.
+Long diagnostics can omit a suffix, counted in `unmatched_included_more` or `unmatched_more`.
+Keep the original inclusions on authorized quota reselection and exclude the failed `model_ref`.
+Never broaden the choice or switch to metered access. Manual delegation with the router off and
+dispatch from a checked Council roster retain their own rules.
+
+`excluded_models` takes a pick's `model_ref`, a catalog
 key, a route name or a model name; an entry that matches no route is returned as `unmatched`.
 `reviewing` takes the `model_ref` of the work under review; the router then prefers a reviewer from another
 lab, among models that clear the task's level. The answer carries `reviewer_independent`, and the plugin
 shows a notice once per session when it is false. Below-level picks get no feedback card. `allowed_models`,
 `allowed_efforts` and `allowed_harnesses` are removed on this branch (release 0.11.0); they were advertised
-in 0.10.0, so a caller still sending them gets `invalid_request`. Pinning stays outside the router. Design:
+in 0.10.0, so a caller still sending them gets `invalid_request`. Named requests revise the original
+steering policy: `docs/superpowers/specs/2026-12-13-model-inclusion-design.md`. Original design:
 `docs/superpowers/specs/2026-11-24-router-steering-design.md`; council:
 `docs/vibe-workflow/council-sessions/2026-11-24_router-constraints/result.md`.
 
@@ -615,9 +634,8 @@ expired access and low headroom do not start fallback pauses. Estimated
 deadlines are neither ranking hints nor billing proof.
 
 Claude applies limits to account windows, families or models. Go applies
-workspace windows across models. Antigravity uses a timestamped zero per
-account and group, even after the 30-minute soft guard expires. A route is
-blocked only if all usable accounts are blocked for it. Google AI and ChatGPT
+workspace windows across models. Antigravity uses a zero per quota group and
+window from `agy usage` or a group limit from `agy acp`. Google AI and ChatGPT
 use their existing limit events. Google's queued-event comparisons use the
 same four hours; account ineligibility is a separate one-hour pause.
 
@@ -895,85 +913,74 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
 
-## Google Antigravity plugin: what is known
+## Google Antigravity (`agy acp`): what is known
 
-The design is `docs/superpowers/specs/2026-12-12-antigravity-plugin-route-design.md`. The
-route covers `google` models whose ID starts with `antigravity-`, served by the community
-plugin `opencode-antigravity-auth`. The plugin's own warning is "Unofficial plugin. Google may
-restrict accounts using third-party clients." The route is automatic once the models are listed
-and the credential is proved; there is no opt-in.
+The route (`agy-acp-subscription`, provider `agy-acp`) uses the local official `agy` CLI for
+delegated subagents and Council seats via `agy_subagent` (`src/agy-acp.js`), alongside OpenCode's
+native `google-ai-plan` connection.
 
-**Observed live on 12 December 2026** (OpenCode CLI 2.3.2, plugin 2.1.2 signed in, read-only:
-`opencode models`, `/api/model`, `/api/credential` and the plugin's compiled `dist/`; no
-inference):
+**Observed live on 12 December 2026** (`agy` 1.5.30):
 
-- 20 model IDs under provider `google`, each `antigravity-<backend id>`. Every entry has
-  `variants: []`, so effort is part of the ID (`-low`, `-medium`, `-high`, `-xhigh`). Models
-  come from two labs. Two IDs carry a `-tiered-<effort>` segment; their meaning is unknown.
-- `/api/credential` holds one active `google` row of type `oauth` with `methodID`
-  `antigravity` and a `metadata.antigravityAccountId`. The `google-ai-plan` row is separate.
-- The plugin's accounts file (`antigravity-accounts.json`, mode 0600, in OpenCode's config
-  directory) had no quota cache on this machine.
-- Every folded base has an exact entry in the local OpenRouter cache under its own lab.
+- `agy models` prints tab-separated `<id>\t<Name>` rows covering Gemini 4 and Claude models with
+  effort suffixes (`-low`, `-medium`, `-high`, `-xhigh`). `src/agy-acp.js` caches and folds them
+  into base `agy-acp` entries with ordered `variants`.
+- `agy usage --json` returns zero-token (`usage.total_tokens == 0`) quota buckets for two groups:
+  `gemini-*` (`gemini-pro`) and `3p-*` (`claude`), with `5h` and `weekly` (`7d`) windows.
+- `agy acp --stdio --process-per-session` accepts JSON-RPC 2.0 `initialize`, `session/new`,
+  `session/load`, `session/set_config_option` (`model`, `thought_level`, `mode`), `session/prompt`,
+  `session/cancel`, and `session/request_permission`.
+- With live inference authorized, OpenCode 2.3.2 in a disposable clone checked a named Council
+  seat and called `agy_subagent` through Code Mode. The returned model reference, completion
+  status and arithmetic answer matched. The test session was deleted.
+- With a local tool harness and the real CLI, Gemini and Claude each read a scratch file,
+  recalled a random code on resume and answered a writable-mode prompt. A different parent
+  could not resume either session. A cancelled Gemini turn was followed by a successful new
+  session. A read-only edit attempt and an edit denied by the harness left scratch files intact.
+  Approving an edit for one exact path changed the expected text in that file.
+- With only the local CLI catalog, Smart Router selected an `agy_subagent` route and the Council
+  returned both named and automatic seats. All three responses kept the authority flags false.
 
-**Read from the plugin's code (not observed):** the plugin writes per-account `cachedQuota`
-(one fraction and reset per quota group), `cachedQuotaUpdatedAt`, and `rateLimitResetTimes`
-after a 429. Its default cache TTL is 30 minutes and its soft guard skips accounts at 90% used.
+**What Vibe Workflow does (verified by synthetic tests and fake ACP/CLI harnesses in isolated homes):**
 
-**What Smart Router does (verified by synthetic tests only: fake catalogs, credential rows,
-accounts files and clocks in isolated homes):**
-
-- Folds effort suffixes into virtual variants, one base per model. `-tiered-<effort>` folds into
-  the same base; the plain ID is the target whenever it offers the effort. The pick returns the
-  concrete ID with no `#effort` in `model_ref`.
-- Scores each base by its own lab's OpenRouter entry. An unrecognised base model never borrows
-  another lab's score: only a family-borrowed score is dropped; a unique exact-key or dated
-  `<key>-MMDD` OpenRouter row of the same key still scores it.
-- Proves the account from the credential row alone (an API-key `google` row, another method, a
-  missing account ID or two active rows are refused). It reads the accounts file only for quota:
-  bounded, no symlink, owned by the current user, at most 1 MiB, and only the fields the gate
-  needs. A relative `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` is skipped for the next source; a
-  relative final path reads as missing.
-- Blocks a quota group only when every usable account (enabled, no verification required) is
-  blocked for it: a rate-limit mark, or a cache under 30 minutes old at 10% or less remaining
-  with a reset still ahead. It reports `quota_exhausted` with the earliest known reset.
-  A stale cache never blocks; a rate-limit mark does, whatever the cache's age. A mark or reset
-  more than 8 days ahead is ignored, as if absent. Other groups stay eligible. A model-scoped
-  rate-limit mark matches by base model, so a mark on one effort blocks the whole model.
-- A readable file with no usable account excludes the route as `billing_unverified`. A missing or
-  unreadable file, or a missing cache, blocks nothing. A malformed account entry (not an object)
-  makes the whole file count as unreadable, so nothing blocks; this can hide a real
-  `billing_unverified`.
+- Proves local `agy` sign-in directly via bounded, zero-token `agy usage --json` without touching
+  OpenCode's `/api/credential` endpoint; an unavailable or unauthenticated CLI refuses as
+  `agy_unavailable` (`billing_unverified`).
+- Scores each base model by its own lab's OpenRouter entry. An unrecognised base model never
+  borrows another lab's score; a unique exact-key or dated OpenRouter row still scores it.
+- Gates a quota group (`claude` or `gemini-pro`) when fresh `agy usage --json` meters report
+  0% remaining with a future or unknown reset, or when `agy_subagent` records a live ACP quota pause
+  (`--agy-limit`), until a fresh reading confirms recovery or the reset passes. A bucket without
+  a reset can prove sign-in but cannot clear a pause. Conflicting readings cannot clear it either.
+  A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the
+  group pause write attempt before reporting the quota failure. Missing balances suspend billing
+  without clearing the previous binding's pauses. Explicit sign-out ends that binding.
+  A quota error after observed work returns `agy_quota_interrupted` with `work_started: true`;
+  never replay it as a failed launch.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
-  Gemini models on this route). The rule applies only between copies of one model.
-- `smart_router_select` can then move a tie by usage balancing; the Council keeps the home-plan
-  rule only. Balancing meters need exactly one usable account. Named `agy` readings come first:
-  see the Antigravity paragraph in "Subscription usage balance: what is known". The plugin file
-  is the fallback only, for a group without a fresh named reading. It needs a cache under 900 s
-  old, and its window is inferred from the cache reading to the reset, not from now: 5 hours if
-  the reset is within 5 hours of the reading, else 7 days if within 7 days of it, else no meter.
+  Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
+  using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
+- `agy_subagent` checks OpenCode's `subagent` permission before launch. The working directory must
+  be the parent session directory or a descendant. A missing session directory blocks delegation.
+  Forwarded file requests cannot traverse symlinks and must identify all targets, including both
+  ends of a move. For requests AGY forwards, OpenCode checks
+  `read`, `edit` or `shell` against the paths or command text. This does not run OpenCode's
+  native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
+  edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:
+  the CLI read a synthetic `.env.example` in the workspace without requesting permission.
+- Each turn closes its ACP session to release the worker. Loading the history requires the same
+  OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
+  retires the session ID. Both return `status: "cancelled"`. The `stop_reason` is `"timeout"`
+  for the 10-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
+  manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
+  or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
+  Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
+  Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
 
 **Not verified:**
 
-- Live selection, a named council seat and a dispatch with a returned `model_ref`: each needs
-  the user's authorization, and any inference needs explicit approval.
-- Whether the background quota refresh fills `cachedQuota` without the plugin's `/ag` check.
-- How promptly the plugin persists `rateLimitResetTimes`. Smart Router adds no pause of its own.
-- Antigravity's reset windows per group and which bucket the cached fraction belongs to. The
-  gate uses reset times as given. For the plugin-file fallback only, the balancing window is an
-  inference, so the pace veto can misfire. Named `agy` readings carry their own window: see the
-  Antigravity paragraph in "Subscription usage balance: what is known".
-- What `-tiered-<effort>` IDs mean.
-- Whether the model-scoped mark key is sent with or without the `antigravity-` prefix; both are
-  matched.
-- Behaviour after switching the `google` connection to an API key. The credential check refuses
-  the route once its proof expires. The proof stays valid up to 900 s, so the route can stay
-  eligible for up to 15 minutes (the same freshness as the other plans).
-- The Gemini home tie between the Google AI plan and Antigravity depends on `released`, which
-  sorts before `home`. Tests set both to 0. If the host reports a non-zero release time for a
-  Google AI plan model, the timestamp decides the tie.
-- Other OpenCode and plugin versions.
-- `scripts/live_check.py` never probes this route.
+- A real quota exhaustion or a change of signed-in account during a session. The account key
+  identifies the local CLI home, not an individual Google login.
+- `scripts/live_check.py --injection` checks the native paths only.
 
 ## Claude subscription limits: what is known
 
@@ -1068,11 +1075,7 @@ the named windows: a `5h` window is stored as a `5h` meter and a `weekly` window
 whole seconds. Buckets with the `3p-` id prefix are the `claude` group and `gemini-` buckets are `gemini-pro`. Per meter it
 stores only the used percentage, the earliest and latest read times, the reset, the duration and that the reset is
 discrete. The batch is stored under `antigravity_usage` in the Antigravity part of the account store, bound to the key
-and generation of the proved Antigravity record, and guarded by its own lock, `.antigravity-usage.lock`. Accepted
-limits, not guarantees: `agy` and the plugin are assumed to use the same Google account, and nothing checks it. When
-the plugin file lists several usable accounts, neither source supplies ranking meters; the plugin file still gates quota across the usable accounts, as before. The `gemini-flash` group keeps the plugin-file
-reading, because `agy` does not list it, and therefore no longer gets a boost. A plugin-file meter has an inferred
-window: it can count a route dearer above 90% used and never boosts.
+and generation of the proved `agy` record, and guarded by its own lock, `.antigravity-usage.lock`.
 
 Stored state. A number such as `1e400` in a stored file decodes as infinity, which the strict write refuses. Before an
 account write, a ranking batch that cannot be written back is dropped. If a ChatGPT usage record still cannot be
@@ -1091,8 +1094,13 @@ stays.
 Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh`, a list of the plans (`antigravity`,
 `chatgpt`) whose read is due, only when a route of that plan is a qualifier within 15/8 of the cheapest qualifier's
 price and another subscription is in that same band. Only `claude` and `gemini-pro` Antigravity routes ask.
-Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
-review that fell back to its unbalanced order, aliases of one login, a council pick and a setup check ask for nothing.
+Routes whose account changed during the pick are left out first. For unfiltered picks, a below-level
+or near-floor winner and a review that fell back to its unbalanced order ask for nothing. With
+`included_models`, a below-level or same-lab fallback compares subscription copies of the chosen
+identity using the same price band, usage adjustments and confirmation checks. A discount cannot
+promote a weaker identity in strongest-first fallback. The actual winner's adjusted score determines
+the below-level warning and rating exclusion. Aliases of one login, a Council pick and a setup check
+ask for nothing.
 `index.js` strips the field and starts one `--usage-refresh` child with exactly `{"plans": [...]}` on stdin, naming the
 listed plans, at most one at a time per plugin instance, apart from the score refresh guard, with a 15-second stop. The
 pick never waits for it and its state is not used. The due check is asked for one candidate and answers only while that candidate's billing marker

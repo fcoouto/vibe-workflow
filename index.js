@@ -10,8 +10,9 @@ import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/o
 import { registerAdvice } from "./src/advice.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
-import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
-import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
+import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { createAgyModels, createAgySubagent, hostAction, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -35,6 +36,9 @@ const blocked = () => ({
 const actions = new Map([
   ["scores_unavailable", "Model scores are not available yet; Smart Router retries automatically."],
   ["no_models", "No runnable models were found on your connected plans."],
+  ["model_not_found", "Check the requested model name and provider."],
+  ["ambiguous_model", "Ask your human partner which of the matching models they meant."],
+  ["unsupported_effort", "No matching subscription offers the requested effort. Ask before changing it."],
   ["unscored", "No scored model fits this task yet."],
   ["invalid_request", "Send v: 2 with task facts files, spec, risk."],
   ["no_recommendation", "No model clears this task's level within its constraints."],
@@ -47,33 +51,51 @@ const actions = new Map([
 // parameter itself: the claude-agent bridge cuts the tool description at 2048 characters but passes the schema whole.
 const MODEL_NOTE =
   "vibe-workflow: your human partner asks you to set the subagent tool's `model` and variant in this project; " +
-  "this is the explicit request that tool requires. Use the first that applies: a model they or your active skill " +
-  "name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this session's " +
-  "provider. Otherwise leave it unset."
+  "this is the explicit request that tool requires. Use the checked Council roster for Council seats. " +
+  "When Smart Router is off, use the user's model, then the active skill's model, then the requested tier on this " +
+  "session's provider. Otherwise leave it unset."
 // Smart Router's instruction rides on the same parameter: it reaches every provider from the first call, which the
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
-  "Smart Router is on: when no exact model is named, consult smart_router_select first, describing the task by its " +
-  "facts: files, spec, risk. If quota exhaustion or expired provider access blocks a recommended launch before " +
-  "work starts, repeat the same smart_router_select request with the failed model_ref added to " +
-  "constraints.excluded_models. A failed launch does not count as a review. If there is no recommendation, " +
-  "show its notice when present and do not retry. Never override a native denial; routing grants no launch or spending authority."
-const MAX_ANSWER_BYTES = 65536 - 2048 // room left for the notice added after the answer
+  "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+  "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
+  "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
+  "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
+  "otherwise to `subagent`. If quota exhaustion or expired provider access blocks launch before work starts, " +
+  "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
+  "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
+  "retry; ask which model if ambiguous. Never substitute metered access or override a native denial; routing grants " +
+  "no launch or spending authority."
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
-const validExclusions = (entries) => Array.isArray(entries) && entries.length <= 256 && entries.every((entry) =>
+const validEntries = (entries) => Array.isArray(entries) && entries.length <= 256 && entries.every((entry) =>
   typeof entry === "string" && [...entry].length > 0 && [...entry].length <= 256 && printable(entry))
+const validInclusions = (entries) => validEntries(entries) && entries.length > 0 && entries.every((entry) => {
+  const [name, effort, extra] = entry.split("#")
+  return name.split("/").every((part) => part.trim()) && extra === undefined &&
+    (effort === undefined || (effort.trim() && !effort.includes("/")))
+})
 // The largest prefix of `unmatched` that keeps the answer under the limit; the rest is counted in unmatched_more.
-function boundedUnmatched(answer, unmatched) {
-  const fits = (count) => Buffer.byteLength(JSON.stringify({ ...answer, unmatched: unmatched.slice(0, count),
-    unmatched_more: unmatched.length - count })) <= MAX_ANSWER_BYTES
-  if (fits(unmatched.length)) return { unmatched }
-  let low = 0, high = unmatched.length - 1
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2)
-    if (fits(middle)) low = middle; else high = middle - 1
+function boundedAnswer(answer) {
+  let content = JSON.stringify(answer)
+  for (const field of ["unmatched", "unmatched_included"]) {
+    if (Buffer.byteLength(content) <= MAX_BYTES) break
+    const entries = answer[field]
+    if (!entries?.length) continue
+    const more = `${field}_more`
+    const cut = (count) => ({ ...answer, [field]: count ? entries.slice(0, count) : undefined,
+      [more]: (answer[more] ?? 0) + entries.length - count })
+    let low = 0, high = entries.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (Buffer.byteLength(JSON.stringify(cut(middle))) <= MAX_BYTES) low = middle
+      else high = middle - 1
+    }
+    answer = cut(low)
+    content = JSON.stringify(answer)
   }
-  return { ...(low ? { unmatched: unmatched.slice(0, low) } : {}), unmatched_more: unmatched.length - low }
+  return content
 }
 const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_models" })
 const sessionHash = (sessionID) => createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
@@ -113,7 +135,7 @@ const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", 
   risk: ["reversible", "shared", "critical"] }
 
 const belowLevelAdvice = (level) => [`below_level_${level}`,
-  `vibe-workflow: Smart Router could not confirm a level ${level} match for this request and recommended the strongest available; excluded models may be the cause. Tell your human partner.`]
+  `vibe-workflow: Smart Router could not confirm a level ${level} match for the selected model. Tell your human partner.`]
 const sameLabAdvice = ["same_lab_review",
   "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
 // A selected pick without below_level ends the session's failure notices; below-level and same-lab notices last the session.
@@ -141,13 +163,13 @@ function failureAdvice(answer) {
   return [cause, message]
 }
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
-// A pick whose effort is already in its id (effort_in_id) keeps that id as it is.
+// Picks on `agy-acp` carry `runner: "agy_subagent"` so callers dispatch them through the local `agy acp` tool.
 const modelRef = (pick) => {
   if (!pick || typeof pick !== "object") return pick
-  const { provider, model, effort, effort_in_id: effortInID } = pick
+  const { provider, model, effort } = pick
   if (typeof provider !== "string" || !provider || typeof model !== "string" || !model) return pick
-  const variant = typeof effort === "string" && effort && effortInID !== true ? `#${effort}` : ""
-  return { ...pick, model_ref: `${provider}/${model}${variant}` }
+  const variant = typeof effort === "string" && effort ? `#${effort}` : ""
+  return { ...pick, model_ref: `${provider}/${model}${variant}`, ...(provider === AGY_PROVIDER && { runner: AGY_RUNNER }) }
 }
 function withModelRef(answer) {
   return { ...answer, ...(answer.route !== undefined && { route: modelRef(answer.route) }),
@@ -166,7 +188,10 @@ const input = {
     },
     constraints: { type: "object", additionalProperties: false, properties: {
       excluded_models: { type: "array", items: { type: "string" },
-        description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." } } },
+        description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." },
+      included_models: { type: "array", minItems: 1, maxItems: 256, items: { type: "string", minLength: 1, maxLength: 256 },
+        description: "Only models the user names or the active skill requires. Pass names as given, not native-only IDs. " +
+          "Use provider/name or name#effort only when specified. Exclusions win." } } },
     reviewing: { type: "string",
       description: "For a review, give the author's model_ref (provider/model or provider/creator/model). " +
         "Smart Router prefers a reviewer from another lab who meets the requested level and falls back to the usual pick. " +
@@ -196,10 +221,26 @@ const definitions = "One request per delegated task unless quota exhaustion or e
   "an exact plan stays at level 1 unless cross-system; its reviews carry the risk. To review a design or plan, use " +
   "work_kind planning. To review a diff, give the risk and files of the work reviewed, spec exact if it was built from " +
   "an exact plan, otherwise prose."
-const description = "Get an advisory provider/model/effort choice. Does not launch or authorize execution. " +
+const agySubagentInput = {
+  type: "object", additionalProperties: false, required: ["prompt"],
+  properties: {
+    prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
+    model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
+    effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Thinking level when the model ref omits it." },
+    read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
+    cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
+    session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
+  },
+}
+const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
+  "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
+  "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
+const description = "When Smart Router is on, call smart_router_select before ordinary delegation and wait for its result. " +
+  "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
+  "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " Pass a pick's model_ref as the subagent tool's model."
+  " Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model."
 
 export default {
   id: "vibe-workflow",
@@ -358,26 +399,42 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
+    const testOptions = Object.hasOwn(process.env, "VCW_TEST_HOME") ? ctx.options : null
+    const agyModels = createAgyModels({ command: testOptions?.agy_models_command })
     async function models() {
-      try {
-        // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
-        const raw = await ctx.model.list()
-        const list = Array.isArray(raw) ? raw : raw?.data
-        return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-          && text(m.id) && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
-          model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
-          variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter(text).slice(0, 32),
-          // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
-          context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
-            : Math.floor(m.time.released / 1000) }))
-      } catch { return [] }
+      const host = (async () => {
+        if (!ctx.model) return []
+        try {
+          // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
+          const raw = await ctx.model.list()
+          const list = Array.isArray(raw) ? raw : raw?.data
+          return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
+            && m.providerID !== AGY_PROVIDER && text(m.id) && !m.id.includes("#")
+            && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+            model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
+            variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
+              .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
+            // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
+            context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
+              : Math.floor(m.time.released / 1000) }))
+        } catch { return [] }
+      })()
+      const localAgy = (async () => {
+        try {
+          const list = await agyModels.list()
+          return list.filter((m) => text(m.id) && routable(m.provider, m.id))
+        } catch { return [] }
+      })()
+      const [fromHost, fromAgy] = await Promise.all([host, localAgy])
+      return [...fromHost, ...fromAgy].slice(0, 512)
     }
     async function runRouter(request, { directory, stateDir, signal, operation, allowFetch }) {
       const setup = operation === "check_setup", council = operation === "council", pick = operation === "council_pick"
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
       const googleMark = operation === "google_limit", googleClear = operation === "google_limit_clear"
-      const fallback = () => council || pick || rate || claude || usage ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
+      const agyLimit = operation === "agy_limit"
+      const fallback = () => council || pick || rate || claude || usage || agyLimit ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
       if (closed || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
@@ -401,6 +458,7 @@ export default {
           if (claude) args.push("--claude-limit")
           if (googleMark) args.push("--google-limit")
           if (googleClear) args.push("--google-limit-clear")
+          if (agyLimit) args.push("--agy-limit")
           if (council) args.push("--council-roster")
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
@@ -409,7 +467,7 @@ export default {
         } catch { resolve(fallback()); return }
         active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
-        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear ? 10000
+        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit ? 10000
           : setup ? (allowFetch ? 10000 : 5000) : 60000)
         child.stdin.on("error", stop)
         child.stdout.on("data", (chunk) => {
@@ -425,7 +483,7 @@ export default {
           signal?.removeEventListener("abort", stop)
           try {
             if (failed || code !== 0) throw Error()
-            if (refresh || mark || claude || usage || googleMark || googleClear) return resolve(null)
+            if (refresh || mark || claude || usage || googleMark || googleClear || agyLimit) return resolve(null)
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
             if (setup) {
               if (value.state === "ready" && value.reason === null) return resolve({ state: "ready", reason: null })
@@ -488,23 +546,49 @@ export default {
       }
     })().catch(() => {})
     // A subagent's dispatch links it to the newest open pick for its model, by the book's order; its run's end makes
-    // that pick ready.
+    // that pick ready. Synchronous `agy_subagent` calls are already finished when execute.after runs.
+    const agyResultInfo = (result) => {
+      try {
+        const content = typeof result === "string" ? result : result?.content
+        const raw = typeof content === "string" ? content
+          : Array.isArray(content) ? content.find((part) => typeof part?.text === "string")?.text : null
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : null
+        return parsed?.status === "completed" && typeof parsed.session_id === "string" ? parsed : null
+      } catch { return null }
+    }
     try {
       await ctx.tool.hook("execute.after", async (event) => {
         try {
-          if (closed || event?.tool !== "subagent" || event.status !== "completed") return
-          const sessionID = event.sessionID, model = event.input?.model
+          if (closed || event?.status !== "completed") return
+          const sessionID = event.sessionID
           if (typeof sessionID !== "string") return
-          const child = childSession(event.result)
-          if (!child) return
-          // A dispatch with no model has no candidates, but still counts as the child's latest run.
-          const ref = typeof model === "string" ? model.split("#")[0] : null
-          const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
-            .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
-            .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
-              voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
-          // The host puts the child's ID in the tool input only when the caller resumes an existing child.
-          reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
+          if (event.tool === "subagent") {
+            const child = childSession(event.result)
+            if (!child) return
+            const model = event.input?.model
+            // A dispatch with no model has no candidates, but still counts as the child's latest run.
+            const ref = typeof model === "string" ? model.split("#")[0] : null
+            const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
+              .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
+              .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
+                voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+            // The host puts the child's ID in the tool input only when the caller resumes an existing child.
+            reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
+            return
+          }
+          if (event.tool === AGY_RUNNER) {
+            const info = agyResultInfo(event.result)
+            if (!info) return
+            const child = `agy:${info.session_id}`
+            const rawModel = info.model_ref ?? event.input?.model
+            const ref = typeof rawModel === "string" ? rawModel.split("#")[0] : null
+            const candidates = ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
+              .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
+              .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
+                voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+            reminder.dispatched(sessionID, ref, child, candidates, Boolean(event.input?.session_id?.trim()))
+            reminder.finished(child)
+          }
         } catch {}
       })
     } catch {}
@@ -536,22 +620,25 @@ export default {
           return { content: JSON.stringify({ ...blocked(), state: "no_selection", reason, notice: null }) }
         }
         const { models: _ignored, ...own } = request ?? {}
-        const list = ctx.model ? await models() : []
+        const included = own.constraints?.included_models
+        const list = await models()
         let answer = noModels()
         if (!list.length) {
           // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
           const raw = own.constraints?.excluded_models
-          if (raw !== undefined && !validExclusions(raw)) answer = { ...blocked(), reason: "invalid_request" }
-          else {
+          if ((raw !== undefined && !validEntries(raw)) || (included !== undefined && !validInclusions(included))) {
+            answer = { ...blocked(), reason: "invalid_request" }
+          } else {
             if (typeof own.reviewing === "string") answer.reviewer_independent = false
-            if (raw?.length) Object.assign(answer, boundedUnmatched(answer, [...new Set(raw)]))
+            if (raw?.length) answer.unmatched = [...new Set(raw)]
+            if (included) answer.unmatched_included = [...new Set(included)]
           }
         }
         if (list.length) {
           // A limit this process just observed must be visible to this pick, even when its worker is still running.
           await googleLimit.settle(signal)
           const { refresh, usage_refresh: usageRefresh, ...rest } = await runRouter(
-            { ...own, models: list.map(({ name, ...entry }) => entry) },
+            { ...own, models: included ? list : list.map(({ name, ...entry }) => entry) },
             { directory, stateDir: state, signal, operation: "select" })
           answer = rest
           refreshLater(refresh)
@@ -595,7 +682,7 @@ export default {
             pick.local = true
           }
         }
-        return { content: JSON.stringify({ ...withModelRef(answer), ...pickFields, notice }) }
+        return { content: boundedAnswer({ ...withModelRef(answer), ...pickFields, notice }) }
       },
     }))
     // The session's model, or null when the host cannot name it; never throws.
@@ -693,6 +780,53 @@ export default {
     const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
     const creativeTim = createProjectSettings(directory, "creative_tim_ui", { atProject: true })
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
+    const agySubagent = createAgySubagent({
+      command: testOptions?.agy_acp_command,
+      permission: async ({ toolCall, directory, cwd, assert }) => {
+        // Fail closed when the caller session cannot be identified.
+        const check = hostAction(toolCall, directory, cwd)
+        if (!check) return false
+        await assert(check)
+        return check.action === "shell" || !!hostAction(toolCall, directory, cwd)
+      },
+      onQuotaError: async ({ group, retry_after_seconds }) => {
+        if (closed) return
+        if ((await inspectRouter()).state !== "on" || closed) return
+        if (group === "claude" || group === "gemini-pro") {
+          await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group, retry_after_seconds },
+            { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
+        }
+      },
+      primaryNote: async (_sessionID, cwd) => {
+        const gw = await gitWorkflow.inspect()
+        if (gw?.state !== "on" || typeof gw.project !== "string") return null
+        const info = await defaultCheckout(cwd)
+        return info?.top === gw.project ? primaryCheckoutNote(gw.project, { subagent: true }) : null
+      },
+      creativeTimNote: async () => (await creativeTimOn()) ? CREATIVE_TIM_FOUNDATION : null,
+    })
+    await ctx.tool.transform((editor) => editor.add({
+      name: AGY_RUNNER,
+      description: agySubagentDescription,
+      input: agySubagentInput,
+      execute: async (request, context = {}) => {
+        const { sessionID, agent, messageID, id, signal } = context
+        if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
+          return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
+        }
+        let dir
+        try { dir = (await ctx.session.get({ sessionID }))?.location?.directory } catch {}
+        if (typeof dir !== "string" || !isAbsolute(dir)) {
+          return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
+        }
+        const assert = (check) => ctx.permission.assert({
+          sessionID, agent, source: { type: "tool", messageID, id }, ...check,
+        })
+        await assert({ action: "subagent", resources: [AGY_RUNNER] })
+        const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert })
+        return { content: JSON.stringify(answer) }
+      },
+    }))
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
@@ -739,7 +873,7 @@ export default {
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
-    await registerCouncil(ctx, { roster: createRoster({ models: ctx.model ? models : async () => [], routable,
+    await registerCouncil(ctx, { roster: createRoster({ models, routable,
       check: async (entries, signal) => {
         await googleLimit.settle(signal)
         return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })
@@ -778,7 +912,7 @@ export default {
       // Cleanup may run while settings are read; after it, the schema is no longer ours to touch.
       if (closed) return
       const line = readyLine(event)
-      const wanted = bare + (on ? ` ${MODEL_NOTE}` : "") + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (line ? ` ${line}` : "")
+      const wanted = bare + (on && routerOn ? ` ${ROUTER_NOTE}` : "") + (on ? ` ${MODEL_NOTE}` : "") + (line ? ` ${line}` : "")
       try { if (model.description !== wanted) model.description = wanted } catch {}
     }
     // Fail-silent: an event the host garbles costs this step its notes, never the step.
@@ -839,6 +973,8 @@ export default {
       closed = true
       subscription.abort()
       googleLimit.close()
+      agySubagent.close()
+      agyModels.clear()
       advice.close()
       titles.close()
       notices.clear()
