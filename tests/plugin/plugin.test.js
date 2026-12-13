@@ -180,6 +180,12 @@ test("a host without models still reports reviewer_independent and every exclude
     assert.equal("reviewer_independent" in plain, false)
     assert.equal("unmatched" in plain, false)
     assert.equal("unmatched" in await run({ constraints: { excluded_models: [] } }), false)
+    const both = await run({ constraints: { included_models: ["first", "first"], excluded_models: ["other"] } })
+    assert.deepEqual(both.unmatched_included, ["first"])
+    assert.deepEqual(both.unmatched, ["other"])
+    for (const included_models of [[], [""], [null], [" "], ["a#"], ["a##v"], ["/m"], ["a//b"], ["#v"], ["a#b/c"]]) {
+      assert.equal((await run({ constraints: { included_models } })).reason, "invalid_request")
+    }
   } finally { await rm(root, { recursive: true }) }
 })
 
@@ -245,6 +251,54 @@ async function fixture(body, models = listed(info()), extra = {}) {
   return { root, h, cleanup, execute: (signal = new AbortController().signal, sessionID = "ses_test", extra = {}) =>
     h.tools.get("smart_router_select").execute({ v: 2, work_kind: "review", task, ...extra }, { signal, sessionID }) }
 }
+
+test("inclusions pass discovered labels and retry exclusions together, ignoring caller models", async () => {
+  const f = await fixture(`import json, sys
+req = json.load(sys.stdin)
+assert req["constraints"] == {"included_models": ["Bright Bird#quick"], "excluded_models": ["agy-acp/bird#high"]}
+assert [(m["provider"], m["name"]) for m in req["models"]] == [("openai", "Bright Bird"), ("agy-acp", "Bird")]
+print(json.dumps(dict(state="selected", route=dict(provider="openai", model="bird", effort="quick"),
+    admission=False, reservation=False, spend_permit=False)))
+`, listed(info({ id: "bird", name: "Bright Bird", variants: [{ id: "quick" }] })),
+  { options: { agy_models_command: ["python3", "-c", `print("bird-high\\tBird (High)")`] } })
+  try {
+    const result = JSON.parse((await f.execute(undefined, "named", { models: [info()],
+      constraints: { included_models: ["Bright Bird#quick"], excluded_models: ["agy-acp/bird#high"] } })).content)
+    assert.equal(result.route?.model_ref, "openai/bird#quick")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("inclusion failures give distinct next steps", async () => {
+  const f = await fixture(echo)
+  try {
+    for (const [reason, match] of [["model_not_found", /name/i], ["ambiguous_model", /ask.*which/i],
+      ["unsupported_effort", /effort/i]]) {
+      await writeFile(join(f.root, "answer.json"), answerWith({ reason }))
+      const answer = JSON.parse((await f.execute(undefined, "named", { constraints: { included_models: ["a"] } })).content)
+      assert.match(answer.notice, match)
+      assert.equal(answer.route, null)
+    }
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("decorating a named pick bounds UTF-8 diagnostics without losing counts or the runner", async () => {
+  const f = await fixture(echo)
+  try {
+    const entries = Array.from({ length: 43 }, (_, n) => "字".repeat(249) + n)
+    const answer = { route: { provider: "agy-acp", model: "bird", effort: "high" },
+      unmatched: [...entries], unmatched_more: 3, unmatched_included: entries, unmatched_included_more: 5 }
+    const room = 65530 - Buffer.byteLength(selectedWith(answer))
+    answer.unmatched[0] += "x".repeat(room)
+    await writeFile(join(f.root, "answer.json"), selectedWith(answer))
+    const { content } = await f.execute(undefined, "named", { constraints: { included_models: ["bird"] } })
+    const result = JSON.parse(content)
+    assert.equal(result.route?.runner, "agy_subagent")
+    assert.equal(result.route.model_ref, "agy-acp/bird#high")
+    assert.ok(Buffer.byteLength(content) <= 65536)
+    assert.equal(result.unmatched.length + result.unmatched_more, 46)
+    assert.equal(result.unmatched_included.length + result.unmatched_included_more, 48)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
 
 test("passes actual location and exact provider/model/effort, without native dispatch", async () => {
   await load()
@@ -1434,13 +1488,17 @@ test("council pick hides malformed Python output", async () => {
 
 // The subagent tool's `model` parameter says never to set it unless the user asks; onboarded projects ask.
 const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subagent tool's `model` and variant in " +
-  "this project; this is the explicit request that tool requires. Use the first that applies: a model they or your " +
-  "active skill name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this " +
+  "this project; this is the explicit request that tool requires. Use the checked Council roster for Council seats. " +
+  "When Smart Router is off, use the user's model, then the active skill's model, then the requested tier on this " +
   "session's provider. Otherwise leave it unset."
-const ROUTER_NOTE = "Smart Router is on: before delegating, call smart_router_select with the task's files, spec and risk " +
-  "and wait for its result, even for the default model. Skip this only if the user or active skill named an exact model. " +
+const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+  "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
+  "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. If there is no recommendation, show its notice when present. Do not retry automatically " +
+  "otherwise to `subagent`. On authorized quota reselection keep inclusions and add the failed model_ref to " +
+  "constraints.excluded_models. If no pick, show the notice; ask which model if ambiguous. Never substitute metered " +
+  "access, retry automatically " +
   "or override a native denial; routing grants no launch or spending authority."
 const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${ROUTER_NOTE} ${MODEL_NOTE}`
 const NEVER = "NEVER set this unless the user explicitly asks for a particular model or variant."
@@ -1827,7 +1885,7 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
   assert.doesNotMatch(feedback.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
 })
 
-test("the select schema bounds the hours, lists only excluded_models and takes reviewing; feedback bounds its input", async () => {
+test("the select schema bounds the hours, offers inclusion and exclusion and takes reviewing; feedback bounds its input", async () => {
   const h = host(await realpath(await mkdtemp(join(tmpdir(), "router-schema2-"))))
   await (await load()).setup(h.ctx)
   const select = h.tools.get("smart_router_select").input
@@ -1835,7 +1893,10 @@ test("the select schema bounds the hours, lists only excluded_models and takes r
   assert.deepEqual(properties.task.properties.estimate_agentic_effort_hours, { type: "number", minimum: 0, maximum: 100 })
   assert.equal(properties.constraints.type, "object")
   assert.equal(properties.constraints.additionalProperties, false)
-  assert.deepEqual(Object.keys(properties.constraints.properties), ["excluded_models"])
+  assert.deepEqual(Object.keys(properties.constraints.properties), ["excluded_models", "included_models"])
+  const inclusion = properties.constraints.properties.included_models
+  assert.deepEqual([inclusion.type, inclusion.items.type, inclusion.minItems, inclusion.maxItems], ["array", "string", 1, 256])
+  assert.match(h.tools.get("smart_router_select").description, /included_models/)
   assert.deepEqual(properties.constraints.properties.excluded_models, { type: "array", items: { type: "string" },
     description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." })
   assert.equal(properties.reviewing.type, "string")
@@ -2677,7 +2738,8 @@ test("a below-level pick is never reminded, even after its subagent finishes", a
   const r = await withBase(await reminded())
   try {
     await writeFile(join(r.root, "answer.json"), JSON.stringify(belowPick(2)))
-    const answer = JSON.parse((await r.execute(undefined, "ses_parent")).content)
+    const answer = JSON.parse((await r.execute(undefined, "ses_parent", { constraints: { included_models: ["GPT X"] } })).content)
+    assert.match(answer.notice, /level 2/)
     assert.match(answer.pick_id, /^[0-9a-f]{16}$/)
     await dispatch(r)
     assert.equal(await reminderOf(r, "ses_parent"), r.base)

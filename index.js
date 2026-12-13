@@ -36,6 +36,9 @@ const blocked = () => ({
 const actions = new Map([
   ["scores_unavailable", "Model scores are not available yet; Smart Router retries automatically."],
   ["no_models", "No runnable models were found on your connected plans."],
+  ["model_not_found", "Check the requested model name and provider."],
+  ["ambiguous_model", "Ask your human partner which of the matching models they meant."],
+  ["unsupported_effort", "No matching subscription offers the requested effort. Ask before changing it."],
   ["unscored", "No scored model fits this task yet."],
   ["invalid_request", "Send v: 2 with task facts files, spec, risk."],
   ["no_recommendation", "No model clears this task's level within its constraints."],
@@ -48,33 +51,50 @@ const actions = new Map([
 // parameter itself: the claude-agent bridge cuts the tool description at 2048 characters but passes the schema whole.
 const MODEL_NOTE =
   "vibe-workflow: your human partner asks you to set the subagent tool's `model` and variant in this project; " +
-  "this is the explicit request that tool requires. Use the first that applies: a model they or your active skill " +
-  "name exactly; Smart Router's recommendation, when on; the tier your skill or plan calls for, on this session's " +
-  "provider. Otherwise leave it unset."
+  "this is the explicit request that tool requires. Use the checked Council roster for Council seats. " +
+  "When Smart Router is off, use the user's model, then the active skill's model, then the requested tier on this " +
+  "session's provider. Otherwise leave it unset."
 // Smart Router's instruction rides on the same parameter: it reaches every provider from the first call, which the
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
-  "Smart Router is on: before delegating, call smart_router_select with the task's files, spec and risk " +
-  "and wait for its result, even for the default model. Skip this only if the user or active skill named an exact model. " +
+  "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+  "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
+  "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. If there is no recommendation, show its notice when present. Do not retry automatically " +
+  "otherwise to `subagent`. On authorized quota reselection keep inclusions and add the failed model_ref to " +
+  "constraints.excluded_models. If no pick, show the notice; ask which model if ambiguous. Never substitute metered " +
+  "access, retry automatically " +
   "or override a native denial; routing grants no launch or spending authority."
-const MAX_ANSWER_BYTES = 65536 - 2048 // room left for the notice added after the answer
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
-const validExclusions = (entries) => Array.isArray(entries) && entries.length <= 256 && entries.every((entry) =>
+const validEntries = (entries) => Array.isArray(entries) && entries.length <= 256 && entries.every((entry) =>
   typeof entry === "string" && [...entry].length > 0 && [...entry].length <= 256 && printable(entry))
+const validInclusions = (entries) => validEntries(entries) && entries.length > 0 && entries.every((entry) => {
+  const [name, effort, extra] = entry.split("#")
+  return name.split("/").every((part) => part.trim()) && extra === undefined &&
+    (effort === undefined || (effort.trim() && !effort.includes("/")))
+})
 // The largest prefix of `unmatched` that keeps the answer under the limit; the rest is counted in unmatched_more.
-function boundedUnmatched(answer, unmatched) {
-  const fits = (count) => Buffer.byteLength(JSON.stringify({ ...answer, unmatched: unmatched.slice(0, count),
-    unmatched_more: unmatched.length - count })) <= MAX_ANSWER_BYTES
-  if (fits(unmatched.length)) return { unmatched }
-  let low = 0, high = unmatched.length - 1
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2)
-    if (fits(middle)) low = middle; else high = middle - 1
+function boundedAnswer(answer) {
+  let content = JSON.stringify(answer)
+  for (const field of ["unmatched", "unmatched_included"]) {
+    if (Buffer.byteLength(content) <= MAX_BYTES) break
+    const entries = answer[field]
+    if (!entries?.length) continue
+    const more = `${field}_more`
+    const cut = (count) => ({ ...answer, [field]: count ? entries.slice(0, count) : undefined,
+      [more]: (answer[more] ?? 0) + entries.length - count })
+    let low = 0, high = entries.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (Buffer.byteLength(JSON.stringify(cut(middle))) <= MAX_BYTES) low = middle
+      else high = middle - 1
+    }
+    answer = cut(low)
+    content = JSON.stringify(answer)
   }
-  return { ...(low ? { unmatched: unmatched.slice(0, low) } : {}), unmatched_more: unmatched.length - low }
+  return content
 }
 const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_models" })
 const sessionHash = (sessionID) => createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
@@ -167,7 +187,10 @@ const input = {
     },
     constraints: { type: "object", additionalProperties: false, properties: {
       excluded_models: { type: "array", items: { type: "string" },
-        description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." } } },
+        description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." },
+      included_models: { type: "array", minItems: 1, maxItems: 256, items: { type: "string", minLength: 1, maxLength: 256 },
+        description: "Only models the user names or the active skill requires. Pass names as given, not native-only IDs. " +
+          "Use provider/name or name#effort only when specified. Exclusions win." } } },
     reviewing: { type: "string",
       description: "For a review, give the author's model_ref (provider/model or provider/creator/model). " +
         "Smart Router prefers a reviewer from another lab who meets the requested level and falls back to the usual pick. " +
@@ -200,7 +223,7 @@ const agySubagentInput = {
   type: "object", additionalProperties: false, required: ["prompt"],
   properties: {
     prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
-    model: { type: "string", description: "Model ref from Smart Router or Council (e.g. agy-acp/gemini-4-neon#high)." },
+    model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
     effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Optional thinking level override." },
     read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
     cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
@@ -210,8 +233,8 @@ const agySubagentInput = {
 const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
   "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
   "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
-const description = "When Smart Router is on and no exact model was specified, call smart_router_select before " +
-  "delegating and wait for its result. Looking up this tool does not select a model. " +
+const description = "When Smart Router is on, call smart_router_select before ordinary delegation and wait for its result. " +
+  "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
   "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
@@ -593,22 +616,25 @@ export default {
           return { content: JSON.stringify({ ...blocked(), state: "no_selection", reason, notice: null }) }
         }
         const { models: _ignored, ...own } = request ?? {}
+        const included = own.constraints?.included_models
         const list = await models()
         let answer = noModels()
         if (!list.length) {
           // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
           const raw = own.constraints?.excluded_models
-          if (raw !== undefined && !validExclusions(raw)) answer = { ...blocked(), reason: "invalid_request" }
-          else {
+          if ((raw !== undefined && !validEntries(raw)) || (included !== undefined && !validInclusions(included))) {
+            answer = { ...blocked(), reason: "invalid_request" }
+          } else {
             if (typeof own.reviewing === "string") answer.reviewer_independent = false
-            if (raw?.length) Object.assign(answer, boundedUnmatched(answer, [...new Set(raw)]))
+            if (raw?.length) answer.unmatched = [...new Set(raw)]
+            if (included) answer.unmatched_included = [...new Set(included)]
           }
         }
         if (list.length) {
           // A limit this process just observed must be visible to this pick, even when its worker is still running.
           await googleLimit.settle(signal)
           const { refresh, usage_refresh: usageRefresh, ...rest } = await runRouter(
-            { ...own, models: list.map(({ name, ...entry }) => entry) },
+            { ...own, models: included ? list : list.map(({ name, ...entry }) => entry) },
             { directory, stateDir: state, signal, operation: "select" })
           answer = rest
           refreshLater(refresh)
@@ -652,7 +678,7 @@ export default {
             pick.local = true
           }
         }
-        return { content: JSON.stringify({ ...withModelRef(answer), ...pickFields, notice }) }
+        return { content: boundedAnswer({ ...withModelRef(answer), ...pickFields, notice }) }
       },
     }))
     // The session's model, or null when the host cannot name it; never throws.

@@ -479,13 +479,29 @@ record were not changed.
 
 ## Steering
 
-A coordinator may narrow a pick but not pin one. `excluded_models` takes a pick's `model_ref`, a catalog
+For ordinary delegation with Smart Router on, consult `smart_router_select` even for a named model.
+Only the user's explicit choice or an active skill requirement belongs in `constraints.included_models`.
+The user takes precedence. Pass the original names or IDs, adding `provider/` and `#effort` only when
+specified. A name can reach any subscription carrying that identity. The optional list takes 1–256
+nonblank entries of at most 256 printable characters each. Use the union, then apply exclusions.
+
+Matching uses discovered names, IDs and catalog keys. A versionless shorthand must identify one model
+across the whole catalog, including exhausted routes. Ask which model the user meant on `ambiguous_model`;
+`candidates` lists up to five choices. `model_not_found` and `unsupported_effort` distinguish missing names
+from missing variants. `unmatched_included` reports entries with no match, including unsupported efforts.
+Long diagnostics can omit a suffix, counted in `unmatched_included_more` or `unmatched_more`.
+Keep the original inclusions on authorized quota reselection and exclude the failed `model_ref`.
+Never broaden the choice or switch to metered access. Manual delegation with the router off and
+dispatch from a checked Council roster retain their own rules.
+
+`excluded_models` takes a pick's `model_ref`, a catalog
 key, a route name or a model name; an entry that matches no route is returned as `unmatched`.
 `reviewing` takes the `model_ref` of the work under review; the router then prefers a reviewer from another
 lab, among models that clear the task's level. The answer carries `reviewer_independent`, and the plugin
 shows a notice once per session when it is false. Below-level picks get no feedback card. `allowed_models`,
 `allowed_efforts` and `allowed_harnesses` are removed on this branch (release 0.11.0); they were advertised
-in 0.10.0, so a caller still sending them gets `invalid_request`. Pinning stays outside the router. Design:
+in 0.10.0, so a caller still sending them gets `invalid_request`. Named requests revise the original
+steering policy: `docs/superpowers/specs/2026-12-13-model-inclusion-design.md`. Original design:
 `docs/superpowers/specs/2026-11-24-router-steering-design.md`; council:
 `docs/vibe-workflow/council-sessions/2026-11-24_router-constraints/result.md`.
 
@@ -1040,8 +1056,13 @@ stays.
 Demand and bounds. An ordinary pick marks its internal reply with `usage_refresh`, a list of the plans (`antigravity`,
 `chatgpt`) whose read is due, only when a route of that plan is a qualifier within 15/8 of the cheapest qualifier's
 price and another subscription is in that same band. Only `claude` and `gemini-pro` Antigravity routes ask.
-Routes whose account changed during the pick are left out first. A below-level or near-floor winner, a
-review that fell back to its unbalanced order, aliases of one login, a council pick and a setup check ask for nothing.
+Routes whose account changed during the pick are left out first. For unfiltered picks, a below-level
+or near-floor winner and a review that fell back to its unbalanced order ask for nothing. With
+`included_models`, a below-level or same-lab fallback compares subscription copies of the chosen
+identity using the same price band, usage adjustments and confirmation checks. A discount cannot
+promote a weaker identity in strongest-first fallback. The actual winner's adjusted score determines
+the below-level warning and rating exclusion. Aliases of one login, a Council pick and a setup check
+ask for nothing.
 `index.js` strips the field and starts one `--usage-refresh` child with exactly `{"plans": [...]}` on stdin, naming the
 listed plans, at most one at a time per plugin instance, apart from the score refresh guard, with a 15-second stop. The
 pick never waits for it and its state is not used. The due check is asked for one candidate and answers only while that candidate's billing marker
