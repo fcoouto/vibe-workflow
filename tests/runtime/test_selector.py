@@ -2396,6 +2396,75 @@ class HomePlanTest(unittest.TestCase):
         self.assertFalse(set(antigravity.PRIVATE) & set(result["route"]))
         self.assertEqual(self.routes(self.balance(self.hinted(None)))[0], CLAUDE_OPUS)
 
+    def test_named_below_level_balances_copies(self):
+        ident = "claude-sonnet-5-5"
+        rows = [model("claude-agent", ident, released=0), *ag_models(ident + "-high")]
+        other = AG_PATH + ":" + ident
+        penalty = {"7d": fresh(93, 3 * 86400, 604800)}
+        for score, review in ((50, None), (76, "claude-agent/claude-opus-5-5")):
+            kw = dict(constraints=dict(included_models=[ident]))
+            if review:
+                kw["reviewing"] = review
+            raw = balance_body(claude=(3, 15, score))
+            for hints, winner in (({CLAUDE_ROUTE: penalty}, other), ({other: penalty}, CLAUDE_ROUTE),
+                                  ({CLAUDE_ROUTE: {"7d": fresh(93, 0, 604800)}}, CLAUDE_ROUTE)):
+                source = Hinted(hints)
+                answer = self.select(source, rows, raw, **kw)
+                self.assertEqual(answer["below_level"], score == 50)
+                self.assertEqual(answer["route"]["route"], winner)
+                self.assertEqual(set(self.routes(answer)), {CLAUDE_ROUTE, other})
+                self.assertEqual(set(source.hint_reads), {CLAUDE_ROUTE, other})
+                if review:
+                    self.assertFalse(answer["reviewer_independent"])
+            source = Hinted({CLAUDE_ROUTE: penalty}, drift=[AG_PATH])
+            self.assertEqual(self.routes(self.select(source, rows, raw, **kw)), [CLAUDE_ROUTE])
+            source = Hinted()
+            self.select(source, rows[:1], raw, **kw)
+            self.assertEqual(source.hint_reads, [])
+
+    def test_named_fallback_keeps_strength_and_survives_lost_qualifier(self):
+        models = [model("claude-agent", "claude-sonnet-5-5"), model("openai", "gpt-6-2-sol"),
+                  model("opencode-go", "kimi-x-1")]
+        raw = balance_body(claude=(3, 15, 45), go=(1, 1, 41))
+        for rows in (models, models[::2]):
+            answer = self.select(Hinted({GO_ROUTE: GO_HEALTHY}, drift=[PATHS[1]]), rows, raw,
+                                 constraints=dict(included_models=[m["id"] for m in rows]))
+            self.assertTrue(answer["below_level"])
+            self.assertEqual(answer["route"]["route"], CLAUDE_ROUTE)
+            self.assertNotIn(CHATGPT_ROUTE, self.routes(answer))
+        recovered = self.select(RecheckFacts(), models, raw, constraints=dict(included_models=[m["id"] for m in models]))
+        self.assertEqual((recovered["route"]["route"], recovered["below_level"]), (CHATGPT_ROUTE, False))
+
+    def test_named_near_floor_winner_warns(self):
+        rows = [model("claude-agent", "claude-haiku-5-5"), model("opencode-go", "kimi-x-1")]
+        raw = balance_body(extra=[("anthropic/claude-haiku-5-5", 30, 1, 1, 59)])
+        answer = self.select(Facts(), rows, raw, constraints=dict(included_models=[m["id"] for m in rows]))
+        self.assertEqual((answer["route"]["route"], answer["below_level"]), (HAIKU_ROUTE, True))
+
+    def test_named_penalty_expires_during_confirmation(self):
+        clock = [NOW]
+        hints = {CLAUDE_ROUTE: {"7d": fresh(93, 5, 604800)}}
+        ident = "claude-sonnet-5-5"
+        rows = [model("claude-agent", ident, released=0), *ag_models(ident + "-high")]
+        request = dict(v=2, work_kind="review", task=TASK, models=rows, constraints=dict(included_models=[ident]))
+        with mock.patch("time.time", side_effect=lambda: clock[0]):
+            source = Ticking(hints, clock, jump_at=4, jump=10)
+            answer = select(request, state_dir=self.root, source=source, fetch=Fetch(balance_body(claude=(3, 15, 50))))
+        self.assertEqual(answer["route"]["route"], CLAUDE_ROUTE)
+        self.assertIn(CLAUDE_ROUTE, source.hint_reads)
+        self.assertEqual(clock[0], NOW + 10)
+
+    def test_planning_review_can_use_another_lab_via_agy_when_native_is_exhausted(self):
+        author = model("openai", "gpt-6-2-astra")
+        rows = [author, model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-neon-high")]
+        for constraints in ({}, dict(included_models=["Gemini Neon"])):
+            source = Facts()
+            source.exhausted.add("opencode-google-subscription")
+            request = dict(v=2, work_kind="planning", task=TASK, models=rows, reviewing="openai/gpt-6-2-astra#high",
+                           constraints=constraints)
+            answer = select(request, state_dir=self.root, source=source, fetch=Fetch(BODY3), now=NOW)
+            self.assertEqual((answer["route"]["route"], answer["reviewer_independent"]), (AG_NEON, True))
+
     def test_antigravity_over_90_used_no_boost(self):
         weekly = fresh(30, 4 * 86400, 604800)
         self.assertEqual(self.routes(self.balance(self.hinted(91, 1000, weekly=weekly)))[0], CLAUDE_OPUS)

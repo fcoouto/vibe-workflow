@@ -570,6 +570,33 @@ def _adjusted(pool, store, item, work_kind, size_group, anchor):
                 catalog_id=dict(key=key, creator=creator, family=family))
 
 
+def _named_fallback(ordered, candidates, pool, qualifies):
+    """Keep the baseline model order. Only subscription copies of one identity compete on price."""
+    groups = {}
+    for item in ordered + ([] if not qualifies else routing.strongest(candidates)):
+        identity = item['key'], pool['creators'][item['route']]
+        groups.setdefault(identity, {})[item['route']] = item
+    by_route = {item['route']: item for item in candidates}
+    lost, checked = set(), 0
+    for copies in groups.values():
+        for failure in pool['excluded'][checked:]:
+            if failure['reason'] == 'account_changed' and failure['route'] in by_route:
+                lost.add(_binding(by_route[failure['route']]))
+            by_route.pop(failure['route'], None)
+        checked = len(pool['excluded'])
+        group = [item for route, item in copies.items() if route in by_route and _binding(item) not in lost]
+        if not group:
+            continue
+        chosen = _settle(group, pool, _any_copy)
+        if chosen:
+            return chosen, not qualifies or not qualifies(chosen[0]), False, group, _any_copy
+    return [], False, False, None, None
+
+
+def _any_copy(item):
+    return True  # Membership in a named fallback group, not a quality claim.
+
+
 def _choose(candidates, level, anchor, pool, reviewing, lab):
     ordered = routing.order(candidates, level, anchor) if anchor is not None else []
     below = False
@@ -587,6 +614,8 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
         else:
             failed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
             ordered = [item for item in ordered if item['route'] not in failed]
+    if pool.get('included') and not independent and (below or reviewing is not None):
+        return _named_fallback(ordered, candidates, pool, qualifies)
     if not independent and reviewing is not None:
         # A review with no qualified independent route keeps the original baseline order, never balanced.
         chosen = _confirm(ordered, pool, 3, qualifies)
@@ -594,6 +623,10 @@ def _choose(candidates, level, anchor, pool, reviewing, lab):
         chosen, group = _settle(ordered, pool, qualifies), ordered
     if qualifies and not any(qualifies(item) for item in chosen):
         chosen = []
+    if pool.get('included'):
+        if not chosen and candidates:
+            return _named_fallback([], candidates, pool, qualifies)
+        below = bool(chosen) and not qualifies(chosen[0])
     return chosen, below, independent, group, qualifies
 
 
