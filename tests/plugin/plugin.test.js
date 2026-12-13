@@ -3062,22 +3062,27 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("models() drops plain google models and merges local agy-acp models", async t => {
-  await enableAgy(t)
+test("models() drops plain google models and merges local agy-acp models only after opt-in", async t => {
+  const commands = new Map()
+  t.after(() => rm(grant, { force: true }))
   const f = await fixture(selected, listed(
     info({ id: "host-only", providerID: "agy-acp" }),
     info({ id: "invalid#low" }),
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" }),
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan",
       variants: [{ id: "high" }, { id: "low#high" }] })),
-  { options: { agy_models_command: ["python3", "-c", `print("bad#low\\ngemini-4-neon-high\\tGemini (High)")`] } })
+  { options: { agy_models_command: ["python3", "-c", `print("bad#low\\ngemini-4-neon-high\\tGemini (High)")`] },
+    command: { transform: async cb => cb({ add: entry => commands.set(entry.name, entry) }) },
+    session: { hook: async () => {}, synthetic: async () => {} } })
   try {
+    const set = text => commands.get("vibe-agy-cli").execute({ sessionID: "parent", prompt: { text } })
+    await set("on")
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
     assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"], ["agy-acp", "gemini-4-neon"]])
     assert.deepEqual(models[0].variants, ["high"])
     assert.deepEqual(Object.keys(models[1]).sort(), Object.keys(models[0]).sort())
-    await rm(grant)
+    await set("off")
     await f.execute()
     const remaining = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
     assert.deepEqual(remaining, [models[0]])

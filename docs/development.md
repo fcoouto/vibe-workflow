@@ -919,6 +919,15 @@ The route (`agy-acp-subscription`, provider `agy-acp`) uses the local official `
 delegated subagents and Council seats via `agy_subagent` (`src/agy-acp.js`), alongside OpenCode's
 native `google-ai-plan` connection.
 
+The direct `/vibe-agy-cli` command reports the user's permission, not sign-in.
+Only `on` and `off` write `$XDG_STATE_HOME/vibe-workflow/agy-cli/enabled.json`
+(default state root: `$HOME/.local/state`). The command makes no model or
+CLI call. Project settings and `state_dir` cannot enable AGY. Missing or
+unsafe grants mean off, including on upgrade. The plugin and Python reader
+check independently, including cached routes and queued usage reads.
+Opt-out blocks new turns and resumes, not cleanup or already dispatched
+turns. It does not erase quota pauses or govern unrelated shell processes.
+
 **Observed live on 12 December 2026** (`agy` 1.5.30):
 
 - `agy models` prints tab-separated `<id>\t<Name>` rows covering Gemini 4 and Claude models with

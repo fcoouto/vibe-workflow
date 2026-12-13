@@ -367,7 +367,7 @@ test("plugin checks launches as the caller and forwarded requests as the native 
   }
 })
 
-async function noticeHarness(t, synthetic, permission = () => {}) {
+async function noticeHarness(t, synthetic, permission = () => {}, commands = new Map()) {
   const { directory, command } = await fakeCommand(t)
   const saved = process.env.VCW_TEST_HOME
   process.env.VCW_TEST_HOME = directory
@@ -375,6 +375,7 @@ async function noticeHarness(t, synthetic, permission = () => {}) {
   const tools = new Map()
   t.after(await plugin.setup({
     location: { directory }, options: { agy_acp_command: command, state_dir: directory },
+    command: { transform: async cb => cb({ add: entry => commands.set(entry.name, entry) }) },
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
     session: { hook: async () => {}, get: async () => ({ location: { directory } }), synthetic },
@@ -382,6 +383,20 @@ async function noticeHarness(t, synthetic, permission = () => {}) {
   return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
 }
+
+test("vibe-agy-cli off in another project lets a turn finish but blocks its resume", async t => {
+  await rm(grant)
+  const a = new Map(), b = new Map()
+  const send = (commands, text) => commands.get("vibe-agy-cli").execute({ sessionID: "parent", prompt: { text } })
+  const run = await noticeHarness(t, () => {}, async request => {
+    if (request.action === "edit") await send(b, "off")
+  }, a)
+  await noticeHarness(t, () => {}, undefined, b)
+  await send(a, "on")
+  const first = await run({ prompt: "EDIT_FIRST" })
+  assert.equal(first.status, "completed")
+  assert.equal((await run({ session_id: first.session_id })).error, "agy_disabled")
+})
 
 test("revoking before dispatch blocks starts and resumes without replay", async t => {
   let checks = 0

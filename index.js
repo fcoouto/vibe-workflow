@@ -13,7 +13,7 @@ import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostAction, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
-import { agyEnabled } from "./src/agy-consent.js"
+import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -403,6 +403,7 @@ export default {
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
     const testOptions = Object.hasOwn(process.env, "VCW_TEST_HOME") ? ctx.options : null
+    await registerAgyCommand(ctx)
     const agyModels = createAgyModels({ command: testOptions?.agy_models_command })
     async function models() {
       const host = (async () => {
