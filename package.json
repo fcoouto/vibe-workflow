@@ -29,7 +29,8 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./index.js"
+    ".": "./index.js",
+    "./gui-experimental": "./src/agent-desktop.cjs"
   },
   "publishConfig": {
     "access": "public",
@@ -54,6 +55,8 @@
     "src/routes.js",
     "src/agy-acp.js",
     "src/agy-consent.js",
+    "src/agent-sessions.js",
+    "src/agent-desktop.cjs",
     "README.md",
     "LICENSE",
     "assets/logo.png",

@@ -118,7 +118,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         files = {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()}
         expected = {"index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-titles.js", "src/council.js",
-                    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-consent.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-consent.js", "src/agent-sessions.js", "src/agent-desktop.cjs", "package.json", "README.md", "LICENSE", "assets/logo.png",
                     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -150,7 +150,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(json.loads((output / "package.json").read_text())["name"], "@fcoouto/vibe-workflow")
         self.assertEqual((output / "assets/logo.png").read_bytes(), (ROOT / "assets/logo.png").read_bytes())
         for path in output.rglob("*"):
-            if path.suffix in (".py", ".js", ".json", ".md"):
+            if path.suffix in (".py", ".js", ".cjs", ".json", ".md"):
                 self.assertNotIn(os.fsencode(self.root), path.read_bytes())
         check = subprocess.run([sys.executable, "-I", "-B", str(output / "scripts/select.py"),
                                 "--state-dir", str(self.root / "absent")], input=self.request(models=[]),
@@ -162,6 +162,8 @@ import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 const plugin = (await import(pathToFileURL(process.argv[1]))).default
 assert.equal(plugin.id, 'vibe-workflow')
+const gui = await import(new URL('./src/agent-desktop.cjs', pathToFileURL(process.argv[1])))
+assert.equal(typeof gui.default.default.setup, 'function')
 const tools = [], skills = []
 await plugin.setup({
   location: { directory: process.cwd() }, options: {},
@@ -205,6 +207,7 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
         self.assertNotIn("private", package)
         # npm refused the bare name as too close to an existing package; the scope cannot collide.
         self.assertEqual(package["name"], "@fcoouto/vibe-workflow")
+        self.assertEqual(package["exports"], {".": "./index.js", "./gui-experimental": "./src/agent-desktop.cjs"})
         # Shown on the npm page and by `npm fund`.
         self.assertEqual(package["author"], "fcoouto (https://github.com/fcoouto)")
         self.assertEqual(package["funding"], {"type": "individual", "url": "https://buy.stripe.com/aFa6oJ4KwdFX6D0892fYY01"})
@@ -224,6 +227,11 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
             return subprocess.run([sys.executable, "-B", str(ROOT / "scripts/validate.py"),
                                    "--root", str(output)], env=self.env, capture_output=True, timeout=10)
         self.assertEqual(check().returncode, 0)
+        gui = output / "src/agent-desktop.cjs"
+        original = gui.read_text()
+        gui.write_text(original + "\n// /home/test/local\n")
+        self.assertNotEqual(check().returncode, 0)
+        gui.write_text(original)
         (output / "runtime/ledger.py").write_text("SECRET = 1\n")
         self.assertNotEqual(check().returncode, 0)
         (output / "runtime/ledger.py").unlink()
