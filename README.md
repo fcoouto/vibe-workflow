@@ -48,7 +48,7 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 > Ask a subagent to review my staged changes for missing tests.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/router.gif" width="800" alt="Smart Router handles “Review my staged changes for missing tests” in four steps. Level: review work starts at level 2, between small exact changes and plans or critical changes. Pick: models from your plans that clear level 2, at high effort, preferring a different lab than the code’s author; a Claude plan and a ChatGPT plan are nearly equal. Balance: the ChatGPT plan can go first because its allowance would reset unused, at the same level and with no extra spend. Rate: your agent rates the finished work four of five stars and saves a card on your machine; picks change only once ratings come from 3 sessions. Next time, a similar review gets a pick tuned by those ratings." />
+  <img src="https://raw.githubusercontent.com/fcoouto/vibe-workflow/main/assets/router.gif" width="800" alt="Example level 2 review: Google AI Plan is paused at its quota limit. Antigravity has 75% left and resets in 1 hour, ChatGPT 60% in 4 hours, OpenCode Go 35% in 2 hours and Claude 8% in 3 hours. Antigravity edges out ChatGPT because its quota resets sooner. The agent saves a four-star rating locally. Ratings from three sessions help rank models for similar reviews." />
 </p>
 
 1. **Level.** Smart Router sizes the task. Reviews start at level 2; more
@@ -56,9 +56,9 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 2. **Pick.** It suggests a model strong enough for that level, or the strongest
    you have when none is. A reviewer comes from a different lab than the code’s
    author when one qualifies.
-3. **Balance.** Usage can reorder picks that clear the level within a small
-   price margin. A plan whose allowance would reset unused counts cheaper; one
-   close to a limit counts dearer.
+3. **Balance.** When models meet the level and are close in price, Smart Router
+   can favor a plan whose quota would reset unused. In this example, Antigravity
+   moves ahead of ChatGPT because its quota resets three hours sooner.
 4. **Rate.** When the subagent finishes, your agent rates its work, so you don’t have to.
    Once ratings come from 3 sessions, they tune later picks for similar work.
    The more you use vibe-workflow, the more its picks fit the work you do.

@@ -26,13 +26,13 @@ body { zoom: 2; font-family: "Manrope", system-ui, sans-serif; color: var(--text
 .track { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 26px; }
 .rail { position: absolute; left: 12.5%; right: 12.5%; top: 8px; height: 3px; background: var(--line); border-radius: 2px; }
 .rail b { position: absolute; inset: 0 auto 0 0; width: var(--fill); background: var(--text); border-radius: 2px; }
-.step { display: flex; flex-direction: column; align-items: center; opacity: .42; }
+.step { display: flex; flex-direction: column; align-items: center; opacity: .65; }
 .step.past, .step.now { opacity: 1; }
 .dot { width: 19px; height: 19px; border-radius: 50%; background: var(--ink); border: 3px solid var(--line); position: relative; z-index: 1; }
 .past .dot { background: var(--text); border-color: var(--text); }
 .now .dot { border-color: var(--text); box-shadow: 0 0 0 6px rgb(241 244 248 / .12); }
 .now.key .dot { border-color: var(--amber); background: var(--amber); box-shadow: 0 0 0 6px rgb(249 181 76 / .18); }
-.step span { font-size: 14px; font-weight: 800; letter-spacing: -.01em; margin-top: 9px; }
+.step span:not(.dot) { font-size: 14px; font-weight: 800; letter-spacing: -.01em; margin-top: 9px; }
 
 /* What the current step decides */
 .card { margin-top: 22px; height: 240px; padding: 20px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
@@ -47,10 +47,25 @@ p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
 .rows { margin-top: 14px; display: grid; gap: 8px; }
 .row { display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 14px; border-radius: 10px; background: var(--chip); border: 1px solid var(--line); font-size: 14px; font-weight: 700; }
 .row.first { border-color: var(--text); }
-.row .n { width: 18px; color: var(--faint); font-weight: 800; }
+.row .n { width: 18px; color: var(--muted); font-weight: 800; }
 .row .note { margin-left: auto; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .stars { font-size: 22px; letter-spacing: 3px; color: var(--amber); }
 .stars i { font-style: normal; color: var(--line); }
+.plans { margin-top: 10px; font-size: 14px; font-weight: 700; }
+.plan { display: grid; grid-template-columns: 25px 168px 1fr 96px 130px; align-items: center;
+  height: 29px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+.plan:last-child { border: 0; }
+.plan span { font-size: 13px; font-weight: 600; color: var(--muted); text-align: right; }
+.plan .status { grid-column: 3 / -1; }
+.plan .rank { text-align: left; }
+.plan .meter { height: 7px; border-radius: 4px; background: #354156; overflow: hidden; }
+.meter b { display: block; width: var(--left); height: 100%; background: var(--muted); border-radius: inherit; }
+.plan.winner { background: var(--text); color: var(--ink); border-radius: 7px; border-color: transparent; }
+.winner span { color: var(--ink); font-weight: 800; }
+.winner .meter { background: #c3ccda; }
+.winner .meter b { background: var(--ink); }
+.plan.paused { color: var(--muted); }
+.plan .rank svg { display: block; }
 </style>
 <body>
 <main class="frame">
@@ -71,30 +86,48 @@ p { font-size: 13.5px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
 <script>
 const FIRST = "Review my staged changes for missing tests"
 const NEXT = "Review the retry logic before I merge"
+function plans(balance) {
+  const rows = [
+    ["ChatGPT", "Level 2 · high effort", 60, 4],
+    ["Antigravity", "Level 2 · high effort · CLI enabled", 75, 1],
+    ["OpenCode Go", "Level 2 · high effort", 35, 2],
+    ["Claude", "Level 2 · high effort", 8, 3],
+    ["Google AI Plan", "Quota reached · paused"],
+  ]
+  if (balance) [rows[0], rows[1]] = [rows[1], rows[0]]
+  return `<div class="plans">${rows.map(([name, status, left, reset], i) => {
+    const winner = balance && i === 0
+    const paused = left === undefined
+    const mark = winner ? '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8l4 4 8-8"/></svg>' : paused ? "Ⅱ" : i + 1
+    return `<div class="plan ${winner ? "winner" : paused ? "paused" : ""}">
+      <span class="rank">${mark}</span>${name}
+      ${balance && !paused
+        ? `<div class="meter"><b style="--left:${left}%"></b></div><span>${left}% left</span><span>Resets in ${reset}h</span>`
+        : `<span class="status">${status}</span>`}
+    </div>`
+  }).join("")}</div>`
+}
 // Each state: the request, the current step (4 means every step is done), and the card.
 const STATES = [
   [FIRST, 0, `<h2>Size the task</h2>
-    <p>Review work starts at level 2. More files, a vaguer ask or a riskier change can raise it.</p>
+    <p>Reviews start at level 2. Riskier changes can raise the level.</p>
     <div class="rows"><div class="row"><span class="n">1</span>Small, exact changes</div>
     <div class="row first"><span class="n">2</span>Reviews and investigations<span class="note">this task: review, 3+ files, shared code</span></div>
     <div class="row"><span class="n">3</span>Plans and critical changes</div></div>`],
-  [FIRST, 1, `<h2>Pick a model that clears the bar</h2>
-    <p>Only models from plans you already have that are strong enough for level 2.</p>
-    <div class="chips"><span class="chip">Effort: high</span><span class="chip">Prefers a different lab than the code’s author</span></div>
-    <div class="rows"><div class="row"><span class="n">1</span>Claude plan<span class="note">clears level 2</span></div>
-    <div class="row"><span class="n">2</span>ChatGPT plan<span class="note">clears level 2, nearly equal</span></div></div>`],
-  [FIRST, 2, `<h2>Balance your plans</h2>
-    <p>Of near-equal picks, use the allowance that would reset unused, unless that plan is low. No extra spend.</p>
-    <div class="rows"><div class="row first"><span class="n">1</span>ChatGPT plan<span class="note">allowance resets unused in 2 hours</span></div>
-    <div class="row"><span class="n">2</span>Claude plan<span class="note">plenty left this week</span></div></div>`],
+  [FIRST, 1, `<h2>Four of five plans qualify for this review</h2>
+    <p>For reviews, Smart Router prefers a different lab from the one that wrote the code.</p>
+    ${plans(false)}`],
+  [FIRST, 2, `<h2>Antigravity moves into first place</h2>
+    <p>Two models are nearly equal. Antigravity’s unused quota resets three hours sooner.</p>
+    ${plans(true)}`],
   [FIRST, 3, `<h2>Your agent rates the work</h2>
-    <p>When the subagent finishes, your agent rates it. You don’t have to. The card stays on your machine.</p>
+    <p>Review complete. Your agent saves the rating on your machine.</p>
     <div class="chips"><span class="stars">★★★★<i>★</i></span><span class="arrow">→</span><span class="chip amber">Card saved</span></div>
-    <p style="margin-top:18px">A model never rates its own work. Picks change only once ratings come from 3 sessions.</p>`],
-  [NEXT, 4, `<h2>The next pick is sharper</h2>
-    <p>Your agent’s ratings move a model up or down, only for similar work.</p>
-    <div class="chips"><span class="chip">Review</span><span class="arrow">→</span><span class="chip on">Tuned by your ratings</span></div>
-    <p style="margin-top:16px;color:var(--text);font-weight:700">The more you use it, the more the picks fit the work you do.</p>`],
+    <p style="margin-top:18px">A model never rates its own work.</p>`],
+  [NEXT, 4, `<h2>Past reviews shape the next pick</h2>
+    <p>Once ratings come from three sessions, they help rank models for similar tasks.</p>
+    <div class="chips"><span class="chip">New review</span><span class="arrow">→</span><span class="chip on">Ranked with past ratings</span></div>
+    <p style="margin-top:16px;color:var(--text);font-weight:700">A good review helps that model get picked for another review.</p>`],
 ]
 const [ask, step, card] = STATES[Number(location.hash.slice(1)) || 0]
 document.getElementById("ask").textContent = ask
