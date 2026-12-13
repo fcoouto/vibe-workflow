@@ -236,6 +236,34 @@ const agySubagentInput = {
 const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
   "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
   "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
+
+// Inspect only which targets to ask about. OpenCode decides the effect and rule precedence.
+async function launchTargets(ctx, agent, session, role) {
+  const both = [role, AGY_RUNNER]
+  if (!agent || !ctx.agent?.get) return both
+  const matches = (pattern, target) => {
+    if (typeof pattern !== "string") return true
+    const glob = pattern.replace(/ \*$/, "").replace(/\*+/g, "*")
+    return /^[a-z_?*]+$/.test(glob) && new RegExp(`^${glob.replaceAll("*", ".*").replaceAll("?", ".")}$`).test(target)
+  }
+  try {
+    const response = await ctx.agent.get({ agentID: agent })
+    const rules = (response?.data ?? response)?.permissions
+    if (!Array.isArray(rules)) return both
+    for (const rule of [...rules, ...(session.permissions ?? [])]) {
+      if (rule.resource !== "*" && matches(rule.action, "subagent") && matches(rule.resource, AGY_RUNNER)) return both
+    }
+    return [role]
+  } catch { return both }
+}
+
+function saveScope({ action, resources }) {
+  if (!["read", "edit", "external_directory"].includes(action)) return {}
+  // OpenCode treats saved resources as globs, even when the filename is literal.
+  const safe = resources.every(path => !/[*?\\]/.test(action === "external_directory" ? path.slice(0, -1) : path))
+  return safe ? { save: resources } : {}
+}
+
 const description = "When Smart Router is on, call smart_router_select before ordinary delegation and wait for its result. " +
   "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
   "The recommendation is advisory and does not launch or authorize execution. " +
@@ -822,15 +850,17 @@ export default {
         if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
           return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
         }
-        let dir
-        try { dir = (await ctx.session.get({ sessionID }))?.location?.directory } catch {}
+        let session
+        try { session = await ctx.session.get({ sessionID }) } catch {}
+        const dir = session?.location?.directory
         if (typeof dir !== "string" || !isAbsolute(dir)) {
           return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
         }
         const role = request.read_only === true ? "explore" : "general"
         const source = { type: "tool", messageID, id }
-        await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources: [role, AGY_RUNNER] })
-        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
+        const resources = await launchTargets(ctx, agent, session, role)
+        await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
+        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check, ...saveScope(check) })
         const notice = async (text, description, metadata) => {
           try {
             await ctx.session.synthetic?.({ sessionID, resume: false, text, description, metadata },

@@ -445,7 +445,8 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     assert.deepEqual(calls.map(c => c.agent), ["build", "general"])
     assert.deepEqual(calls[0].resources, ["general", "agy_subagent"])
     assert.deepEqual(calls[1].resources, ["tests/run/test_adapters.py"])
-    assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call" && !c.save))
+    assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call"))
+    assert.deepEqual(calls[1].save, ["tests/run/test_adapters.py"])
     const resume = { session_id: approved.session_id, prompt: "EDIT_FIRST" }
     denyLaunch = true
     await assert.rejects(run(resume), /launch denied/)
@@ -503,11 +504,52 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     options: { agy_acp_command: command, state_dir: directory },
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
-    session: { hook: async () => {}, get: async () => ({ location: { directory } }), synthetic },
+    agent: options.agent,
+    session: { hook: async () => {}, get: async () => ({ location: { directory }, permissions: options.permissions }), synthetic },
   }))
   return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
 }
+
+test("native role allowlists work without ignoring targeted AGY rules on launch or resume", { timeout: 10000 }, async t => {
+  const calls = []
+  const permissions = []
+  const rules = [{ action: "subagent", resource: "*", effect: "deny" },
+    { action: "subagent", resource: "general", effect: "allow" },
+    { action: "subagent", resource: "explore", effect: "allow" }]
+  const run = await noticeHarness(t, undefined, c => {
+    calls.push(c)
+    if (c.resources.includes("agy_subagent")) throw new Error("runner denied")
+  }, { permissions, agent: { get: async ({ agentID }) => {
+    assert.equal(agentID, "build")
+    return { data: { id: agentID, permissions: rules } }
+  } } })
+  const first = await run()
+  assert.deepEqual(calls[0].resources, ["general"])
+  assert.deepEqual(calls[0].save, ["general"])
+  await run({ read_only: true })
+  assert.deepEqual(calls[1].resources, ["explore"])
+  rules.push({ action: "subagent", resource: "agy_*", effect: "deny" })
+  await assert.rejects(run({ session_id: first.session_id }), /runner denied/)
+  rules.pop()
+  permissions.push({ action: "*", resource: "agy_subagent", effect: "deny" })
+  await assert.rejects(run(), /runner denied/)
+  assert.deepEqual(calls[3].resources, ["general", "agy_subagent"])
+})
+
+test("OpenCode may save narrow file and directory grants, not patterns from tool input", { timeout: 10000 }, async t => {
+  const { probe, calls } = await permissionProbe(t)
+  await probe({ kind: "read", rawInput: { Path: "/outside/file" } })
+  assert.deepEqual(calls.map(c => c.save), [["/outside/*"], ["/outside/file"]])
+  for (const [kind, rawInput] of [
+    ["edit", { Path: "file?.js" }], ["read", { Path: "/out*side/file" }],
+    ["execute", { command: "pwd" }], ["search", { Pattern: "test" }],
+    ["webfetch", { url: "https://example.org" }], ["websearch", { Query: "hello" }],
+  ]) {
+    assert.match((await probe({ kind, rawInput })).reply, /allow_once/)
+    assert.ok(calls.every(c => !c.save))
+  }
+})
 
 test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => {
   const notices = []
