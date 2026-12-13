@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, hostAction, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -783,12 +783,19 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
       command: testOptions?.agy_acp_command,
-      permission: async ({ toolCall, directory, cwd, assert }) => {
-        // Fail closed when the caller session cannot be identified.
-        const check = hostAction(toolCall, directory, cwd)
-        if (!check) return false
-        await assert(check)
-        return check.action === "shell" || !!hostAction(toolCall, directory, cwd)
+      permission: async ({ toolCall, directory, cwd, assert, readOnly, active }) => {
+        const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
+        const inspect = () => hostChecks(toolCall, directory, cwd, worktree, readOnly)
+        const decision = inspect()
+        if (decision.error) return decision.error
+        if (readOnly && (decision.checks.length > 1 || !["read", "grep", "glob"].includes(decision.operation))) {
+          return "agy_permission_read_only"
+        }
+        for (const check of decision.checks) {
+          if (!active()) return false
+          await assert(check)
+        }
+        return JSON.stringify(inspect()) === JSON.stringify(decision) || "agy_permission_changed"
       },
       onQuotaError: async ({ group, retry_after_seconds }) => {
         if (closed) return
