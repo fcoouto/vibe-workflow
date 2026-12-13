@@ -340,7 +340,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       early = ours && (Boolean(held) || title.startsWith(`${MARK}▰▰▰▰▰ `))
     } else if (found.kind === "plan" && entry.task.top === top) entry.task.plan = file
     else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, remembered: null, seen: null }
-    if (plan) entry.task.plan = canonical(resolve(directory, plan))
+    if (plan && entry.task.top === top) entry.task.plan = canonical(resolve(directory, plan))
     keep(sessionID, entry)
     await save(sessionID, entry, admitted)
     // Queued, not awaited: this runs on the session's own queue, which is busy with this bind.

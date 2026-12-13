@@ -331,6 +331,25 @@ test("a mixed patch binds only the last added spec and its matching plan in eith
   }
 })
 
+test("a patch in the original checkout cannot replace an adopted worktree's plan", async (t) => {
+  const h = await host(t)
+  const wt = join(h.root, "wt")
+  mkdirSync(wt)
+  h.facts.common = { [h.root]: "/repo/.git", [wt]: "/repo/.git" }
+  await h.write(SPEC)
+  await h.write(join(wt, PLAN))
+  await patch(h, [added(SPEC), added(PLAN)])
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · Fix login flow")
+  assert.equal(h.storage.data.get(KEY).task.plan, join(wt, PLAN))
+  h.titles.set("ses_1", "Plain title")
+  await h.end()
+  await patch(h, [added(SPEC), added(PLAN)])
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "Plain title")
+  assert.equal(h.storage.data.get(KEY).task.plan, join(wt, PLAN))
+})
+
 test("failed, malformed and unrelated patches do no session work", async (t) => {
   const h = await host(t)
   await patch(h, [added(SPEC)], "ses_1", "error")
