@@ -2,7 +2,10 @@
 
 ## Goal
 
-Use the native child role for AGY permission checks. A valid in-workspace edit
+Bind the native child role before AGY starts, including on resume. When OpenCode
+allows a supported action without prompting, AGY must receive approval on
+the first request, without a second prompt, a failed attempt or a relaunch.
+A valid in-workspace edit
 must reach OpenCode even when AGY calls its text fields `Target` and
 `Replacement`. Today the bridge treats those fields as unknown and refuses
 the edit before OpenCode can decide.
@@ -29,11 +32,13 @@ Using `accept-edits` instead would skip decisions that OpenCode should make.
   deny, or show its usual prompt in the caller's session. Desktop handles
   Auto-accept and project overrides for eligible prompts. Return only a
   one-time approval to AGY. Never convert a completed denial into a prompt.
+  Do not infer unrestricted access from Auto-accept, permission to delegate
+  or a single allowed action. None is a grant for every resource.
 - Keep the existing working-directory, target, symlink, session ownership and
   read-only safeguards. Accept `Target` and `Replacement` as string content
   only as a pair alongside a valid `Path` on an edit. Check every declared
   target including locations. Send paths, not edit text. Keep existing
-  mappings: read/search to `read`, edit/create/delete/move to `edit` (both
+  mappings: read/search to `read`, edit/delete/move to `edit` (both
   endpoints for moves), execute to `shell`. Reject ambiguous or unsupported
   requests. Do not enable unrestricted mode.
 - If an otherwise empty turn ends after a rejected permission, explain that
@@ -53,7 +58,8 @@ file targets and forwards shell command text; it cannot invoke OpenCode's
 native shell scanner. Read-only mode still blocks commands and edits even
 where `explore` allows shell. No configuration or routing changes.
 
-Test the observed edit shape, correct caller and child roles, differing rules,
+Test an allowed first edit without prompting or retrying, the observed edit
+shape, correct caller and child roles from launch and resume, differing rules,
 pending approval, denial, unsupported inputs, workspace and review protections,
 and a rejected edit followed by `end_turn`. Verify with a disposable fixture.
 Implementation details and test placement follow existing plugin conventions.
