@@ -831,6 +831,7 @@ export default {
         }
         const role = request.read_only === true ? "explore" : "general"
         const source = { type: "tool", messageID, id }
+        if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources: [role, AGY_RUNNER] })
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         const notice = async (text, description, metadata) => {

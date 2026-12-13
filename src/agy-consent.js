@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { dirname, isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 
 function ensureDirectory(dir) {
   if (lstatSync(dir, { throwIfNoEntry: false })) {
@@ -19,7 +19,7 @@ function ensureDirectory(dir) {
 function grantPath(env, create = false) {
   const base = env.XDG_STATE_HOME || env.HOME
   if (!base || !isAbsolute(base) || base.split("/").includes("..")) throw Error("unsafe state root")
-  const root = env.XDG_STATE_HOME ? join(base) : join(base, ".local/state")
+  const root = env.XDG_STATE_HOME ? resolve(base) : resolve(base, ".local/state")
   const folder = join(root, "vibe-workflow", "agy-cli")
   for (const dir of [root, join(root, "vibe-workflow"), folder]) {
     if (create) ensureDirectory(dir)

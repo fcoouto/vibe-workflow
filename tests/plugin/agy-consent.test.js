@@ -56,6 +56,16 @@ test("vibe-agy-cli persists only explicit on and off", async t => {
   await assert.rejects(readFile(join(home, "called")), { code: "ENOENT" })
 })
 
+test("vibe-agy-cli can revoke a grant with a trailing slash in the state home", async t => {
+  const { command } = await harness(t)
+  process.env.XDG_STATE_HOME += "/"
+  const run = await command()
+  await run("on")
+  assert.equal(agyEnabled(), true)
+  assert.match(await run("off"), /off for all projects/)
+  assert.equal(agyEnabled(), false)
+})
+
 test("vibe-agy-cli refuses linked parents and unsafe targets", async t => {
   const { home, folder, command } = await harness(t)
   const run = await command()

@@ -79,6 +79,15 @@ class AgyTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(before, opencode_account._store(settings).read_bytes())
 
+    def test_revocation_during_refresh_preserves_active_turn_quota_recording(self):
+        self.assertEqual(self.prove(), 'stored')
+        settings = self.root / 'router.json'
+        opencode_account._transition(settings, 'antigravity', lambda part: {agy.FIELD: None})
+        command = self.fake(f'open({str(self.grant)!r}, "w").write("false\\n")\nraise SystemExit(1)')
+        self.assertEqual(agy.refresh(settings, environ=self.env, command=command), 'failed')
+        self.assertFalse(agy.enabled(self.env))
+        self.assertEqual(agy.record_limit(settings, group='claude', observed_at_ms=NOW * 1000)['state'], 'marked')
+
     def fake(self, body):
         path = self.root / 'fake'
         path.write_text('#!' + sys.executable + '\n' + body + '\n')

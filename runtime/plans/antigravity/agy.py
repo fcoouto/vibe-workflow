@@ -403,7 +403,7 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                 if record is None or mismatch or not account._usage_due(usage, now, paused=paused):
                     skip.append('unbound' if record is None or mismatch else 'not_due')
                     raise ValueError('skipped')
-                if cancelled() or (deadline is not None and time.monotonic() >= deadline):
+                if cancelled() or not enabled(environ) or (deadline is not None and time.monotonic() >= deadline):
                     skip.append('failed')
                     raise ValueError('skipped')
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None,
@@ -421,7 +421,8 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                 return 'failed'
             proven, found, exhausted, confirmed, read_started, finished = read_usage(
                 timeout=read_timeout, environ=environ, command=command)
-            if cancelled():
+            # Revocation is not a failed sign-in. Keep the binding for turns still reporting quota.
+            if cancelled() or not enabled(environ):
                 return 'failed'
 
             def publish(part):

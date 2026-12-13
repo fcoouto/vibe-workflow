@@ -3089,6 +3089,22 @@ test("models() drops plain google models and merges local agy-acp models only af
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("revocation during session lookup prevents an approval request", async t => {
+  await enableAgy(t)
+  let asked = false
+  const f = await fixture(echo, listed(), {
+    session: { hook: async () => {}, get: async () => {
+      await rm(grant, { force: true })
+      return { location: { directory: f.root } }
+    } },
+    permission: { assert: async () => { asked = true } },
+  })
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  const answer = await f.h.tools.get("agy_subagent").execute({ prompt: "review" }, { sessionID: "parent" })
+  assert.equal(JSON.parse(answer.content).error, "agy_disabled")
+  assert.equal(asked, false)
+})
+
 test("an AGY quota failure waits for its group pause before returning", async t => {
   await enableAgy(t)
   const acp = `import sys,json
