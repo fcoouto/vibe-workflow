@@ -66,6 +66,14 @@ def strict(path):
     return value
 
 
+def enable_agy(home):
+    grant = home / ".local/state/vibe-workflow/agy-cli/enabled.json"
+    grant.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    grant.write_bytes(b"true\n")
+    grant.chmod(0o600)
+    return grant
+
+
 class ReaderTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -133,6 +141,7 @@ class ReaderTest(unittest.TestCase):
         return dict(id="invented-google", integrationID=integration, active=active, value=fields)
 
     def agy_usage_cmd(self, payload=None):
+        enable_agy(self.root)
         if payload is None:
             payload = dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[
                 dict(buckets=[

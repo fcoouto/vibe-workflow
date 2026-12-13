@@ -224,7 +224,16 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
         self.assertEqual(self.usage()["ok"], True)
 
+    def test_mixed_refresh_without_consent_only_reads_chatgpt(self):
+        self.tool("agy", AGY % (sys.executable, str(self.entered), "2100-01-01T00:00:00Z"))
+        self.bind(self.state, "antigravity")
+        states = json.loads(self.run_cli(b'{"plans":["chatgpt","antigravity"]}'))["states"]
+        self.assertEqual(states["chatgpt"], "stored")
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
+
     def test_both_plans_run_once_each(self):
+        from tests.runtime.test_readers import enable_agy
+        enable_agy(self.root)
         self.tool("agy", AGY % (sys.executable, str(self.entered),
                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))))
         self.bind(self.state, "antigravity")
@@ -275,6 +284,8 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertNotIn("antigravity_usage", stored)  # not even a start record
 
     def test_an_unbound_or_unsafe_state_answers_without_a_read(self):
+        from tests.runtime.test_readers import enable_agy
+        enable_agy(self.root)
         missing = self.root / "missing"
         self.assertEqual(self.run_cli(CHATGPT_ONLY, state=missing), b'{"states":{"chatgpt":"unbound"}}\n')
         self.assertEqual(self.run_cli(b'{"plans": ["antigravity"]}'), b'{"states":{"antigravity":"unbound"}}\n')
@@ -288,6 +299,8 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertFalse(self.entered.exists())
 
     def test_the_test_home_refuses_the_read(self):
+        from tests.runtime.test_readers import enable_agy
+        enable_agy(self.root)
         self.tool("agy", AGY % (sys.executable, str(self.entered), "2100-01-01T00:00:00Z"))
         self.bind(self.state, "antigravity")
         self.env["VCW_TEST_HOME"] = str(self.root)

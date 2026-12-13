@@ -861,7 +861,9 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
     a transport failure brings back only proved continuity, pending; an interrupted read leaves an unprovable fence.
     """
     environ = os.environ if environ is None else environ
-    wanted = tuple(name for name in FAMILIES if name in families)
+    wanted = tuple(name for name in FAMILIES if name in families and (name != 'antigravity' or agy.enabled(environ)))
+    if not wanted:
+        return dict(state='fresh', reason=None, families={})
     try:
         with lifecycle._pool_lock(settings_path, LOCK, timeout + lifecycle.LOCK_EXTRA) as locked, ExitStack() as readers:
             if not locked:

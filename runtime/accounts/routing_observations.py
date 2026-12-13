@@ -22,6 +22,10 @@ class LocalSource:
 
     def billing(self, route, now):
         from runtime.accounts import opencode_account
+        if opencode_account.family(route) == 'antigravity':
+            from runtime.plans.antigravity import agy
+            if not agy.enabled():
+                return None
         return opencode_account.billing_fact(self.settings_path, route, now)
 
     def quota(self, route, now):

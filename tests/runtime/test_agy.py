@@ -13,7 +13,7 @@ from unittest import mock
 from runtime import storage
 from runtime.accounts import opencode_account, subscription_billing
 import runtime.plans.antigravity.agy as agy
-from tests.runtime.test_readers import reached_barrier
+from tests.runtime.test_readers import enable_agy, reached_barrier
 
 NOW = int(time.time())
 
@@ -37,6 +37,47 @@ class AgyTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.root))
+        self.grant = enable_agy(self.root)
+        patch = mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.root / '.local/state'))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_private_grant_only(self):
+        self.assertTrue(agy.enabled(self.env))
+        for root in ('relative', str(self.root / '../state')):
+            self.assertFalse(agy.enabled(dict(self.env, XDG_STATE_HOME=root)))
+        self.assertFalse(agy.enabled({}))
+        with mock.patch('os.getuid', return_value=-1):
+            self.assertFalse(agy.enabled(self.env))
+        for raw in (b'false\n', b'true', b'true\n' + b' ' * 8192):
+            self.grant.write_bytes(raw)
+            self.assertFalse(agy.enabled(self.env))
+        self.grant.write_bytes(b'true\n')
+        self.grant.chmod(0o644)
+        self.assertFalse(agy.enabled(self.env))
+        self.grant.chmod(0o600)
+        other = self.root / 'other'
+        os.link(self.grant, other)
+        self.assertFalse(agy.enabled(self.env))
+        self.grant.unlink()
+        self.assertFalse(agy.enabled(self.env))
+        self.grant.symlink_to(other)
+        self.assertFalse(agy.enabled(self.env))
+
+    def test_disabled_ignores_cached_proof_and_queued_refresh(self):
+        self.assertEqual(self.prove(), 'stored')
+        settings = self.root / 'router.json'
+        self.grant.write_bytes(b'false\n')
+        with mock.patch('time.time', return_value=NOW):
+            self.assertEqual(agy.record_limit(settings, group='claude', observed_at_ms=NOW * 1000)['state'], 'marked')
+        before = opencode_account._store(settings).read_bytes()
+        marker = self.root / 'called'
+        command = self.fake(f'open({str(marker)!r}, "w").close()')
+        opencode_account.refresh(settings, families=('antigravity',), environ=self.env, force=True, agy_command=command)
+        agy.refresh(settings, environ=self.env, command=command, paused=True)
+        agy.read_usage(environ=self.env, command=command)
+        self.assertFalse(marker.exists())
+        self.assertEqual(before, opencode_account._store(settings).read_bytes())
 
     def fake(self, body):
         path = self.root / 'fake'

@@ -1874,6 +1874,11 @@ class MovingClockTest(unittest.TestCase):
 class AgyStore:
     """A proved `agy` login in the real local account store at the fixed clock."""
     def agy_home(self):
+        from tests.runtime.test_readers import enable_agy
+        self.grant = enable_agy(self.root)
+        env = mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.root / ".local/state"))
+        env.start()
+        self.addCleanup(env.stop)
         patch = mock.patch("time.time", return_value=NOW)
         patch.start()
         self.addCleanup(patch.stop)
@@ -2318,6 +2323,15 @@ class AntigravityQuotaTest(AgyStore, unittest.TestCase):
         source = routing_observations.LocalSource(self.root / "router.json") if source is None else source
         request = dict(v=2, work_kind="implementation", task=dict(TASK), models=AG_QUOTA_MODELS)
         return select(request, state_dir=self.root, source=source, fetch=Fetch(AG_QUOTA_BODY), now=NOW)
+
+    def test_disabled_cached_agy_cannot_win(self):
+        self.assertEqual(self.prove(), "stored")
+        self.assertEqual(self.run_select()["state"], "selected")
+        self.grant.unlink()
+        self.assertNotEqual(self.run_select()["state"], "selected")
+        picked = council.pick(dict(v=1, count=1, models=AG_QUOTA_MODELS), state_dir=self.root,
+                              fetch=Fetch(AG_QUOTA_BODY), now=NOW)
+        self.assertEqual(picked["seats"], [])
 
     def test_antigravity_group_pause_reports_retry(self):
         self.assertEqual(self.prove(), "stored")
