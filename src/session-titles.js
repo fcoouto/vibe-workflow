@@ -265,15 +265,32 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     entry.last = title
   }
 
+  function patchArtifacts(files) {
+    if (!Array.isArray(files)) return
+    let spec
+    const plans = []
+    for (const item of files) {
+      const file = item?.file
+      if (item?.status !== "added" || typeof file !== "string" || !ARTIFACT.test(file) || !filePath(file)) continue
+      // Classify relative paths before doing any session or checkout reads.
+      const found = artifact(`/${file}`)
+      if (found.kind === "spec") spec = { file, ...found }
+      else plans.push({ file, ...found })
+    }
+    if (!spec) return plans.at(-1)
+    const plan = plans.findLast((p) => p.top === spec.top && p.slug === spec.slug)
+    return { file: spec.file, plan: plan?.file }
+  }
+
   // A spec or plan write. A child's write binds its root; the bind runs on the root's queue so it cannot race the root's
   // own evaluation. `directory` is the folder of the session that wrote, which a relative path resolves against.
-  async function route(sessionID, path, admitted) {
+  async function route(sessionID, path, admitted, plan) {
     if (!await on() || !current(sessionID, admitted)) return
     const info = await read(sessionID)
     const directory = info?.location?.directory
     if (typeof directory !== "string") return
     if (typeof info.parentID !== "string") {
-      if (await owns(info) === true) await bind(sessionID, path, directory, admitted, info)
+      if (await owns(info) === true) await bind(sessionID, path, directory, admitted, info, plan)
       return
     }
     const root = await rootOf(sessionID)
@@ -288,16 +305,17 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (!current(sessionID, admitted)) return
       const fresh = await read(root)
       if (await owns(fresh) === true && current(sessionID, admitted) && current(root, before)) {
-        return bind(root, path, directory, before, fresh)
+        return bind(root, path, directory, before, fresh, plan)
       }
     }, before)
   }
 
-  async function bind(sessionID, path, directory, admitted, known) {
+  async function bind(sessionID, path, directory, admitted, known, plan) {
     const absolute = resolve(directory, path), found = artifact(absolute)
     if (!found) return
     const top = await realpath(found.top).catch(() => found.top)
-    const file = top + absolute.slice(found.top.length)
+    const canonical = (absolutePath) => top + absolutePath.slice(found.top.length)
+    const file = canonical(absolute)
     await load(sessionID, admitted, known)
     const held = sessions.get(sessionID)?.task
     // The task's first plan, with the spec's topic, written in another checkout of the same repository, moves the task
@@ -322,6 +340,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       early = ours && (Boolean(held) || title.startsWith(`${MARK}▰▰▰▰▰ `))
     } else if (found.kind === "plan" && entry.task.top === top) entry.task.plan = file
     else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, remembered: null, seen: null }
+    if (plan && entry.task.top === top) entry.task.plan = canonical(resolve(directory, plan))
     keep(sessionID, entry)
     await save(sessionID, entry, admitted)
     // Queued, not awaited: this runs on the session's own queue, which is busy with this bind.
@@ -846,6 +865,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             !shells.has(metadata.shellID)) track(metadata.shellID, event.sessionID)
         if (event.tool === "write") {
           if (typeof input?.path === "string" && ARTIFACT.test(input.path)) await enqueue(event.sessionID, (admitted) => route(event.sessionID, input.path, admitted))
+        } else if (event.tool === "patch") {
+          const added = patchArtifacts(metadata?.files)
+          if (added) await enqueue(event.sessionID, (admitted) => route(event.sessionID, added.file, admitted, added.plan))
         } else if (SHELLS.has(event.tool) && typeof input?.command === "string" &&
           classify(input.command).some(({ kind }) => RECORDING.has(kind))) {
           await enqueue(event.sessionID, (admitted) => record(event.sessionID, admitted))
