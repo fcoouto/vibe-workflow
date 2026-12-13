@@ -68,7 +68,7 @@ def fold(items):
         routes.append(dict(group[0][1], route=f'{PATH}:{base}', model=base, model_id=base, family=None,
                            variants=[effort for effort in routing.EFFORTS if effort in variants],
                            context_limit=None if None in limits else min(limits), released=0, demand=None,
-                           targets=targets, members=list(dict.fromkeys(item['model'] for _, item in group))))
+                           targets=targets, members=list(dict.fromkeys(targets.values()))))
     return routes
 
 

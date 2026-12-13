@@ -9,6 +9,7 @@ import {
   createAgySubagent,
   findAgy,
   groupOf,
+  hostAction,
   parseAgyModelsOutput,
   parseModelRef,
   readOnlyAllows,
@@ -167,6 +168,28 @@ test("parseModelRef and groupOf normalize refs and map quota groups", () => {
   assert.equal(findAgy({ PATH: "/usr/bin", VCW_TEST_HOME: "/tmp/x" }), null)
 })
 
+test("malformed AGY refs never silently dispatch the default model or effort", async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  for (const model of ["bird#unknown", "bird#low#high", "bird#", "agy-acp/", "other/bird", "bird-low#high"]) {
+    const result = await runner.run({ prompt: "read", model }, { directory, sessionID: "parent" })
+    assert.equal(result.error, "invalid_model", model)
+  }
+  const conflict = await runner.run({ prompt: "read", model: "bird#low", effort: "high" }, { directory, sessionID: "parent" })
+  assert.equal(conflict.error, "invalid_model")
+  await assert.rejects(readFile(log), { code: "ENOENT" })
+})
+
+test("forwarded file permissions refuse linked targets and linked ancestors", async (t) => {
+  const { directory } = await fakeCommand(t)
+  await symlink("/", join(directory, "outside"))
+  await symlink(".env", join(directory, "file"))
+  for (const path of ["outside/new", "outside/../new", "file"]) {
+    assert.equal(hostAction({ kind: "edit", rawInput: { Path: path } }, directory, directory), null, path)
+  }
+})
+
 test("readOnlyAllows permits normal reads and denies writes, subagents, unknown tools, and sensitive paths", () => {
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read src/index.js" }), true)
   assert.equal(readOnlyAllows({ kind: "search", name: "grep_search", title: "Search routes" }), true)
@@ -207,11 +230,12 @@ test("plugin passes raw file targets to host permissions and denies without a ho
   const context = { sessionID: "parent", agent: "build", messageID: "msg", id: "call" }
   for (const available of [true, false]) {
     const calls = []
+    let location = { directory }
     const tools = new Map()
     const cleanup = await plugin.setup({
       location: { directory }, options: { agy_acp_command: command, state_dir: directory },
       tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
-      skill: { transform: async () => {} }, session: { hook: async () => {} },
+      skill: { transform: async () => {} }, session: { hook: async () => {}, get: async () => ({ location }) },
       permission: available ? { assert: async (request) => {
         calls.push(request)
         if (request.resources.includes("src/app.js") || request.action === "shell") throw new Error("denied")
@@ -237,6 +261,8 @@ test("plugin passes raw file targets to host permissions and denies without a ho
     assert.equal(JSON.parse((await run({ read_only: true })).reply).read.optionId, "reject_once")
     assert.equal((await run({ cwd: join(directory, "outside") })).error, "invalid_cwd")
     assert.equal((await run({ cwd: "/" })).error, "invalid_cwd")
+    location = undefined
+    assert.equal((await run()).error, "invalid_session")
   }
 })
 

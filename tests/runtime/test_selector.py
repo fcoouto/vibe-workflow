@@ -562,6 +562,35 @@ class SelectionTest(unittest.TestCase):
             self.assertIsNone(self.included(["opencode-go/org/alias"], ["opencode-go/org/alias"], models=models)["route"])
         self.assertEqual(len(self.fetch.calls), 1)
 
+    def test_inclusion_keeps_distinct_organizations_separate(self):
+        ident = self.models[2]["id"]
+        rows = [model("opencode-go", org + "/" + ident) for org in ("first", "second")]
+        ref = "opencode-go/first/" + ident
+        self.assertIsNone(self.included([ref], [ref], models=rows)["route"])
+        self.assertEqual(self.included([ident], models=rows)["reason"], "ambiguous_model")
+
+    def test_failed_provider_ref_does_not_exclude_a_namespaced_copy(self):
+        native = self.models[2]
+        ref = "openai/" + native["id"]
+        rows = [native, model("opencode-go", ref)]
+        answer = self.included([native["id"]], [ref], models=rows)
+        self.assertEqual(answer["state"], "selected", answer)
+        self.assertEqual(answer["route"]["provider"], "opencode-go")
+        # Discovery can lose the failed subscription before the next request.
+        answer = self.included([native["id"]], [ref], models=rows[1:])
+        self.assertEqual(answer["state"], "selected", answer)
+        self.assertEqual(answer["unmatched"], [ref])
+
+    def test_concrete_agy_id_keeps_its_effort_after_folding(self):
+        ident = self.models[0]["id"]
+        for rows in ([model("agy-acp", ident)], ag_models(ident + "-low", ident + "-high")):
+            with self.subTest(rows=rows):
+                ref = "agy-acp/" + ident + "-low"
+                answer = self.included([ref], models=rows)
+                self.assertEqual(answer["state"], "selected", answer)
+                self.assertEqual(answer["route"]["effort"], "low")
+                self.assertEqual(self.included([ref + "#high"], models=rows)["reason"], "unsupported_effort")
+
     def test_inclusion_does_not_guess_versions_labs_or_partial_names(self):
         versions = [model("openai", f"bright-{n}-bird") for n in range(1, 7)]
         self.source.exhausted.add(PATHS[1])
@@ -1552,6 +1581,12 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(sorted(entry["route"] for entry in result["excluded"] if entry["reason"] == "account_changed"),
                          sorted([CHATGPT_ROUTE, TERRA_ROUTE]))  # each alias of the lost binding, once
         self.assertEqual(len(source.billed), 3 + 2 + 3 + 1)  # eligibility, scopes, confirmation, then Claude alone
+        # A rotation between the last billing read and its quota read invalidates the same binding.
+        source = Hinted(hints)
+        source.quota_for_billing = lambda item, now, fact: "billing_unverified" if (
+            item["route"] == TERRA_ROUTE and source.seen[TERRA_ROUTE] > 1) else None
+        result = self.select(source, models=models, raw=raw)
+        self.assertEqual((result["route"]["route"], result["alternatives"]), (CLAUDE_ROUTE, []))
 
     def test_an_invalidated_binding_is_its_scope_and_original_marker(self):
         # After the scope recheck, sol and terra still carry the old ChatGPT marker and nova a newer one of the same

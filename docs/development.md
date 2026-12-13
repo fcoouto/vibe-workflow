@@ -485,7 +485,8 @@ The user takes precedence. Pass the original names or IDs, adding `provider/` an
 specified. A name can reach any subscription carrying that identity. The optional list takes 1–256
 nonblank entries of at most 256 printable characters each. Use the union, then apply exclusions.
 
-Matching uses discovered names, IDs and catalog keys. A versionless shorthand must identify one model
+Matching uses discovered names, IDs and catalog keys. A concrete AGY ID retains its effort suffix.
+Provider-qualified IDs keep their namespace. A versionless shorthand must identify one model
 across the whole catalog, including exhausted routes. Ask which model the user meant on `ambiguous_model`;
 `candidates` lists up to five choices. `model_not_found` and `unsupported_effort` distinguish missing names
 from missing variants. `unmatched_included` reports entries with no match, including unsupported efforts.
@@ -925,11 +926,14 @@ native `google-ai-plan` connection.
   0% remaining with a future reset, or when `agy_subagent` records a live ACP quota pause
   (`--agy-limit`), until a fresh reading confirms recovery or the reset passes. A bucket without
   a reset can prove sign-in but cannot clear a pause. Conflicting readings cannot clear it either.
+  A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the
+  group pause write attempt before reporting the quota failure.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
 - `agy_subagent` checks OpenCode's `subagent` permission before launch. The working directory must
-  be the parent session directory or a descendant. For requests AGY forwards, OpenCode checks
+  be the parent session directory or a descendant. A missing session directory blocks delegation.
+  Forwarded file requests cannot traverse symlinks. For requests AGY forwards, OpenCode checks
   `read`, `edit` or `shell` against the paths or command text. This does not run OpenCode's
   native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
   edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:

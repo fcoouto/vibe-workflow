@@ -68,17 +68,21 @@ def _key(route, catalog):
     return scores.normalize(route['model_id'] or route['model'])
 
 
-def excluded(item, key, entries):
+def _excluded(item, key, entries):
     """True when an excluded_models entry names this route: its bare model name, its catalog key or its route name
     exactly, or its provider/model with any #variant dropped from the entry. A folded route also answers to every
     concrete id folded into it."""
     names = (item['model'], *antigravity.concrete(item))
     pairs = [f"{item['provider']}/{name}" for name in names]
-    return any(entry in (*names, key, item['route']) or entry.split('#', 1)[0] in pairs for entry in entries)
-
-
-def _constrained(item, key, constraints):
-    return excluded(item, key, constraints.get('excluded_models', []))
+    for entry in entries:
+        if entry.split('#', 1)[0] in pairs or entry in (key, item['route']):
+            return True
+        if entry in names:
+            # A failed provider can disappear from discovery before reselection.
+            if '/' not in entry or not any(rule['provider'] == entry.partition('/')[0]
+                                           for rule in routing_paths.load_rules()['paths']):
+                return True
+    return False
 
 
 def _model_name(text):
@@ -94,9 +98,11 @@ def _inclusions(models, routed, keys, entries, cache):
         route, provider = item['route'], item['provider']
         key = keys[route]
         creator = _fixed(item['path'], item['model_id']) or _creator(cache, key)
-        owners[route] = creator
-        if creator:
-            creators.setdefault(key, set()).add(creator)
+        namespace = (item['model_id'] or item['model']).rpartition('/')[0]
+        owner = namespace.casefold() or creator
+        owners[route] = owner
+        if owner:
+            creators.setdefault(key, set()).add(owner)
         ids = (item['model'], *antigravity.concrete(item))
         aliases = (*ids, key, *(labels.get((provider, ident)) for ident in ids))
         names[route] = {_model_name(name) for name in aliases if name}
@@ -126,8 +132,15 @@ def _inclusions(models, routed, keys, entries, cache):
             choices[ident] = min(pair, choices.get(ident, pair))
         if len(choices) > 1:
             return {}, dict(reason='ambiguous_model', candidates=sorted(choices.values())[:5])
+        concrete = next((variant for item in matches for variant, target in item.get('targets', {}).items()
+                         if variant and _model_name(target) == query), None)
+        if concrete and effort and concrete != effort:
+            missing.append(entry)
+            unsupported = True
+            continue
+        effort = effort or concrete
         supported = False
-        for item in scope:
+        for item in matches if provider else scope:
             if identity(item) not in choices or effort and effort not in item['variants']:
                 continue
             supported = True
@@ -251,6 +264,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     now = pool['now'] = int(time.time()) if fixed is None else fixed
     # One route-to-key map per request, read after acquisition, serves both the exclusion filter and `unmatched`.
     routed = pool['routed'] = list(unique.values())
+    exclusions = constraints.get('excluded_models', [])
     catalog = native_catalog.stored(anchor, 'claude-code') if any(r['path'] == CLAUDE for r in routed) else None
     allkeys = pool['allkeys'] = {item['route']: _key(item, catalog) for item in routed}
     if seen is not None:
@@ -270,7 +284,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         if 'reason' in details:
             return dict(pool, reason=details.pop('reason'))
         allowed = {route: efforts for route, efforts in allowed.items()
-                   if not _constrained(unique[route], allkeys[route], constraints)}
+                   if not _excluded(unique[route], allkeys[route], exclusions)}
         if not allowed:
             return dict(pool, reason='no_recommendation')
         kept, paused, excluded = ([item for item in rows if item['route'] in allowed]
@@ -307,7 +321,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         elif item['context_limit'] is not None and item['context_limit'] < tokens:
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='context_limit'))
-        elif not allowed and _constrained(item, key, constraints):
+        elif not allowed and _excluded(item, key, exclusions):
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
@@ -330,7 +344,7 @@ def _unmatched(routed, keys, entries):
     """Entries (request order, no duplicates) that name no route, whatever its eligibility, quota or score.
     `keys` maps each route name to its catalog key."""
     return [entry for entry in dict.fromkeys(entries)
-            if not any(excluded(item, keys[item['route']], [entry]) for item in routed)]
+            if not any(_excluded(item, keys[item['route']], [entry]) for item in routed)]
 
 
 def _catalog_or_none(state_dir):
@@ -375,7 +389,10 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
             continue
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
         fact = subscription_billing.fact(pool['source'], item, current)
-        if subscription_billing.marker(fact, item, current) != item['account_marker']:
+        changed = subscription_billing.marker(fact, item, current) != item['account_marker']
+        problem = None if changed else routing_observations.rechecked_problem(
+            pool['source'], item, current, fact, required=item['route'] in pool.get('rechecked', ()))
+        if changed or problem == 'billing_unverified':
             pool['excluded'].append(dict(route=item['route'], reason='account_changed'))
             if binding_wide:
                 lost.add(binding)
@@ -385,8 +402,7 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
                                             for candidate in stale)
                     chosen = [candidate for candidate in chosen if candidate not in stale]
                     found = bool(qualifies and any(qualifies(candidate) for candidate in chosen))
-        elif problem := routing_observations.rechecked_problem(pool['source'], item, current, fact,
-                                                               required=item['route'] in pool.get('rechecked', ())):
+        elif problem:
             pool['excluded'].append(dict(route=item['route'], reason=problem))
         elif len(chosen) < limit:
             chosen.append(item)

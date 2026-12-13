@@ -116,6 +116,26 @@ class AgyTest(unittest.TestCase):
                          'quota_exhausted')
         self.assertIsNone(opencode_account.quota_problem(self.root / 'router.json', self.candidate('gemini-4-neon'), NOW))
 
+    def test_partial_reads_cannot_clear_a_different_exhausted_window(self):
+        settings = self.root / 'router.json'
+        drained = copy.deepcopy(SAMPLE)
+        for bucket in drained['command']['data']['groups'][0]['buckets']:
+            if bucket['window'] == '5h':
+                bucket['remaining_fraction'] = 0
+        self.assertEqual(self.prove(drained), 'stored')
+        weekly = copy.deepcopy(SAMPLE)
+        del weekly['command']['data']['groups'][0]['buckets'][1:]
+        command = self.fake('print(' + repr(json.dumps(weekly)) + ')')
+        with mock.patch('time.time', return_value=NOW + 65):
+            self.assertEqual(agy.refresh(settings, environ=self.env, command=command, paused=True), 'stored')
+        for at in (NOW + 65, NOW + 1000):
+            if at > NOW + 65:
+                self.assertEqual(self.prove(weekly, force=True, at=at), 'stored')
+            for candidate in (self.candidate(), self.candidate('gemini-4-neon')):
+                self.assertEqual(opencode_account.quota_problem(settings, candidate, at), 'quota_exhausted')
+        self.assertEqual(self.prove(force=True, at=NOW + 1005), 'stored')
+        self.assertIsNone(opencode_account.quota_problem(settings, self.candidate(), NOW + 1005))
+
     def test_live_limit_mark_gates_group_and_fresh_refresh_clears_it(self):
         self.assertEqual(self.prove(), 'stored')
         marked = agy.record_limit(self.root / 'router.json', group='gemini-pro',

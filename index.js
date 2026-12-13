@@ -134,7 +134,7 @@ const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", 
   risk: ["reversible", "shared", "critical"] }
 
 const belowLevelAdvice = (level) => [`below_level_${level}`,
-  `vibe-workflow: Smart Router could not confirm a level ${level} match for this request and recommended the strongest available; excluded models may be the cause. Tell your human partner.`]
+  `vibe-workflow: Smart Router could not confirm a level ${level} match for the selected model. Tell your human partner.`]
 const sameLabAdvice = ["same_lab_review",
   "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
 // A selected pick without below_level ends the session's failure notices; below-level and same-lab notices last the session.
@@ -224,7 +224,7 @@ const agySubagentInput = {
   properties: {
     prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
     model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
-    effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Optional thinking level override." },
+    effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Thinking level when the model ref omits it." },
     read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
     cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
     session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
@@ -407,9 +407,11 @@ export default {
           const raw = await ctx.model.list()
           const list = Array.isArray(raw) ? raw : raw?.data
           return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-            && text(m.id) && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+            && m.providerID !== AGY_PROVIDER && text(m.id) && !m.id.includes("#")
+            && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
             model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
-            variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id).filter(text).slice(0, 32),
+            variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
+              .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
             // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
             context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
               : Math.floor(m.time.released / 1000) }))
@@ -783,13 +785,13 @@ export default {
         const check = hostAction(toolCall, directory, cwd)
         if (!check) return false
         await assert(check)
-        return true
+        return check.action === "shell" || !!hostAction(toolCall, directory, cwd)
       },
       onQuotaError: async ({ group }) => {
         if (closed) return
         if ((await inspectRouter()).state !== "on" || closed) return
         if (group === "claude" || group === "gemini-pro") {
-          runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group },
+          await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group },
             { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
         }
       },
@@ -806,18 +808,14 @@ export default {
       description: agySubagentDescription,
       input: agySubagentInput,
       execute: async (request, context = {}) => {
-        let dir = directory
-        if (typeof context.sessionID === "string") {
-          try {
-            const info = await ctx.session?.get?.({ sessionID: context.sessionID })
-            if (typeof info?.location?.directory === "string" && isAbsolute(info.location.directory)) {
-              dir = info.location.directory
-            }
-          } catch {}
-        }
         const { sessionID, agent, messageID, id, signal } = context
-        if (!sessionID || typeof ctx.permission?.assert !== "function") {
+        if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
           return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
+        }
+        let dir
+        try { dir = (await ctx.session.get({ sessionID }))?.location?.directory } catch {}
+        if (typeof dir !== "string" || !isAbsolute(dir)) {
+          return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
         }
         const assert = (check) => ctx.permission.assert({
           sessionID, agent, source: { type: "tool", messageID, id }, ...check,

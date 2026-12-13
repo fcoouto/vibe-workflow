@@ -495,7 +495,7 @@ test("below-level answers get one notice per session and level", async () => {
     route: { provider: "invented", model: "invented", effort: "high" }, admission: false, reservation: false, spend_permit: false })
   const normal = JSON.stringify({ state: "selected", reason: null, route: { provider: "invented", model: "invented", effort: "high" },
     admission: false, reservation: false, spend_permit: false })
-  const message = (level) => `vibe-workflow: Smart Router could not confirm a level ${level} match for this request and recommended the strongest available; excluded models may be the cause. Tell your human partner.`
+  const message = (level) => `vibe-workflow: Smart Router could not confirm a level ${level} match for the selected model. Tell your human partner.`
   const execute = async (id) => JSON.parse((await f.execute(undefined, id)).content)
   try {
     await writeFile(answerFile, below(3))
@@ -3036,14 +3036,42 @@ test("only google-ai-plan models reach the selector, never pay-per-use google mo
 
 test("models() drops plain google models and merges local agy-acp models", async () => {
   const f = await fixture(selected, listed(
+    info({ id: "host-only", providerID: "agy-acp" }),
+    info({ id: "invalid#low" }),
     info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google" }),
-    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan" })),
-  { options: { agy_models_command: ["python3", "-c", `print("gemini-4-neon-high\\tGemini (High)")`] } })
+    info({ id: "gemini-4-neon", modelID: "gemini-4-neon", providerID: "google-ai-plan",
+      variants: [{ id: "high" }, { id: "low#high" }] })),
+  { options: { agy_models_command: ["python3", "-c", `print("bad#low\\ngemini-4-neon-high\\tGemini (High)")`] } })
   try {
     await f.execute()
     const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
     assert.deepEqual(models.map((m) => [m.provider, m.id]), [["google-ai-plan", "gemini-4-neon"], ["agy-acp", "gemini-4-neon"]])
+    assert.deepEqual(models[0].variants, ["high"])
     assert.deepEqual(Object.keys(models[1]).sort(), Object.keys(models[0]).sort())
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("an AGY quota failure waits for its group pause before returning", async () => {
+  const acp = `import sys,json
+for line in sys.stdin:
+    msg = json.loads(line)
+    reply = dict(jsonrpc="2.0", id=msg.get("id"), result=dict(protocolVersion=1, sessionId="one"))
+    if msg.get("method") == "session/prompt":
+        del reply["result"]
+        reply["error"] = dict(code=429, message="RESOURCE_EXHAUSTED: quota exceeded")
+    print(json.dumps(reply), flush=True)`
+  const f = await fixture(`import json,sys
+from pathlib import Path
+if "--agy-limit" in sys.argv:
+    Path("marked").write_text(json.load(sys.stdin)["group"])
+`, listed(), { options: { agy_acp_command: ["python3", "-c", acp] },
+    permission: { assert: async () => {} },
+    session: { hook: async () => {}, get: async () => ({ location: { directory: f.root } }) } })
+  try {
+    const answer = await f.h.tools.get("agy_subagent").execute({ prompt: "review", model: "gemini-bird" },
+      { sessionID: "parent" })
+    assert.equal(JSON.parse(answer.content).status, "quota_exhausted")
+    assert.equal(await readFile(join(f.root, "marked"), "utf8"), "gemini-pro")
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

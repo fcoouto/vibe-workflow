@@ -1,6 +1,6 @@
 // Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
 import { spawn } from "node:child_process"
-import { accessSync, constants, realpathSync, statSync } from "node:fs"
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, normalize, relative, resolve } from "node:path"
 
 export const PROVIDER = "agy-acp"
@@ -64,16 +64,18 @@ export function splitAgyModel(id) {
 }
 
 export function parseModelRef(model, explicitEffort = null) {
-  if (typeof model !== "string" || !model.trim()) return { base: null, effort: explicitEffort ?? null }
+  if (explicitEffort !== null && !EFFORTS.includes(explicitEffort)) return null
+  if (model === undefined) return { base: null, effort: explicitEffort }
+  if (typeof model !== "string") return null
   let raw = model.trim()
   if (raw.startsWith(`${PROVIDER}/`)) raw = raw.slice(PROVIDER.length + 1)
-  const hash = raw.indexOf("#")
-  const tagEffort = hash >= 0 ? raw.slice(hash + 1) || null : null
-  const name = hash >= 0 ? raw.slice(0, hash) : raw
+  const [name, tag, extra] = raw.split("#")
+  if (extra !== undefined || /[\s/]/.test(name) || (tag !== undefined && !EFFORTS.includes(tag))) return null
   const split = splitAgyModel(name)
-  const base = split?.base ?? (name || null)
-  const effort = explicitEffort ?? tagEffort ?? split?.effort ?? null
-  return { base, effort: effort && EFFORTS.includes(effort) ? effort : null }
+  if (!split) return null
+  const effort = explicitEffort ?? tag ?? split.effort
+  if ((tag && tag !== effort) || (split.effort && split.effort !== effort)) return null
+  return { base: split.base, effort }
 }
 
 export function groupOf(base) {
@@ -90,7 +92,7 @@ export function parseAgyModelsOutput(stdout) {
     const line = rawLine.trim()
     if (!line) continue
     const [id, rawName] = line.split("\t")
-    if (!id || /\s/.test(id) || id.length > 256) continue
+    if (!id || /[\s#/]/.test(id) || id.length > 256) continue
     const split = splitAgyModel(id)
     if (!split) continue
     const display = (rawName ?? "").replace(/\s*\([^()]*\)\s*$/, "").trim() || split.base
@@ -215,8 +217,19 @@ export function hostAction(toolCall, directory, cwd) {
   const resources = new Set()
   for (const path of toolPaths(toolCall)) {
     const absolute = resolve(cwd, path)
-    if (!inside(directory, absolute)) return null
-    resources.add(relative(directory, absolute) || ".")
+    if (!inside(directory, absolute) || path.split("/").includes("..")) return null
+    const local = relative(directory, absolute) || "."
+    // New files may not exist yet. Refuse even dangling links in existing components.
+    let target = directory
+    for (const part of local.split("/")) {
+      target = join(target, part)
+      try {
+        const info = lstatSync(target, { throwIfNoEntry: false })
+        if (!info) break
+        if (info.isSymbolicLink()) return null
+      } catch { return null }
+    }
+    resources.add(local)
   }
   return resources.size ? { action, resources: [...resources] } : null
 }
@@ -521,7 +534,9 @@ export function createAgySubagent({
       } catch { return { status: "error", error: "invalid_cwd" } }
     }
     const readOnly = input?.read_only === true
-    const { base, effort } = parseModelRef(input?.model, input?.effort ?? null)
+    const parsed = parseModelRef(input?.model, input?.effort ?? null)
+    if (!parsed) return { status: "error", error: "invalid_model" }
+    const { base, effort } = parsed
     const modelRef = base ? `${PROVIDER}/${base}${effort ? `#${effort}` : ""}` : null
     const worker = workerFor(readOnly)
     if (!worker) return { status: "unavailable", error: "agy_unavailable", model_ref: modelRef }

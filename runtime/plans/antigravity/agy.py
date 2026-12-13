@@ -58,7 +58,7 @@ def parse_usage(answer, started, received):
 
     `proven` is True only when `status == 'SUCCESS'`, `usage.total_tokens == 0`, `command.name == 'usage'`,
     and at least one recognized quota bucket carried a valid fraction in `[0, 1]`. `meters` holds only
-    unambiguous buckets with a valid future reset time. `exhausted` maps a group to its reset timestamp
+    unambiguous buckets with a valid future reset time. `exhausted` maps a group and window to its reset timestamp
     when an unambiguous bucket in that group has `remaining_fraction <= 0` and a future reset.
     `confirmed` contains only groups whose reported windows all have unambiguous positive quota."""
     if type(answer) is not dict or answer.get('status') != 'SUCCESS':
@@ -107,8 +107,7 @@ def parse_usage(answer, started, received):
                            duration=duration, discrete=True)
         if claim[0] >= 100:
             confirmed.discard(group_name)
-            prev = exhausted.get(group_name)
-            exhausted[group_name] = claim[1] if prev is None else max(prev, claim[1])
+            exhausted[key] = claim[1]
     return proven, meters, exhausted, confirmed
 
 
@@ -173,9 +172,19 @@ def _bound(usage, record):
 
 def usage_record(record, *, started, finished, meters, exhausted=None, previous=None):
     """Build a stored `antigravity_usage` record bound to `record`."""
-    prev_ranking = previous.get('ranking') if type(previous) is dict else None
+    previous = previous or {}
+    prev_ranking = previous.get('ranking')
+    # Ranking snapshots expire independently. Only a newer reading of the same window proves recovery.
+    pauses = dict(exhausted or {})
+    prior = previous.get('exhausted')
+    if type(prior) is dict:
+        last = previous.get('finished')
+        for key, until in prior.items():
+            if type(until) is int and finished < until <= finished + MAX_PAUSE and (
+                    key not in meters or type(last) is not int or started <= last):
+                pauses[key] = max(until, pauses.get(key, 0))
     change = dict(key=record['key'], generation=record['generation'], started=started, finished=finished,
-                  ok=True, reset=None, ranking=prev_ranking, exhausted=dict(exhausted or {}))
+                  ok=True, reset=None, ranking=prev_ranking, exhausted=pauses)
     if meters:
         first = next(iter(meters.values()))
         change.update(started=max(started, first['earliest']),
@@ -206,12 +215,10 @@ def gate(part, record, candidate, now, *, earliest=False):
     for meter in meters(usage, record, candidate, now).values():
         if meter['used_percent'] >= 100 and now < meter['reset_at'] <= now + MAX_PAUSE:
             resets.append(meter['reset_at'])
-    if usage is not None and usage.get('ok') is True and type(usage.get('started')) is int \
-            and 0 <= now - usage['started'] < storage.FRESH_SECONDS:
-        ex_map = usage.get('exhausted') if type(usage.get('exhausted')) is dict else {}
-        until = ex_map.get(group)
-        if type(until) is int and now < until <= now + MAX_PAUSE:
-            resets.append(until)
+    if usage and type(usage.get('exhausted')) is dict:
+        for key, until in usage['exhausted'].items():
+            if key.partition(':')[0] == group and type(until) is int and now < until <= now + MAX_PAUSE:
+                resets.append(until)
     limit = _bound(part.get(LIMIT_FIELD), record)
     if limit is not None:
         marks = limit.get('groups') if type(limit.get('groups')) is dict else {}
@@ -261,14 +268,14 @@ def record_limit(settings_path, *, group, observed_at_ms, retry_after_seconds=No
         return dict(state='failed')
 
 
-def _keep_marks(limit, confirmed, exhausted, read_started):
+def _keep_marks(limit, confirmed, read_started):
     """Keep live pause marks unless a read that started after the mark confirmed the group has quota."""
     if not limit or type(limit.get('groups')) is not dict:
         return None
     kept = {}
     for grp, entry in limit['groups'].items():
         marked_at = entry.get('marked_at') if type(entry) is dict else None
-        cleared = grp in confirmed and grp not in exhausted and (marked_at is None or read_started > marked_at)
+        cleared = grp in confirmed and (marked_at is None or read_started > marked_at)
         if not cleared:
             kept[grp] = entry
     return kept
@@ -296,7 +303,7 @@ def record_account(settings_path, held, environ, timeout, *, agy_command=None):
             change = dict(account=record, failure=None)
             change[FIELD] = usage_record(record, started=started, finished=finished, meters=found,
                                          exhausted=exhausted, previous=_bound(part.get(FIELD), record))
-            kept = _keep_marks(_bound(part.get(LIMIT_FIELD), record), confirmed, exhausted, started)
+            kept = _keep_marks(_bound(part.get(LIMIT_FIELD), record), confirmed, started)
             if kept is not None:
                 change[LIMIT_FIELD] = dict(key=key, generation=generation, groups=kept)
             return change
@@ -344,12 +351,13 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
         with storage._locked(store, block=False, lock=LOCK) as held:
             if held is None:
                 return 'busy'
-            bound, skip = {}, []
+            bound, skip, previous = {}, [], None
 
             def start(part):
+                nonlocal previous
                 now = int(time.time())
                 record = account._billable(part, now)
-                usage = _bound(part.get(FIELD), record)
+                previous = usage = _bound(part.get(FIELD), record)
                 mismatch = record is not None and candidate is not None and marker is not None and \
                     subscription_billing.marker(account._fact('antigravity', record, candidate, 'unknown'),
                                                 candidate, now) != marker
@@ -360,7 +368,8 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                     skip.append('failed')
                     raise ValueError('skipped')
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None,
-                             ok=False, reset=None, ranking=usage.get('ranking') if usage else None)
+                             ok=False, reset=None, ranking=usage.get('ranking') if usage else None,
+                             exhausted=usage.get('exhausted') if usage else None)
                 return {FIELD: dict(bound)}
             try:
                 account._transition(settings_path, 'antigravity', start)
@@ -386,15 +395,9 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                 change = dict(bound, finished=finished)
                 updates = {}
                 if proven:
-                    change['ok'] = True
-                    change['exhausted'] = dict(exhausted)
-                    if found:
-                        first = next(iter(found.values()))
-                        change.update(started=max(bound['started'], first['earliest']),
-                                      reset=min(meter['reset_at'] for meter in found.values()),
-                                      ranking=usage_balance.batch_after(bound['ranking'], earliest=first['earliest'],
-                                                                         latest=first['latest'], meters=found))
-                    kept = _keep_marks(_bound(part.get(LIMIT_FIELD), record), confirmed, exhausted, read_started)
+                    change = usage_record(record, started=read_started, finished=finished, meters=found,
+                                          exhausted=exhausted, previous=previous)
+                    kept = _keep_marks(_bound(part.get(LIMIT_FIELD), record), confirmed, read_started)
                     if kept is not None:
                         updates[LIMIT_FIELD] = dict(key=record['key'], generation=record['generation'], groups=kept)
                 updates[FIELD] = change
