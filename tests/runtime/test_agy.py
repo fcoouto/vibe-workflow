@@ -186,7 +186,7 @@ class AgyTest(unittest.TestCase):
 
     def test_unavailable_agy_refuses_and_ends_continuity(self):
         self.assertEqual(self.prove(), 'stored')
-        bad = self.fake('print("{}")')
+        bad = self.fake("""print('{"status":"UNAUTHENTICATED"}')""")
         res = opencode_account.refresh(self.root / 'router.json', families=('antigravity',), force=True,
                                        environ=self.env, agy_command=bad)
         self.assertEqual(res['state'], 'failed')
@@ -213,13 +213,19 @@ class AgyTest(unittest.TestCase):
         partial = copy.deepcopy(SAMPLE)
         groups = partial['command']['data']['groups']
         buckets = groups.pop()['buckets']
-        self.assertEqual(self.prove(partial, force=True, at=NOW + 1), 'failed')
-        self.assertIsNone(self.marker(NOW + 1))
+        empty = copy.deepcopy(partial)
         groups.append(dict(buckets=buckets[:2]))
-        self.assertEqual(self.prove(partial, force=True, at=NOW + 2), 'stored')
-        self.assertEqual(self.usage()['generation'], before)
-        self.assertEqual(opencode_account.quota_problem(self.root / 'router.json', self.candidate(), NOW + 2),
-                         'quota_exhausted')
+        for i, reply in enumerate((empty, {}, {'status': 'FAIL'}, dict(empty, usage=dict(total_tokens=1)),
+                                   dict(empty, command=dict(name='usage', data={})),
+                                   dict(empty, command=dict(name='usage', data=dict(groups=None))))):
+            with self.subTest(reply=reply):
+                at = NOW + 2 * i + 1
+                self.assertEqual(self.prove(reply, force=True, at=at), 'failed')
+                self.assertIsNone(self.marker(at))
+                self.assertEqual(self.prove(partial, force=True, at=at + 1), 'stored')
+                self.assertEqual(self.usage()['generation'], before)
+                self.assertEqual(opencode_account.quota_problem(self.root / 'router.json', self.candidate(), at + 1),
+                                 'quota_exhausted')
 
     def test_unsuccessful_background_usage_revokes_billing(self):
         self.assertEqual(self.prove(), 'stored')
@@ -227,6 +233,9 @@ class AgyTest(unittest.TestCase):
             self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, paused=True,
                                          command=self.fake("""print('{"status":"FAIL"}')""")), 'failed')
         self.assertIsNone(self.marker(NOW + 65))
+        generation = self.usage()['generation']
+        self.assertEqual(self.prove(force=True, at=NOW + 66), 'stored')
+        self.assertEqual(self.usage()['generation'], generation)
 
     def test_unreadable_quota_state_cannot_verify_a_producer(self):
         with mock.patch.object(opencode_account.observations, '_read', side_effect=ValueError):

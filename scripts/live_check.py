@@ -247,7 +247,10 @@ def run_model(project, model, env, prompt=INJECTION_PROMPT, timeout=None):
         if not isinstance(event, dict):
             continue
         if event.get("type") == "error" or "error" in event:
-            errors.append(event)
+            error = event.get("error")
+            quota = isinstance(error, dict) and (error.get("type") == "provider.quota" or
+                    str(error.get("message", "")).startswith("You've hit your weekly limit"))
+            errors.append({"type": "quota_exhausted" if quota else "run_error"})
         session, part = event.get("sessionID"), event.get("part")
         if isinstance(session, str) and session.startswith("ses") and session not in sessions:
             sessions.append(session)
@@ -370,11 +373,8 @@ def _answer(runner, project, model, env, **prompt):
 
 
 def _probe_outcome(answer, passed):
-    for event in answer.get("errors", []):
-        error = event.get("error") if isinstance(event, dict) else None
-        if isinstance(error, dict) and (error.get("type") == "provider.quota" or
-                str(error.get("message", "")).startswith("You've hit your weekly limit")):
-            return "quota_exhausted"
+    if {"type": "quota_exhausted"} in answer.get("errors", []):
+        return "quota_exhausted"
     if answer.get("errors"):
         return "run_error"
     return "delivered" if passed else "not_delivered"
@@ -595,8 +595,9 @@ def main():
         summary = check_injection()
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["recorded"] else 1
-    print(json.dumps(check(args.prompt, args.settings, args.origin, args.keep, isolated=args.isolated), indent=2, ensure_ascii=False))
-    return 0
+    result = check(args.prompt, args.settings, args.origin, args.keep, isolated=args.isolated)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 1 if any(run.get("errors") for run in result.get("runs", [])) else 0
 
 
 if __name__ == "__main__":

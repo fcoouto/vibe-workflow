@@ -345,9 +345,8 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
         original = self.openc._account(self.settings, "antigravity", int(time.time()))["generation"]
         refused = {
-            "empty reply": {},
-            "non-zero tokens": dict(status="SUCCESS", usage=dict(total_tokens=1), command=dict(name="usage", data=dict(groups=[]))),
-            "failed status": dict(status="FAIL", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[]))),
+            "signed out": dict(status="UNAUTHENTICATED"),
+            "sign-in required": dict(status="FAIL", error=dict(code="UNAUTHENTICATED")),
         }
         for name, payload in refused.items():
             with self.subTest(name=name):

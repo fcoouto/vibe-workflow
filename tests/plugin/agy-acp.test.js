@@ -96,6 +96,11 @@ for line in sys.stdin:
         if "UNRELATED_ERROR" in text:
             send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603,"message":"private detail","data":{"input":"rate limit 429"}}})
             continue
+        if "ACCESS_EXPIRED" in text:
+            if "AFTER_WORK" in text:
+                update(sessionUpdate="agent_message_chunk", content="working")
+            send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603,"message":"Access token expired: private detail"}})
+            continue
         if "QUOTA_FAIL" in text:
             if "AFTER_WORK" in text:
                 update(sessionUpdate="tool_call", toolCallId="edit", kind="edit", status="completed")
@@ -318,6 +323,22 @@ test("only quota failures before work starts can be treated as failed launches",
   assert.equal(refused.work_started, false)
   assert.doesNotMatch(JSON.stringify(refused), /RESOURCE_EXHAUSTED/)
   assert.equal(marks.length, 2)
+})
+
+test("expired access distinguishes a blocked launch from interrupted work without pausing quota", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const marks = []
+  const runner = createAgySubagent({ command, onQuotaError: (event) => marks.push(event) })
+  t.after(() => runner.close())
+  for (const started of [false, true]) {
+    const prompt = started ? "AFTER_WORK ACCESS_EXPIRED" : "ACCESS_EXPIRED"
+    const result = await runner.run({ prompt, model: "gemini-bird" }, { directory, sessionID: "parent" })
+    assert.equal(result.status, "error")
+    assert.equal(result.work_started, started)
+    assert.equal(result.error, started ? "agy_access_interrupted" : "agy_access_expired")
+    assert.doesNotMatch(JSON.stringify(result), /private detail/)
+  }
+  assert.deepEqual(marks, [])
 })
 
 test("unrelated ACP diagnostics neither leak nor pause quota", async (t) => {

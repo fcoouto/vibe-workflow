@@ -2331,13 +2331,14 @@ class AntigravityQuotaTest(AgyStore, unittest.TestCase):
         self.assertTrue(result["route"]["model"].startswith("claude-"))
 
     def test_antigravity_fallback_selection_and_council(self):
-        with mock.patch("time.time", return_value=NOW - 60):
+        # Compare both callers on the same evidence, before the 60-second live recheck is due.
+        with mock.patch("time.time", return_value=NOW - 59):
             self.assertEqual(self.prove(gemini=0, gemini_reset=None), "stored")
         source = routing_observations.LocalSource(self.root / "router.json")
         result = self.run_select(source)
         self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
                          sorted((route, "quota_exhausted") for route in GEMINI_ROUTES))
-        self.assertEqual(result["quota_retry_at"], NOW + 14340)
+        self.assertEqual(result["quota_retry_at"], NOW + 14341)
         roster = council.roster(dict(v=1, models=[AG_QUOTA_MODELS[2], AG_QUOTA_MODELS[0]]),
                                 state_dir=self.root, source=source, now=NOW)
         self.assertEqual([seat["status"] for seat in roster["seats"]], ["quota_exhausted", "ok"])

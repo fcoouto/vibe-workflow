@@ -61,15 +61,18 @@ def parse_usage(answer, started, received):
     reset or the shared fallback deadline. An elapsed reset never starts a fallback.
     `confirmed` contains only groups whose reported windows all have unambiguous positive quota."""
     if type(answer) is not dict or answer.get('status') != 'SUCCESS':
-        return False, {}, {}, set()
+        error = answer.get('error') if type(answer) is dict else None
+        signed_out = type(answer) is dict and (answer.get('status') == 'UNAUTHENTICATED' or
+                                               type(error) is dict and error.get('code') == 'UNAUTHENTICATED')
+        return False if signed_out else None, {}, {}, set()
     usage, command = answer.get('usage'), answer.get('command')
     if type(usage) is not dict or type(usage.get('total_tokens')) is not int or usage['total_tokens'] != 0 \
             or type(command) is not dict or command.get('name') != 'usage':
-        return False, {}, {}, set()
+        return None, {}, {}, set()
     data = command.get('data')
     groups = data.get('groups') if type(data) is dict else None
     if type(groups) is not list:
-        return False, {}, {}, set()
+        return None, {}, {}, set()
     # A valid usage reply with no recognized balance is inconclusive, not a sign-out.
     proven = None
     claims = {}

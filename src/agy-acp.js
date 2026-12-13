@@ -405,6 +405,8 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
       if (msg.error) {
         const err = new Error("agy_acp_error")
         err.quota = quotaFailure(msg.error)
+        err.expired = msg.error.data?.code === "ACCESS_TOKEN_EXPIRED" ||
+          (typeof msg.error.message === "string" && /^(?:access token|provider access|subscription) (?:has )?expired\b/i.test(msg.error.message))
         entry.reject(err)
       } else {
         entry.resolve(msg.result)
@@ -667,9 +669,13 @@ export function createAgySubagent({
       if (context.signal?.aborted) {
         return { status: "cancelled", stop_reason: abortReason(context.signal), session_id: sessionId, model_ref: modelRef }
       }
+      const workStarted = turn?.workStarted ?? false
+      if (error?.expired) {
+        return { status: "error", work_started: workStarted, session_id: sessionId, model_ref: modelRef,
+          error: workStarted ? "agy_access_interrupted" : "agy_access_expired" }
+      }
       if (error?.quota) {
         const group = groupOf(base)
-        const workStarted = turn?.workStarted ?? false
         if (typeof onQuotaError === "function") {
           try { await onQuotaError({ group, model: base, ...error.quota }) } catch {}
         }

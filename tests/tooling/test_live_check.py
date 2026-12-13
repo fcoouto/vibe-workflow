@@ -137,6 +137,17 @@ class IsolatedPromptTest(unittest.TestCase):
                          ("smart_router_feedback", {"pick_id": "abc"}, "{\"state\":\"recorded\"}"))
         self.assertEqual(result["runs"][0]["reply"], "done")
 
+    def test_nonzero_isolated_run_exits_unsuccessfully_without_raw_diagnostics(self):
+        output = io.StringIO()
+        event = json.dumps({"type": "error", "error": {"type": "provider.quota", "message": "private detail"}})
+        failure = subprocess.CalledProcessError(1, ["opencode"], output=event)
+        with mock.patch("sys.argv", ["live_check.py", "--isolated", "--prompt", "test"]), \
+                mock.patch.object(live_check, "prepare", return_value=Path("/clone")), \
+                mock.patch.object(live_check, "_run", side_effect=failure), contextlib.redirect_stdout(output):
+            self.assertEqual(live_check.main(), 1)
+        self.assertNotIn("private detail", output.getvalue())
+        self.assertIn("quota_exhausted", output.getvalue())
+
     def test_the_default_prompt_mode_still_uses_the_api(self):
         calls = []
 
