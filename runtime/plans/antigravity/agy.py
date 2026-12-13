@@ -70,7 +70,8 @@ def parse_usage(answer, started, received):
     groups = data.get('groups') if type(data) is dict else None
     if type(groups) is not list:
         return False, {}, {}, set()
-    proven = False
+    # A valid usage reply with no recognized balance is inconclusive, not a sign-out.
+    proven = None
     claims = {}
     for group in groups:
         buckets = group.get('buckets') if type(group) is dict else None
@@ -143,7 +144,7 @@ def _exchange(command, env, timeout):
 
 
 def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
-    """`(proven, meters, exhausted, confirmed, started, finished)`; None proof means transport failure."""
+    """`(proven, meters, exhausted, confirmed, started, finished)`; None means inconclusive evidence."""
     environ = os.environ if environ is None else environ
     started = math.floor(time.time())
     try:
@@ -402,6 +403,10 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                     kept = _keep_marks(_bound(part.get(LIMIT_FIELD), record), confirmed, read_started)
                     if kept is not None:
                         updates[LIMIT_FIELD] = dict(key=record['key'], generation=record['generation'], groups=kept)
+                elif proven is False:
+                    updates.update(account=None, identity=None, failure=dict(at=finished, reason='agy_unavailable'))
+                else:
+                    updates['account'] = dict(pending=True, generation=bound['generation'])
                 updates[FIELD] = change
                 return updates
             try:

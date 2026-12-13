@@ -85,12 +85,23 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params["sessionId"]
         text = params["prompt"][0]["text"]
+        def update(**data):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+        if "PARTIAL" in text:
+            update(sessionUpdate="agent_message_chunk", content="draft")
+            if "OVERFLOW" in text:
+                update(sessionUpdate="agent_message_chunk", content="x" * 262144)
+            send({"jsonrpc":"2.0", "id":msg_id, "result":{"stopReason": text.split()[-1]}})
+            continue
+        if "UNRELATED_ERROR" in text:
+            send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603,"message":"private detail","data":{"input":"rate limit 429"}}})
+            continue
         if "QUOTA_FAIL" in text:
+            if "AFTER_WORK" in text:
+                update(sessionUpdate="tool_call", toolCallId="edit", kind="edit", status="completed")
             send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": 429, "message": "RESOURCE_EXHAUSTED: quota exceeded"}})
             continue
         if "NO_TEXT" in text or "BLANK_TEXT" in text or "FAILED_TOOL" in text:
-            def update(**data):
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
             if "FAILED_TOOL" in text:
                 update(sessionUpdate="agent_message_chunk", content={"type":"text", "text":"I'll check the file."})
                 update(sessionUpdate="tool_call", toolCallId="cmd", kind="execute", status="in_progress")
@@ -190,6 +201,20 @@ test("forwarded file permissions refuse linked targets and linked ancestors", as
   }
 })
 
+test("forwarded file permissions require every target, including both ends of a move", async (t) => {
+  const { directory } = await fakeCommand(t)
+  const check = (kind, rawInput, locations) => hostAction({ kind, rawInput, locations }, directory, directory)
+  assert.equal(check("move", { Path: "src/a", destination: "/outside" }), null)
+  assert.equal(check("move", { Path: "src/a" }), null)
+  assert.equal(check("move", { source: "src/a", cwd: "src" }), null)
+  assert.equal(check("move", { source: "src/a", destination: [] }, [{ path: "src/b" }]), null)
+  assert.equal(check("edit", { Path: "src/a", extra: { file: "b" } }), null)
+  assert.equal(check("edit", { Files: ["src/a", null] }), null)
+  assert.equal(check("read", { Path: "src/a" }, [{}]), null)
+  assert.deepEqual(check("move", { source: "src/a", destination: "src/b" }),
+    { action: "edit", resources: ["src/a", "src/b"] })
+})
+
 test("readOnlyAllows permits normal reads and denies writes, subagents, unknown tools, and sensitive paths", () => {
   assert.equal(readOnlyAllows({ kind: "read", name: "read_file", title: "Read src/index.js" }), true)
   assert.equal(readOnlyAllows({ kind: "search", name: "grep_search", title: "Search routes" }), true)
@@ -264,6 +289,46 @@ test("plugin passes raw file targets to host permissions and denies without a ho
     location = undefined
     assert.equal((await run()).error, "invalid_session")
   }
+})
+
+test("truncated and refused replies cannot complete a review", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  for (const reason of ["max_tokens", "refusal", "OVERFLOW end_turn"]) {
+    const result = await runner.run({ prompt: `PARTIAL ${reason}`, read_only: true }, { directory, sessionID: "parent" })
+    assert.equal(result.status, "error", reason)
+    assert.equal(result.error, reason.startsWith("OVERFLOW") ? "agy_reply_too_large" : "agy_incomplete_reply")
+    assert.equal(result.stop_reason, reason.split(" ").at(-1))
+  }
+})
+
+test("only quota failures before work starts can be treated as failed launches", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const marks = []
+  const runner = createAgySubagent({ command, onQuotaError: (event) => marks.push(event) })
+  t.after(() => runner.close())
+  const run = (prompt) => runner.run({ prompt, model: "gemini-bird" }, { directory, sessionID: "parent" })
+  const interrupted = await run("AFTER_WORK QUOTA_FAIL")
+  assert.equal(interrupted.status, "error")
+  assert.equal(interrupted.error, "agy_quota_interrupted")
+  assert.equal(interrupted.work_started, true)
+  const refused = await run("QUOTA_FAIL")
+  assert.equal(refused.status, "quota_exhausted")
+  assert.equal(refused.work_started, false)
+  assert.doesNotMatch(JSON.stringify(refused), /RESOURCE_EXHAUSTED/)
+  assert.equal(marks.length, 2)
+})
+
+test("unrelated ACP diagnostics neither leak nor pause quota", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const marks = []
+  const runner = createAgySubagent({ command, onQuotaError: (event) => marks.push(event) })
+  t.after(() => runner.close())
+  const result = await runner.run({ prompt: "UNRELATED_ERROR", model: "gemini-bird" }, { directory, sessionID: "parent" })
+  assert.equal(result.status, "error")
+  assert.doesNotMatch(JSON.stringify(result), /private detail/)
+  assert.deepEqual(marks, [])
 })
 
 test("empty or interrupted reviews are not successes; only the caller resumes them", async (t) => {

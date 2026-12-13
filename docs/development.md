@@ -49,7 +49,9 @@ by one level-1 Smart Router pick on its path, reported with its paid-overflow st
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
 The user pre-authorized that pick (council `51429ec7c824_router-engine-required`). Picks are sticky: the
 record keeps the models used, so a weekly price change never swaps a working model. Each run's session is deleted afterwards
-(`--archived` only hides it). A model passes only when its reply contains all four description notes verbatim, the primary-checkout note from
+(`--archived` only hides it). A nonzero exit still supplies session IDs for ownership-checked cleanup.
+Provider errors report `run_error` or `quota_exhausted`, distinct from a missing note.
+A model passes only when its reply contains all four description notes verbatim, the primary-checkout note from
 its start through its last sentence (so a clipped description fails), and it
 made no tool call. With git workflow also on, one more prompt on the `claude-agent` path's model
 runs exactly one `git switch -c vibe-injection-probe` in the clone, a primary checkout. It passes only when
@@ -950,13 +952,17 @@ native `google-ai-plan` connection.
   (`--agy-limit`), until a fresh reading confirms recovery or the reset passes. A bucket without
   a reset can prove sign-in but cannot clear a pause. Conflicting readings cannot clear it either.
   A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the
-  group pause write attempt before reporting the quota failure.
+  group pause write attempt before reporting the quota failure. Missing balances suspend billing
+  without clearing the previous binding's pauses. Explicit sign-out ends that binding.
+  A quota error after observed work returns `agy_quota_interrupted` with `work_started: true`;
+  never replay it as a failed launch.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
 - `agy_subagent` checks OpenCode's `subagent` permission before launch. The working directory must
   be the parent session directory or a descendant. A missing session directory blocks delegation.
-  Forwarded file requests cannot traverse symlinks. For requests AGY forwards, OpenCode checks
+  Forwarded file requests cannot traverse symlinks and must identify all targets, including both
+  ends of a move. For requests AGY forwards, OpenCode checks
   `read`, `edit` or `shell` against the paths or command text. This does not run OpenCode's
   native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
   edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:
@@ -967,7 +973,8 @@ native `google-ai-plan` connection.
   for the 10-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
   manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
   or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
-  Finished runs link to Smart Router's rating reminder.
+  Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
+  Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
 
 **Not verified:**
 

@@ -205,6 +205,29 @@ class AgyTest(unittest.TestCase):
                 self.assertEqual(self.prove(force=True), 'stored')
                 self.assertEqual(opencode_account.quota_problem(settings, self.candidate(), NOW), 'quota_exhausted')
 
+    def test_empty_usage_suspends_billing_without_forgetting_an_exhausted_window(self):
+        drained = copy.deepcopy(SAMPLE)
+        drained['command']['data']['groups'][0]['buckets'][3]['remaining_fraction'] = 0
+        self.assertEqual(self.prove(drained), 'stored')
+        before = self.usage()['generation']
+        partial = copy.deepcopy(SAMPLE)
+        groups = partial['command']['data']['groups']
+        buckets = groups.pop()['buckets']
+        self.assertEqual(self.prove(partial, force=True, at=NOW + 1), 'failed')
+        self.assertIsNone(self.marker(NOW + 1))
+        groups.append(dict(buckets=buckets[:2]))
+        self.assertEqual(self.prove(partial, force=True, at=NOW + 2), 'stored')
+        self.assertEqual(self.usage()['generation'], before)
+        self.assertEqual(opencode_account.quota_problem(self.root / 'router.json', self.candidate(), NOW + 2),
+                         'quota_exhausted')
+
+    def test_unsuccessful_background_usage_revokes_billing(self):
+        self.assertEqual(self.prove(), 'stored')
+        with mock.patch('time.time', return_value=NOW + 65):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, paused=True,
+                                         command=self.fake("""print('{"status":"FAIL"}')""")), 'failed')
+        self.assertIsNone(self.marker(NOW + 65))
+
     def test_unreadable_quota_state_cannot_verify_a_producer(self):
         with mock.patch.object(opencode_account.observations, '_read', side_effect=ValueError):
             self.assertEqual(opencode_account.quota_problem(self.root / 'router.json', self.candidate(), NOW, 'prior'),
@@ -276,10 +299,11 @@ class AgyTest(unittest.TestCase):
         with mock.patch('time.time', return_value=NOW), \
                 mock.patch.object(agy, 'read_usage', return_value=(True, values, {}, {'claude', 'gemini-pro'}, NOW, NOW + 1)):
             self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env), 'stored')
+        record = opencode_account._account(self.root / 'router.json', 'antigravity', NOW)
         with mock.patch('time.time', return_value=NOW + 100), \
-                mock.patch.object(agy, 'read_usage', return_value=(False, {}, {}, set(), NOW + 100, NOW + 100)):
+                mock.patch.object(agy, 'read_usage', return_value=(None, {}, {}, set(), NOW + 100, NOW + 100)):
             self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env), 'failed')
-        record = opencode_account._account(self.root / 'router.json', 'antigravity', NOW + 100)
+        self.assertIsNone(self.marker(NOW + 100))
         self.assertEqual(set(agy.meters(self.usage(), record, self.candidate(), NOW + 99)), {'5h', '7d'})
         self.assertEqual(set(agy.meters(self.usage(), record, self.candidate(), NOW + 100)), {'7d'})
         self.assertEqual(agy.meters(self.usage(), record, self.candidate(), NOW + 900), {})

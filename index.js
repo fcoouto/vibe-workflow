@@ -789,11 +789,11 @@ export default {
         await assert(check)
         return check.action === "shell" || !!hostAction(toolCall, directory, cwd)
       },
-      onQuotaError: async ({ group }) => {
+      onQuotaError: async ({ group, retry_after_seconds }) => {
         if (closed) return
         if ((await inspectRouter()).state !== "on" || closed) return
         if (group === "claude" || group === "gemini-pro") {
-          await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group },
+          await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group, retry_after_seconds },
             { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
         }
       },

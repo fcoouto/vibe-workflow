@@ -636,6 +636,28 @@ class PathTest(unittest.TestCase):
             blocked = [item for item in summary["results"] if item.get("outcome") == "could_not_select"]
             self.assertEqual([item["path"] for item in blocked], ["openai"])
 
+    def test_nonzero_provider_exit_reports_quota_and_cleans_only_owned_sessions(self):
+        project = str(self.folder / "project")
+        event = {"type": "error", "sessionID": "ses_limit",
+                 "error": {"type": "provider.unknown", "message": "You've hit your weekly limit · private detail"}}
+        def fake_run(argv, **kwargs):
+            if argv[1] == "run":
+                raise subprocess.CalledProcessError(1, argv, output=json.dumps(event))
+            if argv[2] == "list":
+                return json.dumps([{"id": "ses_limit", "directory": project}])
+            return ""
+        with mock.patch.object(live_check, "_run", side_effect=fake_run) as run:
+            summary = self.check(runner=live_check.run_model)
+        self.assertFalse(summary["recorded"])
+        self.assertEqual({row["outcome"] for row in summary["results"]}, {"quota_exhausted"})
+        self.assertNotIn("private detail", str(summary))
+        self.assertTrue(any(call.args[0][1:4] == ["session", "delete", "ses_limit"] for call in run.call_args_list))
+
+    def test_process_failure_is_not_a_missing_note(self):
+        summary = self.check(runner=mock.Mock(side_effect=subprocess.CalledProcessError(1, ["private"])))
+        self.assertEqual({row["outcome"] for row in summary["results"]}, {"run_error"})
+        self.assertNotIn("private", str(summary))
+
     def test_an_error_event_fails_a_probe_even_when_its_reply_passes(self):
         before = self.path.read_bytes()
         error = {"type": "error", "error": {"name": "ProviderError"}}

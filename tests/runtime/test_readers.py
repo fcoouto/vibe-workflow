@@ -347,7 +347,6 @@ class ReaderTest(unittest.TestCase):
         refused = {
             "empty reply": {},
             "non-zero tokens": dict(status="SUCCESS", usage=dict(total_tokens=1), command=dict(name="usage", data=dict(groups=[]))),
-            "no recognized buckets": dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[]))),
             "failed status": dict(status="FAIL", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[]))),
         }
         for name, payload in refused.items():

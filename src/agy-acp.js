@@ -21,7 +21,7 @@ const READ_ONLY_ALLOW_KIND = /^(?:read|search|grep|find|list|glob|view|inspect|f
 const READ_ONLY_ALLOW_NAME = /^(?:read_file|view_file|view_file_outline|view_code_item|list_dir|find_by_name|grep_search|glob|search|ls|stat)$/i
 const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser|web|url)$/i
 const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
-const QUOTA_ERROR = /(?:RESOURCE_EXHAUSTED|\b429\b|quota[ _-]?exhausted|rate[ _-]?limit)/i
+const QUOTA_ERROR = /^(?:RESOURCE_EXHAUSTED|quota[ _-](?:exhausted|exceeded)|rate[ _-]limit(?:ed| exceeded)?)\b/i
 const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
 
 function absolutePath(raw) {
@@ -187,17 +187,26 @@ function selectOption(options, wantedKinds) {
 
 function toolPaths(toolCall) {
   const paths = []
-  for (const loc of Array.isArray(toolCall?.locations) ? toolCall.locations : []) {
+  if (toolCall?.locations != null && !Array.isArray(toolCall.locations)) return null
+  for (const loc of toolCall?.locations ?? []) {
     paths.push(typeof loc === "string" ? loc : loc?.path)
   }
   const input = toolCall?.rawInput
-  if (typeof input === "string") paths.push(input)
+  if (toolCall?.kind === "move") {
+    // Locations are hints, not proof of both endpoints.
+    const pair = [["source", "destination"], ["from", "to"], ["oldPath", "newPath"], ["SourcePath", "DestinationPath"]]
+      .find(keys => keys.every(key => typeof input?.[key] === "string"))
+    if (!pair || Object.keys(input).length !== 2) return null
+    paths.push(input[pair[0]], input[pair[1]])
+  } else if (typeof input === "string") paths.push(input)
   else for (const [key, value] of Object.entries(input ?? {})) {
-    if (/(?:paths?|files?|dir|directory|cwd)$/i.test(key)) {
+    if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|cwd)$/i.test(key)) {
+      if (Array.isArray(value) && !value.length) return null
       for (const path of Array.isArray(value) ? value : [value]) paths.push(path)
-    }
+    } else if (!/^(?:content|filecontent|targetcontent|replacementcontent|startline|endline|query|pattern|description|allowmultiple|overwrite)$/i.test(key)
+               || typeof value === "object") return null
   }
-  return paths.filter((path) => typeof path === "string" && path)
+  return paths.every(path => typeof path === "string" && path.trim() && !path.includes("\0")) ? paths : null
 }
 
 function inside(root, path) {
@@ -215,7 +224,7 @@ export function hostAction(toolCall, directory, cwd) {
     : ["read", "search"].includes(kind) ? "read" : null
   if (!action) return null
   const resources = new Set()
-  for (const path of toolPaths(toolCall)) {
+  for (const path of toolPaths(toolCall) ?? []) {
     const absolute = resolve(cwd, path)
     if (!inside(directory, absolute) || path.split("/").includes("..")) return null
     const local = relative(directory, absolute) || "."
@@ -231,7 +240,7 @@ export function hostAction(toolCall, directory, cwd) {
     }
     resources.add(local)
   }
-  return resources.size ? { action, resources: [...resources] } : null
+  return resources.size >= (kind === "move" ? 2 : 1) ? { action, resources: [...resources] } : null
 }
 
 function toolCallText(toolCall) {
@@ -240,7 +249,7 @@ function toolCallText(toolCall) {
   if (toolCall.rawInput !== undefined) {
     try { parts.push(typeof toolCall.rawInput === "string" ? toolCall.rawInput : JSON.stringify(toolCall.rawInput)) } catch {}
   }
-  for (const path of toolPaths(toolCall)) parts.push(path, normalize(path.replaceAll("\\", "/")))
+  for (const path of toolPaths(toolCall) ?? []) parts.push(path, normalize(path.replaceAll("\\", "/")))
   return parts.filter((value) => typeof value === "string" && value).join(" ")
 }
 
@@ -279,9 +288,12 @@ function extractChunkText(update) {
   return ""
 }
 
-function isQuotaError(error) {
-  const text = typeof error === "string" ? error : `${error?.message ?? ""} ${error?.code ?? ""} ${JSON.stringify(error?.data ?? "")}`
-  return QUOTA_ERROR.test(text)
+function quotaFailure(error) {
+  const data = error.data
+  if (error.code !== 429 && data?.code !== 429 && data?.status !== "RESOURCE_EXHAUSTED"
+      && !(typeof error.message === "string" && QUOTA_ERROR.test(error.message))) return null
+  const seconds = data?.retry_after_seconds ?? data?.retryAfterSeconds
+  return Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 8 * 86400 ? { retry_after_seconds: seconds } : {}
 }
 
 function abortReason(signal) {
@@ -357,6 +369,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         const sessionId = params?.sessionId
         const turn = listeners.get(sessionId)
         const proc = child
+        if (turn) turn.workStarted = true
         const allowed = turn && await onPermission({ ...turn.context, toolCall: params?.toolCall })
         if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
@@ -390,9 +403,8 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
       const entry = pending.get(msg.id)
       entry.cleanup()
       if (msg.error) {
-        const err = new Error(msg.error.message || "agy_acp_error")
-        err.code = msg.error.code
-        err.data = msg.error.data
+        const err = new Error("agy_acp_error")
+        err.quota = quotaFailure(msg.error)
         entry.reject(err)
       } else {
         entry.resolve(msg.result)
@@ -400,7 +412,15 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
       return
     }
     if (msg.method === "session/update" && typeof msg.params?.sessionId === "string") {
-      listeners.get(msg.params.sessionId)?.update(msg.params.update)
+      const turn = listeners.get(msg.params.sessionId)
+      if (turn) {
+        const update = msg.params.update
+        const kind = update?.sessionUpdate ?? update?.type
+        if (["tool_call", "tool_call_update", "agent_message_chunk", "agent_thought_chunk"].includes(kind)) {
+          turn.workStarted = true
+        }
+        turn.update(update)
+      }
     }
   }
 
@@ -461,9 +481,10 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     request,
     sessions,
     listen(sessionId, context, update) {
-      const turn = { context, update }
+      const turn = { context, update, workStarted: false }
       listeners.set(sessionId, turn)
-      return () => { if (listeners.get(sessionId) === turn) listeners.delete(sessionId) }
+      turn.unlisten = () => { if (listeners.get(sessionId) === turn) listeners.delete(sessionId) }
+      return turn
     },
     close() {
       closed = true
@@ -577,6 +598,7 @@ export function createAgySubagent({
       if (notes.length) effectivePrompt = `${notes.join("\n\n")}\n\n${prompt}`
     }
 
+    let turn
     try {
       await worker.ensureReady()
       if (sessionId) {
@@ -605,7 +627,7 @@ export function createAgySubagent({
       const chunks = []
       let replyBytes = 0
       let hasAnswer = false
-      const unlisten = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
+      turn = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         // AGY can end a turn right after a denied command, leaving only a progress message.
         const kind = update?.sessionUpdate ?? update?.type
         if (readOnly && (kind === "tool_call" || kind === "tool_call_update") && update.status === "failed") {
@@ -613,10 +635,9 @@ export function createAgySubagent({
         }
         const text = extractChunkText(update)
         if (!text) return
-        const bytes = Buffer.byteLength(text)
-        if (replyBytes + bytes <= MAX_REPLY_BYTES) {
+        replyBytes += Buffer.byteLength(text)
+        if (replyBytes <= MAX_REPLY_BYTES) {
           chunks.push(text)
-          replyBytes += bytes
           if (text.trim()) hasAnswer = true
         }
       })
@@ -625,10 +646,12 @@ export function createAgySubagent({
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
         }, promptTimeoutMs, context.signal)
-        const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason ?? "end_turn"
+        const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
-        if (!cancelled && !hasAnswer) {
-          return { status: "error", error: "agy_no_final_reply", session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
+        if (!cancelled && (!hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {
+          const error = replyBytes > MAX_REPLY_BYTES ? "agy_reply_too_large"
+            : stopReason !== "end_turn" ? "agy_incomplete_reply" : "agy_no_final_reply"
+          return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
         }
         return {
           status: cancelled ? "cancelled" : "completed",
@@ -638,20 +661,23 @@ export function createAgySubagent({
           reply: chunks.join(""),
         }
       } finally {
-        unlisten()
+        turn.unlisten()
       }
     } catch (error) {
       if (context.signal?.aborted) {
         return { status: "cancelled", stop_reason: abortReason(context.signal), session_id: sessionId, model_ref: modelRef }
       }
-      if (isQuotaError(error)) {
+      if (error?.quota) {
         const group = groupOf(base)
+        const workStarted = turn?.workStarted ?? false
         if (typeof onQuotaError === "function") {
-          try { await onQuotaError({ group, model: base }) } catch {}
+          try { await onQuotaError({ group, model: base, ...error.quota }) } catch {}
         }
-        return { status: "quota_exhausted", session_id: sessionId, model_ref: modelRef, error: error.message }
+        return { status: workStarted ? "error" : "quota_exhausted", work_started: workStarted,
+          session_id: sessionId, model_ref: modelRef, error: workStarted ? "agy_quota_interrupted" : "quota_exhausted" }
       }
-      return { status: "error", session_id: sessionId, model_ref: modelRef, error: error?.message ?? "agy_acp_failed" }
+      const code = error?.message?.startsWith("agy_acp_") ? error.message : "agy_acp_failed"
+      return { status: "error", session_id: sessionId, model_ref: modelRef, error: code }
     } finally {
       if (session) {
         // Release the CLI's per-session process; only the owner may load its history again.

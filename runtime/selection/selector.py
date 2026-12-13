@@ -120,7 +120,8 @@ def _inclusions(models, routed, keys, entries, cache):
         query = _model_name(text)
         scope = [item for item in routed if provider is None or item['provider'] == provider]
         matches = [item for item in scope if query and query in names[item['route']]]
-        if not matches and query and '/' not in query and not any(c.isdigit() for c in query):
+        versionless = not matches and query and '/' not in query and not any(c.isdigit() for c in query)
+        if versionless:
             matches = [item for item in scope if any(scores.family_key(name) == query for name in names[item['route']])]
         if not matches:
             missing.append(entry)
@@ -133,7 +134,8 @@ def _inclusions(models, routed, keys, entries, cache):
         if len(choices) > 1:
             return {}, dict(reason='ambiguous_model', candidates=sorted(choices.values())[:5])
         concrete = next((variant for item in matches for variant, target in item.get('targets', {}).items()
-                         if variant and _model_name(target) == query), None)
+                         if variant and (_model_name(target) == query or
+                                         versionless and scores.family_key(_model_name(target)) == query)), None)
         if concrete and effort and concrete != effort:
             missing.append(entry)
             unsupported = True

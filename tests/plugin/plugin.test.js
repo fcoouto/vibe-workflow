@@ -3060,12 +3060,12 @@ for line in sys.stdin:
     reply = dict(jsonrpc="2.0", id=msg.get("id"), result=dict(protocolVersion=1, sessionId="one"))
     if msg.get("method") == "session/prompt":
         del reply["result"]
-        reply["error"] = dict(code=429, message="RESOURCE_EXHAUSTED: quota exceeded")
+        reply["error"] = dict(code=429, message="RESOURCE_EXHAUSTED: quota exceeded", data=dict(retry_after_seconds=480))
     print(json.dumps(reply), flush=True)`
   const f = await fixture(`import json,sys
 from pathlib import Path
 if "--agy-limit" in sys.argv:
-    Path("marked").write_text(json.load(sys.stdin)["group"])
+    Path("marked").write_text(sys.stdin.read())
 `, listed(), { options: { agy_acp_command: ["python3", "-c", acp] },
     permission: { assert: async () => {} },
     session: { hook: async () => {}, get: async () => ({ location: { directory: f.root } }) } })
@@ -3073,7 +3073,8 @@ if "--agy-limit" in sys.argv:
     const answer = await f.h.tools.get("agy_subagent").execute({ prompt: "review", model: "gemini-bird" },
       { sessionID: "parent" })
     assert.equal(JSON.parse(answer.content).status, "quota_exhausted")
-    assert.equal(await readFile(join(f.root, "marked"), "utf8"), "gemini-pro")
+    const mark = JSON.parse(await readFile(join(f.root, "marked"), "utf8"))
+    assert.deepEqual([mark.group, mark.retry_after_seconds], ["gemini-pro", 480])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

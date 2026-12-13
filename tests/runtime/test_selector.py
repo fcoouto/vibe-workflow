@@ -591,6 +591,13 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual(answer["route"]["effort"], "low")
                 self.assertEqual(self.included([ref + "#high"], models=rows)["reason"], "unsupported_effort")
 
+    def test_versionless_concrete_id_preserves_effort_and_rejects_conflict(self):
+        ident = self.models[0]["id"]
+        rows = ag_models(ident + "-low", ident + "-high")
+        ref = "agy-acp/claude-opus-low"
+        self.assertEqual(self.included([ref], models=rows)["route"]["effort"], "low")
+        self.assertEqual(self.included([ref + "#high"], models=rows)["reason"], "unsupported_effort")
+
     def test_inclusion_does_not_guess_versions_labs_or_partial_names(self):
         versions = [model("openai", f"bright-{n}-bird") for n in range(1, 7)]
         self.source.exhausted.add(PATHS[1])
