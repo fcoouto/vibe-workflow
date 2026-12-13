@@ -304,6 +304,12 @@ test("external permissions cover all targets before access and stop at denial", 
   assert.deepEqual(calls.map(c => [c.action, c.resources]), [
     ["external_directory", ["/outside/*"]], ["shell", ["pwd"]],
   ])
+  await probe({ kind: "execute", rawInput: { CommandLine: "pwd" }, locations: [{ path: "/outside/work" }] })
+  assert.deepEqual(calls.map(c => c.resources), [["/outside/work/*"], ["pwd"]])
+  await probe({ kind: "glob", rawInput: { Pattern: "/outside/*.js" } })
+  assert.deepEqual(calls.map(c => c.resources), [["/outside/*"], ["/outside/*.js"]])
+  const search = { kind: "glob", rawInput: { Pattern: "../*.js" } }
+  assert.equal((await probe(search, true)).error, "agy_permission_read_only")
   deny = true
   assert.equal((await probe(move)).error, "agy_permission_denied")
   assert.deepEqual(calls.map(c => c.action), ["external_directory"])
@@ -313,6 +319,29 @@ test("external permissions cover all targets before access and stop at denial", 
     await other.probe({ kind: "read", rawInput: { Path: "../sibling" } })
     assert.deepEqual(other.calls.map(c => c.action), mismatch ? ["external_directory", "read"] : ["read"])
   }
+})
+
+test("linked workspaces resolve relative parents and normalize the worktree boundary", async t => {
+  const { directory } = await fakeCommand(t)
+  const real = await fakeCommand(t)
+  const alias = join(directory, "workspace")
+  await symlink(real.directory, alias)
+  const read = Path => ({ kind: "read", rawInput: { Path } })
+  const sibling = hostChecks(read("../other"), alias, alias, directory)
+  assert.equal(sibling.checks[0].action, "external_directory")
+  assert.ok(sibling.checks.at(-1).resources.includes(join(real.directory, "../other")))
+  const local = hostChecks(read(join(real.directory, "file")), alias, alias, directory, true)
+  assert.deepEqual(local.checks, [{ action: "read", resources: ["file"] }])
+  assert.equal(hostChecks(read("/outside/file"), directory, directory, "/./").checks[0].action, "external_directory")
+})
+
+test("malformed locations and nested shell metadata never authorize a tool", async t => {
+  const { directory } = await fakeCommand(t)
+  for (const tool of [
+    { kind: "execute", rawInput: { command: "pwd" }, locations: [{}] },
+    { kind: "execute", rawInput: { command: "pwd", description: { Path: "other" } } },
+    { kind: "edit", rawInput: false, locations: [{ path: "file" }] },
+  ]) assert.equal(hostChecks(tool, directory, directory).error, "agy_permission_invalid")
 })
 
 test("links authorize named and resolved paths, never redirected approvals", { timeout: 10000 }, async t => {
@@ -539,6 +568,9 @@ test("native role allowlists work without ignoring targeted AGY rules on launch 
 
 test("OpenCode may save narrow file and directory grants, not patterns from tool input", { timeout: 10000 }, async t => {
   const { probe, calls } = await permissionProbe(t)
+  await probe({ kind: "execute", rawInput: { CommandLine: "pwd", Cwd: "/" } })
+  assert.deepEqual(calls[0].resources, ["/*"])
+  assert.equal(calls[0].save, undefined)
   await probe({ kind: "read", rawInput: { Path: "/outside/file" } })
   assert.deepEqual(calls.map(c => c.save), [["/outside/*"], ["/outside/file"]])
   for (const [kind, rawInput] of [
@@ -624,6 +656,25 @@ test("late approvals cannot authorize a cancelled or timed-out edit", { timeout:
     assert.equal((await runner.run({ prompt: "next" }, { directory })).status, "completed")
     assert.match(await readFile(log, "utf8"), /"optionId": "reject_once"/)
   }
+})
+
+test("cancelling while OpenCode checks a directory stops subsequent checks", { timeout: 10000 }, async t => {
+  const controller = new AbortController()
+  const pending = Promise.withResolvers()
+  const calls = []
+  const run = await noticeHarness(t, undefined, c => {
+    calls.push(c.action)
+    if (c.action === "external_directory") {
+      controller.abort()
+      return pending.promise
+    }
+  })
+  const tool = { kind: "read", rawInput: { Path: "/outside/file" } }
+  const result = await run({ prompt: `PROBE ${JSON.stringify(tool)}` }, { signal: controller.signal })
+  assert.equal(result.status, "cancelled")
+  pending.resolve()
+  assert.equal((await run()).status, "completed")
+  assert.deepEqual(calls, ["subagent", "external_directory", "subagent"])
 })
 
 test("truncated and refused replies cannot complete a review", async (t) => {

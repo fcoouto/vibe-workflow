@@ -260,7 +260,7 @@ async function launchTargets(ctx, agent, session, role) {
 function saveScope({ action, resources }) {
   if (!["read", "edit", "external_directory"].includes(action)) return {}
   // OpenCode treats saved resources as globs, even when the filename is literal.
-  const safe = resources.every(path => !/[*?\\]/.test(action === "external_directory" ? path.slice(0, -1) : path))
+  const safe = resources.every(path => path !== "/*" && !/[*?\\]/.test(action === "external_directory" ? path.slice(0, -1) : path))
   return safe ? { save: resources } : {}
 }
 

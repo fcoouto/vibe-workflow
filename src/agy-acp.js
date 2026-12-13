@@ -227,7 +227,7 @@ function toolPaths(toolCall, operation) {
     paths.push(input[pair[0]], input[pair[1]])
   } else if (typeof input === "string") paths.push(input)
   else for (const [key, value] of Object.entries(input ?? {})) {
-    if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|searchdirectory|cwd|workdir|workingdirectory)$/i.test(key)) {
+    if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|search_?directory|cwd|workdir|working_?directory)$/i.test(key)) {
       if (Array.isArray(value) && !value.length) return null
       for (const path of Array.isArray(value) ? value : [value]) paths.push(path)
     } else if (key === "Edits") {
@@ -255,7 +255,7 @@ function oneField(input, pattern) {
 // Resolve existing ancestors even for new files. A dangling link is not a missing file.
 function targetPaths(cwd, path) {
   if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1)
-  let actual = isAbsolute(path) ? "/" : cwd
+  let actual = isAbsolute(path) ? "/" : realpathSync(cwd)
   let linked = false
   for (const part of path.split("/")) {
     if (!part || part === ".") continue
@@ -278,7 +278,8 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
   const { kind, name, rawInput: input } = toolCall
   if ((TOOL_NAMES.has(name) && TOOL_NAMES.get(name) !== operation) ||
       (kind === "search" && !["glob", "grep", "websearch"].includes(operation)) ||
-      (kind === "fetch" && operation !== "webfetch") || Array.isArray(input)) return invalid
+      (kind === "fetch" && operation !== "webfetch") || Array.isArray(input) ||
+      (input != null && typeof input !== "object" && typeof input !== "string")) return invalid
   const search = operation === "grep" || operation === "glob"
   const shell = operation === "shell"
   const action = ["delete", "move"].includes(operation) ? "edit" : operation
@@ -300,9 +301,13 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
     resources.add(command)
     for (const [key, value] of Object.entries(input)) {
       if (/^(cwd|working_?directory|workdir)$/i.test(key)) paths.push(value)
-      else if (!/^(commandline|command|description|toolsummary|blocking|waitmsbeforeasync|safeToAutoRun|timeout|timeoutms)$/i.test(key)) return invalid
+      else if (typeof value === "object" ||
+               !/^(commandline|command|description|toolsummary|blocking|waitmsbeforeasync|safeToAutoRun|timeout|timeoutms)$/i.test(key)) return invalid
     }
     if (paths.length > 1 || !paths.every(validString)) return invalid
+    const locations = toolPaths({ locations: toolCall.locations }, operation)
+    if (!locations) return invalid
+    paths.push(...locations)
   } else {
     const files = toolPaths(toolCall, operation)
     if (!files) return invalid
@@ -310,25 +315,36 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
     if (search) {
       const pattern = oneField(input, /^(query|pattern)$/i)
       if (!validString(pattern)) return invalid
+      if (operation === "glob" && (isAbsolute(pattern) || pattern.startsWith("~/") || pattern.split("/").includes(".."))) {
+        const prefix = pattern.split(/[*?{[]/, 1)[0]
+        if (pattern.slice(prefix.length).split("/").includes("..")) return invalid
+        const base = prefix.endsWith("/") ? prefix : dirname(prefix)
+        if (isAbsolute(base) || base.startsWith("~/") || base === "~") paths.push(base)
+        else if (paths.length) paths.push(...paths.map(root => `${root}/${base}`))
+        else paths.push(base)
+      }
       resources.add(pattern)
     } else if (!paths.length) return invalid
   }
   const targets = []
   try {
+    const root = realpathSync(directory)
+    const project = worktree && isAbsolute(worktree) ? resolve(worktree) : "/"
     for (const path of paths) {
       const resolved = targetPaths(cwd, path)
       if (!resolved) return invalid
       for (const target of resolved) {
         targets.push(target)
-        if (readOnly && (!inside(directory, target) || SENSITIVE_PATH.test(target))) {
+        const local = inside(directory, target) ? directory : inside(root, target) ? root : null
+        if (readOnly && (!local || SENSITIVE_PATH.test(target))) {
           return { operation, error: "agy_permission_read_only" }
         }
-        const internal = inside(directory, target) || (worktree && worktree !== "/" && inside(worktree, target))
+        const internal = local || (project !== "/" && inside(project, target))
         if (!internal) {
           const folder = shell || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
           external.add(join(folder ? target : dirname(target), "*"))
         }
-        if (!search && !shell) resources.add(internal ? relative(directory, target) || "." : target)
+        if (!search && !shell) resources.add(internal ? relative(local ?? directory, target) || "." : target)
       }
     }
   } catch { return invalid }

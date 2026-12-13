@@ -964,7 +964,10 @@ native `google-ai-plan` connection.
   when a non-`*` rule targets it or the caller's rules are unavailable. Forwarded requests
   use the child role in the originating session. OpenCode owns prompts and saved approvals.
   The plugin proposes saving the role, literal file resources and external directory boundaries,
-  never commands, query text or web URLs. AGY receives only one-time approvals.
+  never a root-wide directory grant, commands, query text or web URLs. AGY receives only
+  one-time approvals. Cancellation stops new checks and prevents late approvals reaching
+  AGY. OpenCode 2.3.2 does not let the plugin withdraw a pending permission prompt;
+  choosing “Always allow” there can still save a project rule.
 - Keep the working directory within the parent session directory. Forwarded file requests
   check all named and resolved paths, including both ends of moves. OpenCode checks
   `external_directory` before access outside the session and its non-root worktree.
