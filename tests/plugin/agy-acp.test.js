@@ -309,23 +309,30 @@ test("resume requires the original parent, directory and mode, even for an unkno
   assert.equal(messages.match(/session\/prompt/g).length, 2)
 })
 
-test("timeout and abort settle as cancelled even if ACP never acknowledges cancellation", async (t) => {
+test("prompt deadlines and caller cancellations have distinct stop reasons without an ACP acknowledgement", async (t) => {
   const { directory, command, log } = await fakeCommand(t)
   const context = { directory, sessionID: "parent" }
-  for (const abort of [false, true]) {
-    const runner = createAgySubagent({ command, promptTimeoutMs: abort ? 2000 : 100 })
+  for (const source of ["plugin", "caller timeout", "user"]) {
+    const runner = createAgySubagent({ command, promptTimeoutMs: source === "plugin" ? 100 : 2000 })
     t.after(() => runner.close())
     const controller = new AbortController()
     const start = Date.now()
-    const run = runner.run({ prompt: "WAIT_CANCEL NO_REPLY" }, { ...context, signal: controller.signal })
-    if (abort) setTimeout(() => controller.abort(), 200)
-    assert.equal((await run).status, "cancelled")
+    const signal = source === "caller timeout" ? AbortSignal.timeout(200) : controller.signal
+    const run = runner.run({ prompt: "WAIT_CANCEL NO_REPLY" }, { ...context, signal })
+    if (source === "user") setTimeout(() => controller.abort(), 200)
+    const result = await run
+    assert.equal(result.status, "cancelled")
+    assert.equal(result.stop_reason, source === "user" ? "cancelled" : "timeout", source)
     assert.ok(Date.now() - start < 1500)
+    assert.equal((await runner.run({ prompt: "resume", session_id: result.session_id }, context)).error, "invalid_session")
+    if (signal.aborted) {
+      assert.equal((await runner.run({ prompt: "never sent" }, { ...context, signal })).stop_reason, result.stop_reason)
+    }
     assert.equal((await runner.run({ prompt: "next" }, context)).status, "completed")
   }
   const messages = await readFile(log, "utf8")
-  assert.equal(messages.match(/"cancelled":/g).length, 2)
-  assert.equal(messages.match(/"method": "session\/close", "params": \{"sessionId": "agy-ses-1"/g)?.length, 2)
+  assert.equal(messages.match(/"cancelled":/g).length, 3)
+  assert.equal(messages.match(/"method": "session\/close", "params": \{"sessionId": "agy-ses-1"/g)?.length, 3)
 })
 
 test("model discovery deadline and clear release inherited stdout and discard pending results", async () => {

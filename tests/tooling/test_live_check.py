@@ -93,6 +93,11 @@ class CleanupTest(unittest.TestCase):
 
 
 class IsolatedPromptTest(unittest.TestCase):
+    def test_direct_review_prompt_has_no_wrapper_deadline(self):
+        with mock.patch.object(live_check, "_run", return_value="") as run:
+            live_check.run_model(Path("/clone"), "a/one", {}, prompt="Delegate a review")
+        self.assertIsNone(run.call_args.kwargs["timeout"])
+
     def events(self):
         return "\n".join(json.dumps(event) for event in [
             {"type": "text", "sessionID": "ses_a", "part": {"id": "p1", "type": "text", "text": "done"}},
@@ -104,6 +109,8 @@ class IsolatedPromptTest(unittest.TestCase):
 
         def fake_run(argv, cwd=None, timeout=120, data=None, env=None):
             calls.append((argv, cwd, data, env))
+            if argv[:2] == ["opencode", "run"]:
+                self.assertIsNone(timeout, "the validator must not cut short a delegated prompt")
             if argv[:3] == ["opencode", "session", "list"]:
                 return json.dumps([{"id": "ses_a", "directory": "/clone"}])
             return self.events() if argv[:3] == ["opencode", "run", "--standalone"] else ""
@@ -135,6 +142,8 @@ class IsolatedPromptTest(unittest.TestCase):
 
         def api(method, path, data=None, timeout=60):
             calls.append(path)
+            if path.endswith("/wait"):
+                self.assertIsNone(timeout, "let the delegated tool enforce its own deadline")
             return {"id": "ses_x"} if path == "/api/session" else []
         with mock.patch.object(live_check, "prepare", return_value=Path("/clone")), \
                 mock.patch.object(live_check, "_api", side_effect=api):

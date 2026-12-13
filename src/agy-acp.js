@@ -284,6 +284,10 @@ function isQuotaError(error) {
   return QUOTA_ERROR.test(text)
 }
 
+function abortReason(signal) {
+  return signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled"
+}
+
 function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
   let child = null
   let ready = null
@@ -330,7 +334,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
         notify("session/cancel", { sessionId: params.sessionId })
         // A late update from an unacknowledged turn must not reach a later prompt.
         sessions.delete(params.sessionId)
-        resolve({ stopReason: "cancelled" })
+        resolve({ stopReason: signal?.aborted ? abortReason(signal) : "timeout" })
       }
       const timer = setTimeout(cancel, timeoutMs)
       timer.unref?.()
@@ -514,7 +518,7 @@ export function createAgySubagent({
 
   async function run(input, context = {}) {
     if (closed) return { status: "error", error: "agy_acp_closed" }
-    if (context.signal?.aborted) return { status: "cancelled" }
+    if (context.signal?.aborted) return { status: "cancelled", stop_reason: abortReason(context.signal) }
     const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : ""
     if (!prompt || Buffer.byteLength(prompt) > 65536) return { status: "error", error: "invalid_prompt" }
     const hasCwd = input?.cwd !== undefined && input?.cwd !== null
@@ -621,8 +625,8 @@ export function createAgySubagent({
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
         }, promptTimeoutMs, context.signal)
-        const stopReason = result?.stopReason ?? "end_turn"
-        const cancelled = context.signal?.aborted || stopReason === "cancelled"
+        const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason ?? "end_turn"
+        const cancelled = stopReason === "cancelled" || stopReason === "timeout"
         if (!cancelled && !hasAnswer) {
           return { status: "error", error: "agy_no_final_reply", session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
         }
@@ -637,7 +641,9 @@ export function createAgySubagent({
         unlisten()
       }
     } catch (error) {
-      if (context.signal?.aborted) return { status: "cancelled", session_id: sessionId, model_ref: modelRef }
+      if (context.signal?.aborted) {
+        return { status: "cancelled", stop_reason: abortReason(context.signal), session_id: sessionId, model_ref: modelRef }
+      }
       if (isQuotaError(error)) {
         const group = groupOf(base)
         if (typeof onQuotaError === "function") {

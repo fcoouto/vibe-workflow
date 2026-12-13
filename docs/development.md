@@ -940,7 +940,11 @@ native `google-ai-plan` connection.
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
 - Each turn closes its ACP session to release the worker. Loading the history requires the same
   OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
-  retires the session ID. Finished runs link to Smart Router's rating reminder.
+  retires the session ID. Both return `status: "cancelled"`. The `stop_reason` is `"timeout"`
+  for the 10-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
+  manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
+  or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
+  Finished runs link to Smart Router's rating reminder.
 
 **Not verified:**
 

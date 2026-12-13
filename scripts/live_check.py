@@ -14,6 +14,7 @@ if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname
 
 import argparse  # noqa: E402
 import datetime  # noqa: E402
+from functools import partial  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -225,7 +226,7 @@ def _owned_by(project, session, env, expected):
     return False
 
 
-def run_model(project, model, env, prompt=INJECTION_PROMPT, timeout=300):
+def run_model(project, model, env, prompt=INJECTION_PROMPT, timeout=None):
     """One first-call prompt on one model in an isolated private server; text parts form the reply."""
     expected = _resolved(project)
     # OpenCode takes its directory from PWD, which cwd alone leaves pointing at the caller; empty stdin keeps the
@@ -362,7 +363,7 @@ def _answer(runner, project, model, env, **prompt):
         return {"reply": f"run failed: {error}", "tool_calls": 0}
 
 
-def check_injection(record_path=RECORD, runner=run_model, version_text=None, today=None, host_models=None,
+def check_injection(record_path=RECORD, runner=partial(run_model, timeout=300), version_text=None, today=None, host_models=None,
                     picker=None):
     """Ask one model per subscription path to quote both tool parameters, then run the shell-note probe.
 
@@ -529,7 +530,7 @@ def check_isolated(prompts, settings=None, origin=None, keep=False):
             shutil.rmtree(work, ignore_errors=True)
 
 
-def check(prompts, settings=None, origin=None, keep=False, wait=900, isolated=False):
+def check(prompts, settings=None, origin=None, keep=False, wait=None, isolated=False):
     if isolated:
         return check_isolated(prompts, settings, origin, keep)
     work = Path(tempfile.mkdtemp(prefix="vibe-live-check-")).resolve()
