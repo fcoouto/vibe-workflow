@@ -1,7 +1,8 @@
 // Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
 import { spawn } from "node:child_process"
-import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path"
 import { agyEnabled } from "./agy-consent.js"
 
 export const PROVIDER = "agy-acp"
@@ -189,31 +190,60 @@ function selectOption(options, wantedKinds) {
   return null
 }
 
-function toolPaths(toolCall) {
+const TOOL_NAMES = new Map([
+  ["read_file", "read"], ["view_file", "read"], ["list_dir", "read"], ["list_directory", "read"],
+  ["edit_file", "edit"], ["write_file", "edit"], ["write_to_file", "edit"], ["replace_file_content", "edit"],
+  ["delete_file", "delete"], ["move_file", "move"], ["rename_file", "move"],
+  ["grep_search", "grep"], ["grep", "grep"], ["find_by_name", "glob"], ["glob", "glob"],
+  ["run_command", "shell"], ["run_shell_command", "shell"], ["shell", "shell"],
+  ["search_web", "websearch"], ["web_search", "websearch"], ["websearch", "websearch"],
+  ["read_url_content", "webfetch"], ["web_fetch", "webfetch"], ["webfetch", "webfetch"],
+])
+
+function operationOf(tool) {
+  const named = TOOL_NAMES.get(tool?.name)
+  const kind = tool?.kind
+  if (!kind || kind === "other" || kind === "tool") return named ?? "unknown"
+  if (kind === "search") return named ?? "grep"
+  if (kind === "fetch") return named ?? "webfetch"
+  if (kind === "execute") return "shell"
+  if (kind === "write") return "edit"
+  return ["read", "edit", "move", "delete", "grep", "glob", "webfetch", "websearch", "shell"].includes(kind)
+    ? kind : "unknown"
+}
+
+function validString(value) {
+  return typeof value === "string" && value.trim() && !value.includes("\0")
+}
+
+function toolPaths(toolCall, operation) {
   const paths = []
   if (toolCall?.locations != null && !Array.isArray(toolCall.locations)) return null
   for (const loc of toolCall?.locations ?? []) {
     paths.push(typeof loc === "string" ? loc : loc?.path)
   }
   const input = toolCall?.rawInput
-  if (toolCall?.kind === "move") {
+  if (operation === "move") {
     // Locations are hints, not proof of both endpoints.
-    const pair = [["source", "destination"], ["from", "to"], ["oldPath", "newPath"], ["SourcePath", "DestinationPath"]]
+    const pair = [["source", "destination"], ["from", "to"], ["oldPath", "newPath"], ["SourcePath", "DestinationPath"], ["Source", "Destination"]]
       .find(keys => keys.every(key => typeof input?.[key] === "string"))
-    if (!pair || Object.keys(input).length !== 2) return null
+    if (!pair || Object.keys(input).some(k => !pair.includes(k) && !(/^description$/i.test(k) && typeof input[k] === "string"))) return null
     paths.push(input[pair[0]], input[pair[1]])
   } else if (typeof input === "string") paths.push(input)
   else for (const [key, value] of Object.entries(input ?? {})) {
-    if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|cwd)$/i.test(key)) {
+    if (/^(?:(?:absolute|target|search|directory|file)?_?(?:paths?|files?)|dir|directory|search_?directory|cwd|workdir|working_?directory)$/i.test(key)) {
       if (Array.isArray(value) && !value.length) return null
       for (const path of Array.isArray(value) ? value : [value]) paths.push(path)
+    } else if (key === "Edits") {
+      if (operation !== "edit" || !validString(input.Path) || !Array.isArray(value) || !value.length ||
+          !value.every(e => typeof e?.Target === "string" && typeof e.Replacement === "string" && Object.keys(e).length === 2)) return null
     } else if (key === "Target" || key === "Replacement") {
-      if (toolCall.kind !== "edit" || typeof input.Path !== "string" ||
+      if (operation !== "edit" || !validString(input.Path) || input.Edits !== undefined ||
           typeof input.Target !== "string" || typeof input.Replacement !== "string") return null
-    } else if (!/^(?:content|filecontent|targetcontent|replacementcontent|startline|endline|query|pattern|description|allowmultiple|overwrite)$/i.test(key)
+    } else if (!/^(?:content|codecontent|filecontent|targetcontent|replacementcontent|startline|endline|byteoffset|bytelimit|offset|limit|query|pattern|description|toolsummary|allowmultiple|overwrite|append|isartifact|ignorecase|isregex|matchperline|maxdepth|type|recursive)$/i.test(key)
                || typeof value === "object") return null
   }
-  return paths.every(path => typeof path === "string" && path.trim() && !path.includes("\0")) ? paths : null
+  return paths.every(validString) ? paths : null
 }
 
 function inside(root, path) {
@@ -221,33 +251,124 @@ function inside(root, path) {
   return local !== ".." && !local.startsWith("../")
 }
 
-export function hostAction(toolCall, directory, cwd) {
-  const kind = toolCall?.kind
-  if (kind === "execute") {
-    const command = toolCall.rawInput?.CommandLine ?? toolCall.rawInput?.command
-    return typeof command === "string" && command.trim() ? { action: "shell", resources: [command] } : null
+function oneField(input, pattern) {
+  const fields = Object.keys(input ?? {}).filter(k => pattern.test(k))
+  return fields.length === 1 ? input[fields[0]] : undefined
+}
+
+// Resolve existing ancestors even for new files. A dangling link is not a missing file.
+function targetPaths(cwd, path) {
+  if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1)
+  let actual = isAbsolute(path) ? "/" : realpathSync(cwd)
+  let linked = false
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue
+    if (linked && part === "..") return null
+    const next = join(actual, part)
+    const info = lstatSync(next, { throwIfNoEntry: false })
+    if (info?.isSymbolicLink()) {
+      linked = true
+      actual = realpathSync(next)
+    } else actual = next
   }
-  const action = ["edit", "delete", "move"].includes(kind) ? "edit"
-    : ["read", "search"].includes(kind) ? "read" : null
-  if (!action) return null
+  const named = resolve(cwd, path)
+  return [...new Set([named, actual])]
+}
+
+// Match OpenCode FileAccess: ask about the directory, offer to remember its enclosing project.
+function externalScope(directory) {
+  for (let root = directory; ; root = dirname(root)) {
+    if (existsSync(join(root, ".git")) || existsSync(join(root, ".hg"))) return join(root, "*")
+    if (dirname(root) === root) return join(directory, "*")
+  }
+}
+
+export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false) {
+  const operation = operationOf(toolCall)
+  const invalid = { operation, error: "agy_permission_invalid" }
+  if (operation === "unknown") return { operation, error: "agy_permission_unsupported" }
+  const { kind, name, rawInput: input } = toolCall
+  if ((TOOL_NAMES.has(name) && TOOL_NAMES.get(name) !== operation) ||
+      (kind === "search" && !["glob", "grep", "websearch"].includes(operation)) ||
+      (kind === "fetch" && operation !== "webfetch") || Array.isArray(input) ||
+      (input != null && typeof input !== "object" && typeof input !== "string")) return invalid
+  const search = operation === "grep" || operation === "glob"
+  const shell = operation === "shell"
+  const action = ["delete", "move"].includes(operation) ? "edit" : operation
+  const external = new Set()
   const resources = new Set()
-  for (const path of toolPaths(toolCall) ?? []) {
-    const absolute = resolve(cwd, path)
-    if (!inside(directory, absolute) || path.split("/").includes("..")) return null
-    const local = relative(directory, absolute) || "."
-    // New files may not exist yet. Refuse even dangling links in existing components.
-    let target = directory
-    for (const part of local.split("/")) {
-      target = join(target, part)
-      try {
-        const info = lstatSync(target, { throwIfNoEntry: false })
-        if (!info) break
-        if (info.isSymbolicLink()) return null
-      } catch { return null }
+  const paths = []
+  let commandDirectory
+  if (operation === "websearch" || operation === "webfetch") {
+    const field = operation === "websearch" ? /^query$/i : /^url$/i
+    const value = typeof input === "string" ? input : oneField(input, field)
+    if (!validString(value) || (typeof input !== "string" && Object.keys(input).some(k =>
+      !field.test(k) && !(k === "Description" && typeof input[k] === "string")))) return invalid
+    if (operation === "webfetch") {
+      try { if (!/^https?:$/.test(new URL(value).protocol)) return invalid } catch { return invalid }
     }
-    resources.add(local)
+    resources.add(value)
+  } else if (shell) {
+    const command = oneField(input, /^(commandline|command)$/i)
+    if (!validString(command)) return invalid
+    resources.add(command)
+    for (const [key, value] of Object.entries(input)) {
+      if (/^(cwd|working_?directory|workdir)$/i.test(key)) paths.push(value)
+      else if (typeof value === "object" ||
+               !/^(commandline|command|description|toolsummary|blocking|waitmsbeforeasync|safeToAutoRun|timeout|timeoutms)$/i.test(key)) return invalid
+    }
+    if (paths.length > 1 || !paths.every(validString)) return invalid
+    commandDirectory = paths[0]
+    const locations = toolPaths({ locations: toolCall.locations }, operation)
+    if (!locations) return invalid
+    paths.push(...locations)
+  } else {
+    const files = toolPaths(toolCall, operation)
+    if (!files) return invalid
+    paths.push(...files)
+    if (search) {
+      const pattern = oneField(input, /^(query|pattern)$/i)
+      if (!validString(pattern)) return invalid
+      if (operation === "glob" && (isAbsolute(pattern) || pattern.startsWith("~/") || pattern.split("/").includes(".."))) {
+        const prefix = pattern.split(/[*?{[]/, 1)[0]
+        if (pattern.slice(prefix.length).split("/").includes("..")) return invalid
+        const base = prefix.endsWith("/") || prefix.split("/").at(-1) === ".." ? prefix : dirname(prefix)
+        if (isAbsolute(base) || base.startsWith("~/") || base === "~") paths.push(base)
+        else if (paths.length) paths.push(...paths.map(root => `${root}/${base}`))
+        else paths.push(base)
+      }
+      resources.add(pattern)
+    } else if (!paths.length) return invalid
   }
-  return resources.size >= (kind === "move" ? 2 : 1) ? { action, resources: [...resources] } : null
+  const targets = []
+  try {
+    const root = realpathSync(directory)
+    const project = worktree && isAbsolute(worktree) ? resolve(worktree) : "/"
+    for (const path of paths) {
+      const resolved = targetPaths(cwd, path)
+      if (!resolved) return invalid
+      for (const target of resolved) {
+        targets.push(target)
+        const local = inside(directory, target) ? directory : inside(root, target) ? root : null
+        if (readOnly && (!local || SENSITIVE_PATH.test(target))) {
+          return { operation, error: "agy_permission_read_only" }
+        }
+        const internal = local || (project !== "/" && inside(project, target))
+        if (!internal) {
+          const folder = path === commandDirectory || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
+          external.add(folder ? target : dirname(target))
+        }
+        if (!search && !shell) resources.add(internal ? relative(local ?? directory, target) || "." : target)
+      }
+    }
+  } catch { return invalid }
+  if (operation === "move" && resources.size < 2) return invalid
+  const checks = []
+  if (external.size) checks.push({ action: "external_directory", resources: [...external].map(dir => join(dir, "*")),
+    save: [...external].map(externalScope) })
+  // Only OpenCode's native shell scanner can propose a command prefix.
+  checks.push({ action, resources: [...resources], ...(!shell && { save: ["*"] }) })
+  return { operation, checks, targets }
 }
 
 function toolCallText(toolCall) {
@@ -256,7 +377,7 @@ function toolCallText(toolCall) {
   if (toolCall.rawInput !== undefined) {
     try { parts.push(typeof toolCall.rawInput === "string" ? toolCall.rawInput : JSON.stringify(toolCall.rawInput)) } catch {}
   }
-  for (const path of toolPaths(toolCall) ?? []) parts.push(path, normalize(path.replaceAll("\\", "/")))
+  for (const path of toolPaths(toolCall, operationOf(toolCall)) ?? []) parts.push(path, normalize(path.replaceAll("\\", "/")))
   return parts.filter((value) => typeof value === "string" && value).join(" ")
 }
 
@@ -385,10 +506,16 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
         if (turn) {
           turn.workStarted = true
           try {
-            allowed = await onPermission({ ...turn.context, toolCall: params?.toolCall })
-            if (!allowed) turn.permissionError ??= "agy_permission_blocked"
+            const result = await onPermission({ ...turn.context, toolCall: params?.toolCall,
+              active: () => listeners.get(sessionId) === turn && proc === child })
+            allowed = result === true
+            if (!allowed) turn.permissionError ??= typeof result === "string" ? result : "agy_permission_denied"
           } catch {
             turn.permissionError ??= "agy_permission_denied"
+          }
+          if (!allowed) {
+            turn.operation ??= operationOf(params?.toolCall)
+            turn.hasAnswer = false
           }
         }
         if (proc !== child) return
@@ -549,11 +676,10 @@ export function createAgySubagent({
       readOnly,
       initTimeoutMs,
       onPermission: async (request) => {
-        if (readOnly && !readOnlyAllows(request.toolCall)) return false
-        if (typeof permission === "function") {
-          return (await permission(request)) !== false
-        }
-        return !SENSITIVE_PATH.test(toolCallText(request.toolCall))
+        if (readOnly && !readOnlyAllows(request.toolCall)) return "agy_permission_read_only"
+        if (typeof permission !== "function") return "agy_permission_unavailable"
+        const decision = await permission({ ...request, readOnly })
+        return request.active() && decision
       },
     })
     workers.set(readOnly, worker)
@@ -646,24 +772,23 @@ export function createAgySubagent({
       await worker.request("session/set_config_option", {
         sessionId,
         configId: "mode",
-        value: readOnly ? "plan" : typeof permission === "function" ? "default" : "accept-edits",
+        value: readOnly ? "plan" : "default",
       }, initTimeoutMs)
 
       const chunks = []
       let replyBytes = 0
-      let hasAnswer = false
       turn = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         // AGY can end a turn right after a denied command, leaving only a progress message.
         const kind = update?.sessionUpdate ?? update?.type
         if (readOnly && (kind === "tool_call" || kind === "tool_call_update") && update.status === "failed") {
-          hasAnswer = false
+          turn.hasAnswer = false
         }
         const text = extractChunkText(update)
         if (!text) return
         replyBytes += Buffer.byteLength(text)
         if (replyBytes <= MAX_REPLY_BYTES) {
           chunks.push(text)
-          if (text.trim()) hasAnswer = true
+          if (text.trim()) turn.hasAnswer = true
         }
       })
       try {
@@ -678,10 +803,11 @@ export function createAgySubagent({
         })
         const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
-        if (!cancelled && (!hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {
+        if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {
           const error = replyBytes > MAX_REPLY_BYTES ? "agy_reply_too_large"
             : stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
-          return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason }
+          return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason,
+            ...(error === turn.permissionError && { operation: turn.operation }) }
         }
         return {
           status: cancelled ? "cancelled" : "completed",

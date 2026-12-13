@@ -968,18 +968,31 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
-- Before launch or resume, `agy_subagent` checks the caller's `subagent` permission for both
-  the runner and the native role (`general` for implementation, `explore` for read-only).
-  Forwarded actions use that role in the originating OpenCode session. OpenCode handles
-  approvals and prompts, including Desktop Auto-accept when applicable. AGY receives only
-  one-time approvals. The working directory must
-  be the parent session directory or a descendant. A missing session directory blocks delegation.
-  Forwarded file requests cannot traverse symlinks and must identify all targets, including both
-  ends of a move. For requests AGY forwards, OpenCode checks
-  `read`, `edit` or `shell` against the paths or command text. AGY's `Target` and `Replacement`
-  strings describe edit content, not permission targets. This does not run OpenCode's
-  native shell scanner. Read-only mode adds `--sandbox` and `mode: "plan"` and rejects forwarded
-  edits, commands and sensitive reads. AGY's own rules control actions that never ask the host:
+- On launch and resume, OpenCode checks the caller's `subagent` permission for `general`
+  (implementation) or `explore` (read-only). The assertion also includes `agy_subagent`
+  when a non-`*` rule targets it or the caller's rules are unavailable. Forwarded requests
+  use the child role in the originating session. OpenCode owns prompts and saved approvals.
+  Like native OpenCode 2.3.2, “Always allow” proposes the role for delegation and `*` per
+  action for file, search and web tools. For `external_directory` it proposes the enclosing
+  `.git` or `.hg` project or the directory itself, including `/*` at the filesystem root.
+  These are choices in OpenCode, not automatic grants. They apply to the current project
+  and do not override configured denials. Shell requests use existing rules without proposing
+  new command prefixes. AGY receives only one-time approvals. Cancellation stops new checks
+  and prevents late approvals reaching AGY. OpenCode 2.3.2 cannot withdraw a pending prompt
+  through the plugin API;
+  choosing “Always allow” there can still save a project rule.
+- Keep the working directory within the parent session directory. Forwarded file requests
+  check all named and resolved paths, including both ends of moves. OpenCode checks
+  `external_directory` before access outside the session and its non-root worktree.
+  An approval cannot follow a link retargeted while waiting. The bridge cannot lock
+  paths after handing control back to the CLI. `read` covers file reads and `edit` covers
+  writes, moves, deletes and both single and batched replacements. Edit text is never a
+  permission resource. Searches use `grep` or `glob` patterns; web operations use `webfetch`
+  URLs or `websearch` queries. Shell requests check explicit external working directories
+  and the full command as `shell`. The plugin cannot call OpenCode's native shell scanner
+  to check embedded commands and inferred directories separately. Read-only mode adds
+  `--sandbox` and `mode: "plan"` and restricts forwarded operations to non-sensitive local
+  reads and searches. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
 - Each turn closes its ACP session to release the worker. Loading the history requires the same
   OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
@@ -989,9 +1002,11 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
   Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
   Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
-  An empty `end_turn` reports the first permission failure in that turn: `agy_permission_blocked`
-  for local validation or read-only restrictions, `agy_permission_denied` for a rejected OpenCode
-  check, and `agy_no_final_reply` when neither was observed. Approval waits count toward the deadline.
+  With no final text after a refusal, `end_turn` reports the first failure and a safe `operation`
+  label: `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
+  `agy_permission_read_only`, `agy_permission_unavailable` or `agy_permission_denied`
+  (OpenCode rejected the check). Without a refusal, an empty reply returns `agy_no_final_reply`.
+  Approval waits count toward the deadline.
 
 **Not verified:**
 
