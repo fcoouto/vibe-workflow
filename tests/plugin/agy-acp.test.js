@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../index.js"
@@ -9,7 +9,7 @@ import {
   createAgySubagent,
   findAgy,
   groupOf,
-  hostAction,
+  hostChecks,
   parseAgyModelsOutput,
   parseModelRef,
   readOnlyAllows,
@@ -91,6 +91,14 @@ for line in sys.stdin:
         text = params["prompt"][0]["text"]
         def update(**data):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+        if "PROBE " in text:
+            tool = json.loads(text.split("PROBE ", 1)[1])
+            update(sessionUpdate="agent_message_chunk", content="working")
+            decision = ask_permission(sid, tool)
+            if decision.get("optionId") == "allow_once":
+                update(sessionUpdate="agent_message_chunk", content="allow_once")
+            send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":"end_turn"}})
+            continue
         if "PARTIAL" in text:
             update(sessionUpdate="agent_message_chunk", content="draft")
             if "OVERFLOW" in text:
@@ -212,18 +220,169 @@ test("malformed AGY refs never silently dispatch the default model or effort", a
   await assert.rejects(readFile(log), { code: "ENOENT" })
 })
 
-test("forwarded file permissions refuse linked targets and linked ancestors", async (t) => {
+async function permissionProbe(t, decide, options = {}) {
+  const calls = []
+  const run = await noticeHarness(t, undefined, async request => {
+    if (request.action === "subagent") return
+    calls.push(request)
+    await decide?.(request)
+  }, options)
+  const probe = async (tool, read_only = false) => {
+    calls.length = 0
+    return run({ prompt: `PROBE ${JSON.stringify(tool)}`, read_only })
+  }
+  return { probe, calls }
+}
+
+test("batch edits are single file decisions even when AGY sends multiple replacements", { timeout: 10000 }, async t => {
+  let deny = false
+  const { probe, calls } = await permissionProbe(t, () => { if (deny) throw new Error("private denial") })
+  const Path = "tests/run/test_adapters.py"
+  const edit = { Target: "private text", Replacement: "private text ../other" }
+  for (const count of [2, 3]) {
+    const tool = { kind: "edit", locations: [{ path: Path }], rawInput: { Path, Edits: Array(count).fill(edit) } }
+    deny = false
+    assert.match((await probe(tool)).reply, /allow_once/)
+    assert.deepEqual(calls.map(c => [c.agent, c.action, c.resources]), [["general", "edit", [Path]]])
+    deny = true
+    const result = await probe(tool)
+    assert.equal(result.error, "agy_permission_denied")
+    assert.equal(result.operation, "edit")
+    assert.doesNotMatch(JSON.stringify([calls, result]), /private/)
+  }
+  for (const rawInput of [{ Path, Edits: [] }, { Edits: [edit] }, { Path, Edits: [{ ...edit, Path: "other" }] },
+    { Path, Edits: [edit, null] }, { Path, Edits: [{ Target: "missing" }] }]) {
+    assert.equal((await probe({ kind: "edit", rawInput, locations: [{ path: Path }] })).error, "agy_permission_invalid")
+    assert.equal(calls.length, 0)
+  }
+})
+
+test("forwarded operations use native action resources and reject ambiguous input", { timeout: 10000 }, async t => {
+  const { probe, calls } = await permissionProbe(t)
+  for (const [tool, action, resource] of [
+    [{ kind: "read", rawInput: { Path: "src/../file", ByteOffset: 4, StartLine: 1 } }, "read", "file"],
+    [{ kind: "edit", rawInput: { TargetFile: "file", CodeContent: "private", Overwrite: true } }, "edit", "file"],
+    [{ kind: "delete", rawInput: { Path: "file" } }, "edit", "file"],
+    [{ kind: "search", name: "grep_search", rawInput: { SearchPath: "src", Query: "a.*" } }, "grep", "a.*"],
+    [{ kind: "search", name: "find_by_name", rawInput: { SearchDirectory: "src", Pattern: "*.js" } }, "glob", "*.js"],
+    [{ kind: "fetch", rawInput: { Url: "https://example.org/a" } }, "webfetch", "https://example.org/a"],
+    [{ kind: "other", name: "search_web", rawInput: { Query: "tutorial" } }, "websearch", "tutorial"],
+    [{ kind: "execute", rawInput: { CommandLine: "git status", Cwd: "." } }, "shell", "git status"],
+    [{ kind: "execute", rawInput: { CommandLine: "pwd", WaitMsBeforeAsync: 500, toolSummary: "private" } }, "shell", "pwd"],
+  ]) {
+    assert.match((await probe(tool)).reply, /allow_once/, action)
+    assert.deepEqual(calls.map(c => [c.action, c.resources]), [[action, [resource]]])
+  }
+  for (const tool of [{ kind: "execute", rawInput: { CommandLine: "pwd", command: "ls" } },
+    { kind: "edit", title: "edit private file" }, { kind: "fetch", rawInput: { Url: "private" } },
+    { kind: "read", name: "run_command", rawInput: { Path: "a" } }]) {
+    assert.equal((await probe(tool)).error, "agy_permission_invalid")
+    assert.equal(calls.length, 0)
+  }
+  const unsupported = await probe({ kind: "private", name: "private" })
+  assert.equal(unsupported.error, "agy_permission_unsupported")
+  assert.equal(unsupported.operation, "unknown")
+  assert.doesNotMatch(JSON.stringify(unsupported), /private/)
+  for (const tool of [{ kind: "fetch", rawInput: { Url: "https://example.org" } },
+    { kind: "read", rawInput: { Path: "/outside/file" } }]) {
+    assert.equal((await probe(tool, true)).error, "agy_permission_read_only")
+    assert.equal(calls.length, 0)
+  }
+})
+
+test("external permissions cover all targets before access and stop at denial", { timeout: 10000 }, async t => {
+  let deny = false
+  const { probe, calls } = await permissionProbe(t, c => {
+    if (deny && c.action === "external_directory") throw new Error("denied")
+  }, { worktree: "/" })
+  const move = { kind: "move", rawInput: { from: "file", to: "/outside/new", Description: "rename" } }
+  await probe(move)
+  assert.deepEqual(calls.map(c => [c.action, c.resources]), [
+    ["external_directory", ["/outside/*"]], ["edit", ["file", "/outside/new"]],
+  ])
+  await probe({ kind: "execute", rawInput: { command: "pwd", cwd: "/outside" } })
+  assert.deepEqual(calls.map(c => [c.action, c.resources]), [
+    ["external_directory", ["/outside/*"]], ["shell", ["pwd"]],
+  ])
+  await probe({ kind: "execute", rawInput: { CommandLine: "pwd" }, locations: [{ path: "/outside/work" }] })
+  assert.deepEqual(calls.map(c => c.resources), [["/outside/*"], ["pwd"]])
+  await probe({ kind: "glob", rawInput: { Pattern: "/outside/*.js" } })
+  assert.deepEqual(calls.map(c => c.resources), [["/outside/*"], ["/outside/*.js"]])
+  const search = { kind: "glob", rawInput: { Pattern: "../*.js" } }
+  assert.equal((await probe(search, true)).error, "agy_permission_read_only")
+  assert.equal((await probe({ kind: "glob", rawInput: { Pattern: ".." } }, true)).error, "agy_permission_read_only")
+  deny = true
+  assert.equal((await probe(move)).error, "agy_permission_denied")
+  assert.deepEqual(calls.map(c => c.action), ["external_directory"])
+  for (const mismatch of [false, true]) {
+    const fixture = await fakeCommand(t)
+    const other = await permissionProbe(t, undefined, { fixture, worktree: join(fixture.directory, ".."), mismatch })
+    await other.probe({ kind: "read", rawInput: { Path: "../sibling" } })
+    assert.deepEqual(other.calls.map(c => c.action), mismatch ? ["external_directory", "read"] : ["read"])
+  }
+})
+
+test("linked workspaces resolve relative parents and normalize the worktree boundary", async t => {
   const { directory } = await fakeCommand(t)
-  await symlink("/", join(directory, "outside"))
-  await symlink(".env", join(directory, "file"))
-  for (const path of ["outside/new", "outside/../new", "file"]) {
-    assert.equal(hostAction({ kind: "edit", rawInput: { Path: path } }, directory, directory), null, path)
+  const real = await fakeCommand(t)
+  const alias = join(directory, "workspace")
+  await symlink(real.directory, alias)
+  const read = Path => ({ kind: "read", rawInput: { Path } })
+  const sibling = hostChecks(read("../other"), alias, alias, directory)
+  assert.equal(sibling.checks[0].action, "external_directory")
+  assert.ok(sibling.checks.at(-1).resources.includes(join(real.directory, "../other")))
+  const local = hostChecks(read(join(real.directory, "file")), alias, alias, directory, true)
+  assert.deepEqual(local.checks, [{ action: "read", resources: ["file"], save: ["*"] }])
+  assert.equal(hostChecks(read("/outside/file"), directory, directory, "/./").checks[0].action, "external_directory")
+})
+
+test("malformed locations and nested shell metadata never authorize a tool", async t => {
+  const { directory } = await fakeCommand(t)
+  for (const tool of [
+    { kind: "execute", rawInput: { command: "pwd" }, locations: [{}] },
+    { kind: "execute", rawInput: { command: "pwd", description: { Path: "other" } } },
+    { kind: "edit", rawInput: false, locations: [{ path: "file" }] },
+  ]) assert.equal(hostChecks(tool, directory, directory).error, "agy_permission_invalid")
+})
+
+test("links authorize named and resolved paths, never redirected approvals", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const { directory } = fixture
+  const link = join(directory, "link")
+  for (const dir of ["a", "b"]) {
+    await mkdir(join(directory, dir))
+    await writeFile(join(directory, dir, "file"), "")
+  }
+  const point = async target => {
+    await rm(link, { force: true })
+    await symlink(target, link)
+  }
+  let swap = false
+  const { probe, calls } = await permissionProbe(t, async () => { if (swap) await point("b") }, { fixture })
+  const edit = Path => ({ kind: "edit", rawInput: { Path } })
+  await point("missing")
+  assert.equal((await probe(edit("link/file"))).error, "agy_permission_invalid")
+  await writeFile(join(directory, ".env"), "")
+  await point(".env")
+  assert.equal((await probe({ kind: "read", rawInput: { Path: "link" } }, true)).error, "agy_permission_read_only")
+  await point("a")
+  await probe(edit("link/file"))
+  assert.deepEqual(calls[0].resources, ["link/file", "a/file"])
+  assert.equal((await probe(edit("link/../file"))).error, "agy_permission_invalid")
+  const external = await fakeCommand(t)
+  await point(external.directory)
+  await probe(edit("link/new"))
+  assert.deepEqual(calls.map(c => c.resources), [[`${external.directory}/*`], ["link/new", `${external.directory}/new`]])
+  swap = true
+  for (const tool of [edit("link/new"), edit("link/file"), { kind: "execute", rawInput: { command: "pwd", cwd: "link" } }]) {
+    await point("a")
+    assert.equal((await probe(tool)).error, "agy_permission_changed")
   }
 })
 
 test("forwarded file permissions require every target, including both ends of a move", async (t) => {
   const { directory } = await fakeCommand(t)
-  const check = (kind, rawInput, locations) => hostAction({ kind, rawInput, locations }, directory, directory)
+  const check = (kind, rawInput, locations) => hostChecks({ kind, rawInput, locations }, directory, directory).checks?.at(-1) ?? null
   assert.equal(check("move", { Path: "src/a", destination: "/outside" }), null)
   assert.equal(check("move", { Path: "src/a" }), null)
   assert.equal(check("move", { source: "src/a", cwd: "src" }), null)
@@ -232,7 +391,7 @@ test("forwarded file permissions require every target, including both ends of a 
   assert.equal(check("edit", { Files: ["src/a", null] }), null)
   assert.equal(check("read", { Path: "src/a" }, [{}]), null)
   assert.deepEqual(check("move", { source: "src/a", destination: "src/b" }),
-    { action: "edit", resources: ["src/a", "src/b"] })
+    { action: "edit", resources: ["src/a", "src/b"], save: ["*"] })
 })
 
 test("AGY edit text requires a valid edit path even with location hints", async (t) => {
@@ -240,13 +399,13 @@ test("AGY edit text requires a valid edit path even with location hints", async 
   const text = { Target: "old", Replacement: "" }
   const input = { Path: "src/a", ...text }
   const check = (rawInput, kind = "edit", path = "src/a") =>
-    hostAction({ kind, rawInput, locations: [{ path }] }, directory, directory)
-  assert.deepEqual(check(input), { action: "edit", resources: ["src/a"] })
-  for (const bad of [text, { ...input, Path: "../outside" }, { ...input, Path: ["src/a"] },
+    hostChecks({ kind, rawInput, locations: [{ path }] }, directory, directory).checks?.at(-1) ?? null
+  assert.deepEqual(check(input), { action: "edit", resources: ["src/a"], save: ["*"] })
+  for (const bad of [text, { ...input, Path: ["src/a"] },
     { ...input, Target: false }, { ...input, Replacement: {} }, { Path: "src/a", Target: "old" },
     { Path: "src/a", Replacement: "" }, { ...input, unknown: "src/b" }]) assert.equal(check(bad), null)
   assert.equal(check(input, "read"), null)
-  assert.equal(check(input, "edit", "../outside"), null)
+  assert.deepEqual(check(input, "edit", "../outside").resources, [join(directory, "../outside"), "src/a"])
 })
 
 test("readOnlyAllows permits normal reads and denies writes, subagents, unknown tools, and sensitive paths", () => {
@@ -316,7 +475,8 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     assert.deepEqual(calls.map(c => c.agent), ["build", "general"])
     assert.deepEqual(calls[0].resources, ["general", "agy_subagent"])
     assert.deepEqual(calls[1].resources, ["tests/run/test_adapters.py"])
-    assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call" && !c.save))
+    assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call"))
+    assert.deepEqual(calls[1].save, ["*"])
     const resume = { session_id: approved.session_id, prompt: "EDIT_FIRST" }
     denyLaunch = true
     await assert.rejects(run(resume), /launch denied/)
@@ -336,7 +496,7 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     assert.equal(denied.session_id, approved.session_id)
     assert.doesNotMatch(JSON.stringify([calls, denied]), /private text|new text|private detail/)
     assert.equal((await run({ ...resume, prompt: "NO_TEXT" })).error, "agy_no_final_reply")
-    assert.equal((await run({ prompt: "EDIT_FIRST", read_only: true })).error, "agy_permission_blocked")
+    assert.equal((await run({ prompt: "EDIT_FIRST", read_only: true })).error, "agy_permission_read_only")
     calls.length = 0
     const result = await run()
     const perms = JSON.parse(result.reply)
@@ -345,9 +505,10 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     assert.equal(perms.shell.optionId, "reject_once")
     assert.equal(perms.other.optionId, "reject_once")
     assert.deepEqual(calls.map(c => [c.action, c.resources]), [
-      ["subagent", ["general", "agy_subagent"]], ["read", ["src/app.js"]], ["edit", ["src/app.js"]], ["shell", ["git status"]],
+      ["subagent", ["general", "agy_subagent"]], ["read", ["src/app.js"]], ["edit", ["src/app.js"]],
+      ["external_directory", ["/repo/*"]], ["read", ["/repo/.env"]], ["shell", ["git status"]],
     ])
-    assert.deepEqual(calls.map(c => c.agent), ["build", "general", "general", "general"])
+    assert.ok(calls.slice(1).every(c => c.agent === "general"))
     calls.length = 0
     assert.equal(JSON.parse((await run({ read_only: true })).reply).read.optionId, "reject_once")
     assert.deepEqual(calls.map(c => [c.agent, c.resources]), [
@@ -360,21 +521,74 @@ test("plugin checks launches as the caller and forwarded requests as the native 
   }
 })
 
-async function noticeHarness(t, synthetic, permission = () => {}) {
-  const { directory, command } = await fakeCommand(t)
+async function noticeHarness(t, synthetic, permission = () => {}, options = {}) {
+  const { directory, command } = options.fixture ?? await fakeCommand(t)
   const saved = process.env.VCW_TEST_HOME
-  process.env.VCW_TEST_HOME = directory
-  t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
+  if (saved === undefined) {
+    process.env.VCW_TEST_HOME = directory
+    t.after(() => { delete process.env.VCW_TEST_HOME })
+  }
   const tools = new Map()
   t.after(await plugin.setup({
-    location: { directory }, options: { agy_acp_command: command, state_dir: directory },
+    location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
+    options: { agy_acp_command: command, state_dir: directory },
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
-    session: { hook: async () => {}, get: async () => ({ location: { directory } }), synthetic },
+    agent: options.agent,
+    session: { hook: async () => {}, get: async () => ({ location: { directory }, permissions: options.permissions }), synthetic },
   }))
   return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
 }
+
+test("native role allowlists work without ignoring targeted AGY rules on launch or resume", { timeout: 10000 }, async t => {
+  const calls = []
+  const permissions = []
+  const rules = [{ action: "subagent", resource: "*", effect: "deny" },
+    { action: "subagent", resource: "general", effect: "allow" },
+    { action: "subagent", resource: "explore", effect: "allow" }]
+  const run = await noticeHarness(t, undefined, c => {
+    calls.push(c)
+    if (c.resources.includes("agy_subagent")) throw new Error("runner denied")
+  }, { permissions, agent: { get: async ({ agentID }) => {
+    assert.equal(agentID, "build")
+    return { data: { id: agentID, permissions: rules } }
+  } } })
+  const first = await run()
+  assert.deepEqual(calls[0].resources, ["general"])
+  assert.deepEqual(calls[0].save, ["general"])
+  await run({ read_only: true })
+  assert.deepEqual(calls[1].resources, ["explore"])
+  rules.push({ action: "subagent", resource: "agy_*", effect: "deny" })
+  await assert.rejects(run({ session_id: first.session_id }), /runner denied/)
+  rules.pop()
+  permissions.push({ action: "*", resource: "agy_subagent", effect: "deny" })
+  await assert.rejects(run(), /runner denied/)
+  assert.deepEqual(calls[3].resources, ["general", "agy_subagent"])
+})
+
+test("OpenCode owns Always allow with native per-action and external project scopes", { timeout: 10000 }, async t => {
+  const { probe, calls } = await permissionProbe(t)
+  await probe({ kind: "execute", rawInput: { CommandLine: "pwd", Cwd: "/" } })
+  assert.deepEqual(calls[0].resources, ["/*"])
+  assert.deepEqual(calls[0].save, ["/*"])
+  assert.equal(calls[1].save, undefined)
+  await probe({ kind: "read", rawInput: { Path: "/outside/file" } })
+  assert.deepEqual(calls.map(c => c.save), [["/outside/*"], ["*"]])
+  const { directory } = await fakeCommand(t)
+  await mkdir(join(directory, ".git"))
+  await probe({ kind: "edit", rawInput: { Path: join(directory, "src/file") } })
+  assert.deepEqual(calls[0].resources, [`${directory}/src/*`])
+  assert.deepEqual(calls.map(c => c.save), [[`${directory}/*`], ["*"]])
+  for (const [kind, rawInput] of [
+    ["edit", { Path: "file?.js" }], ["read", { Path: "file" }],
+    ["glob", { Pattern: "*.js" }], ["search", { Pattern: "test" }],
+    ["webfetch", { url: "https://example.org" }], ["websearch", { Query: "hello" }],
+  ]) {
+    assert.match((await probe({ kind, rawInput })).reply, /allow_once/)
+    assert.deepEqual(calls.map(c => c.save), [["*"]])
+  }
+})
 
 test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => {
   const notices = []
@@ -451,6 +665,25 @@ test("late approvals cannot authorize a cancelled or timed-out edit", { timeout:
   }
 })
 
+test("cancelling while OpenCode checks a directory stops subsequent checks", { timeout: 10000 }, async t => {
+  const controller = new AbortController()
+  const pending = Promise.withResolvers()
+  const calls = []
+  const run = await noticeHarness(t, undefined, c => {
+    calls.push(c.action)
+    if (c.action === "external_directory") {
+      controller.abort()
+      return pending.promise
+    }
+  })
+  const tool = { kind: "read", rawInput: { Path: "/outside/file" } }
+  const result = await run({ prompt: `PROBE ${JSON.stringify(tool)}` }, { signal: controller.signal })
+  assert.equal(result.status, "cancelled")
+  pending.resolve()
+  assert.equal((await run()).status, "completed")
+  assert.deepEqual(calls, ["subagent", "external_directory", "subagent"])
+})
+
 test("truncated and refused replies cannot complete a review", async (t) => {
   const { directory, command } = await fakeCommand(t)
   const runner = createAgySubagent({ command })
@@ -517,7 +750,7 @@ test("empty or interrupted reviews are not successes; only the caller resumes th
   for (const prompt of interrupted) {
     const result = await review(prompt)
     assert.equal(result.status, "error", prompt)
-    assert.equal(result.error, prompt.includes("FAILED_TOOL") ? "agy_permission_blocked" : "agy_no_final_reply")
+    assert.equal(result.error, prompt.includes("FAILED_TOOL") ? "agy_permission_read_only" : "agy_no_final_reply")
     assert.ok(result.session_id)
     const resumed = await review("Finish the review", result.session_id)
     assert.equal(resumed.session_id, result.session_id)
@@ -536,7 +769,8 @@ test("resume requires the original parent, directory and mode, even for an unkno
   t.after(() => runner.close())
   const context = { directory, sessionID: "parent" }
   const first = await runner.run({ prompt: "one" }, context)
-  assert.match(first.reply, /accept-edits/)
+  assert.match(first.reply, /default/)
+  assert.equal((await runner.run({ prompt: "EDIT_FIRST" }, context)).error, "agy_permission_unavailable")
   const resume = { prompt: "two", session_id: first.session_id }
   for (const [input, ctx] of [[resume, { directory }], [resume, { ...context, sessionID: "other" }],
     [{ ...resume, cwd: "/" }, context], [{ ...resume, read_only: true }, context],
@@ -547,7 +781,7 @@ test("resume requires the original parent, directory and mode, even for an unkno
   const messages = await readFile(log, "utf8")
   assert.equal(messages.match(/session\/load/g)?.length, 1)
   assert.match(messages, /session\/close/)
-  assert.equal(messages.match(/session\/prompt/g).length, 2)
+  assert.equal(messages.match(/session\/prompt/g).length, 3)
 })
 
 test("prompt deadlines and caller cancellations have distinct stop reasons without an ACP acknowledgement", async (t) => {
