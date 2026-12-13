@@ -69,12 +69,12 @@ function save(enabled) {
   }
 }
 
-const usage = "Usage: /vibe-agy-cli on or /vibe-agy-cli off."
+const usage = "Usage: /vibe-agy-cli for status, /vibe-agy-cli on or /vibe-agy-cli off."
 function message(arg) {
   if (arg && arg !== "on" && arg !== "off") return usage
   if (arg) {
     try { save(arg === "on") } catch {
-      return "Could not save Antigravity CLI permission. Check your private Vibe Workflow state directory."
+      return "Could not save Antigravity CLI permission. Check ownership and permissions on your vibe-workflow/agy-cli state folder."
     }
   }
   const status = `Antigravity CLI: ${agyEnabled() ? "on" : "off"} for all projects.`

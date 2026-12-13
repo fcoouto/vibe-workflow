@@ -40,7 +40,9 @@ test("vibe-agy-cli persists only explicit on and off", async t => {
   const a = await command()
   assert.match(await a(""), /off.*all projects.*models.*quota.*delegat/i)
   await assert.rejects(readdir(process.env.XDG_STATE_HOME), { code: "ENOENT" })
-  for (const bad of ["ON", "on now", "off on"]) assert.match(await a(bad), /usage/i)
+  for (const bad of ["ON", "on now", "off on"]) {
+    assert.match(await a(bad), /usage: \/vibe-agy-cli .*status.*\/vibe-agy-cli on.*\/vibe-agy-cli off/i)
+  }
   assert.equal(agyEnabled(), false)
   const python = () => execFileSync("python3", ["-B", "-c",
     "from runtime.plans.antigravity.agy import enabled; print(enabled())"], { encoding: "utf8" }).trim()
