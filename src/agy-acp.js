@@ -163,6 +163,14 @@ export function createAgyModels({ env = process.env, enabled = () => agyEnabled(
   }
 
   return {
+    snapshotModel(modelRef) {
+      const parsed = parseModelRef(modelRef)
+      if (!parsed?.base) return
+      const { base: id, effort } = parsed
+      const lab = { __proto__: null, gemini: "Google", claude: "Anthropic", gpt: "OpenAI" }[id.split("-")[0]]
+      const name = cached?.find(model => model.id === id)?.name
+      return { cli: "AGY", lab, name, providerID: PROVIDER, id, variant: effort }
+    },
     async list() {
       if (!enabled()) return []
       if (cached !== null && now() < expiresAt) return cached

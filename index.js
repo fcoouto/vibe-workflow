@@ -14,6 +14,7 @@ import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckout
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
+import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -377,11 +378,13 @@ export default {
     }
     // Subagent links and ready marks for the rating reminder; memory only.
     const reminder = createRatingReminder({ open: openPick })
+    const agentSessions = await createAgentSessions(ctx)
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
     // link one when it completes afterwards.
     const forgetSession = (sessionID) => {
       for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
       reminder.forgetSession(sessionID)
+      agentSessions.forget(sessionID)
     }
     let closed = false
     const project = createProjectSettings(directory)
@@ -864,24 +867,12 @@ export default {
         if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
-        const notice = async (text, description, metadata) => {
-          try {
-            await ctx.session.synthetic?.({ sessionID, resume: false, text, description, metadata },
-              { signal: AbortSignal.timeout(3000) })
-          } catch {}
-        }
         let finish
         const onDispatch = (resumed, label) => {
-          const action = resumed ? "Updated" : "Started"
-          const sent = notice(`${action} AGY Agent`, `${action} AGY Agent · ${label}`)
-          // OpenCode treats every subagent notice as an outcome, even without a state.
-          finish = (status) => sent.then(() => {
-            const state = status === "completed" || status === "cancelled" ? status : "error"
-            return notice(`AGY task ${state}`, label, { source: "subagent", agent: "AGY", state })
-          })
+          finish = agentSessions.start({ parent: { ...session, id: sessionID }, role, label, resumed, prompt: request.prompt })
         }
         const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert, onDispatch })
-        void finish?.(answer.status)
+        void finish?.({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
         return { content: JSON.stringify(answer) }
       },
     }))
@@ -1032,6 +1023,7 @@ export default {
       subscription.abort()
       googleLimit.close()
       agySubagent.close()
+      agentSessions.close()
       agyModels.clear()
       advice.close()
       titles.close()

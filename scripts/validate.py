@@ -23,7 +23,7 @@ def validate(root, exported=False):
         path = root / name
         if not path.is_file() or path.is_symlink() or path.resolve() != path or path.stat().st_size > 1 << 20:
             raise ValueError("package_path_invalid")
-        if path.suffix not in (".py", ".js", ".json", ".md"):
+        if path.suffix not in (".py", ".js", ".cjs", ".json", ".md"):
             continue
         text = path.read_text()
         if re.search(r"/Users/[^/]+/|/home/[^/]+/|[A-Z]:\\\\Users\\\\", text):
@@ -52,7 +52,7 @@ def validate(root, exported=False):
         elif path.suffix == ".json":
             json.loads(text)
     package = json.loads((root / "package.json").read_text())
-    if package.get("dependencies") or package.get("exports") != {".": "./index.js"}:
+    if package.get("dependencies") or package.get("exports") != {".": "./index.js", "./gui-experimental": "./src/agent-desktop.cjs"}:
         raise ValueError("plugin_metadata_invalid")
     return len(FILES), sum((root / name).stat().st_size for name in FILES)
 

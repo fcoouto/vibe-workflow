@@ -1,0 +1,152 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { setImmediate as flush } from "node:timers/promises"
+import desktop from "../../src/agent-desktop.cjs"
+import { createAgentSessions } from "../../src/agent-sessions.js"
+
+const location = { directory: "/project" }
+const parent = { id: "ses_caller", projectID: "project", location, metadata: { private: true } }
+const turn = { parent, role: "general", prompt: "Check input", label: "Review" }
+const model = { cli: "Demo", lab: "Example Lab", name: "Example Model", providerID: "demo-cli", id: "example" }
+const result = { status: "completed", reply: "Looks good", model }
+const bounded = { timeout: 10000 }
+
+async function harness(t, { windows = 1, importing, readback } = {}) {
+  const notices = [], events = [], imports = [], listeners = new Set()
+  const children = new Map()
+  let handlers, contract
+  const sessions = await createAgentSessions({
+    location,
+    session: {
+      synthetic: async n => notices.push(n),
+      get: async ({ sessionID }) => sessionID === parent.id ? parent : readback?.(children.get(sessionID)) ?? children.get(sessionID),
+    },
+    rpc: { register: async (definition, methods) => {
+      handlers = methods
+      contract = definition
+      return { events: { emit: async (name, data) => {
+        events.push(data)
+        for (const listener of listeners) listener({ type: `rpc.${definition.id}.${name}`, location, data })
+      } } }
+    } },
+  })
+  t.after(() => sessions.close())
+  const client = {
+    rpc(definition) {
+      assert.equal(definition.id, contract.id)
+      return {
+        events: { on(name, fn) {
+          assert.equal(name, "ready")
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        } },
+        ...Object.fromEntries(Object.entries(handlers).map(([name, fn]) => [name, async (input, options) => {
+          assert.equal(options.location.directory, location.directory)
+          return fn(input)
+        }])),
+      }
+    },
+    experimental: { session: { import: async snapshot => {
+      imports.push(snapshot)
+      await importing?.(snapshot)
+      children.set(snapshot.info.id, snapshot.info)
+      return { data: snapshot.info }
+    } } },
+  }
+  for (let i = 0; i < windows; i++) t.after(desktop.default.setup({ client }))
+  return { sessions, notices, events, imports, handlers, children }
+}
+
+test("two Desktop windows import only once per task, even with identical labels", bounded, async t => {
+  const { sessions, notices, imports, events } = await harness(t, { windows: 2 })
+  await Promise.all(["Check A", "Check B"].map(prompt => sessions.start({ ...turn, prompt })(result)))
+  assert.equal(imports.length, 2)
+  assert.equal(new Set(imports.map(s => s.info.id)).size, 2)
+  assert.equal(new Set(imports.flatMap(s => s.messages.map(m => m.id))).size, 4)
+  assert.deepEqual(imports.map(s => s.messages[0].text).sort(), ["Check A", "Check B"])
+  for (const { info, messages } of imports) {
+    assert.match(info.id, /^ses_/)
+    assert.equal(info.parentID, parent.id)
+    assert.equal(info.outcome, "succeeded")
+    assert.equal(info.metadata, undefined)
+    assert.deepEqual(info.model, { providerID: "Example Lab (Demo)", id: "Example Model" })
+    assert.deepEqual(messages[1].model, { providerID: "demo-cli", id: "example" })
+    assert.equal(notices.filter(n => n.metadata?.childID === info.id).length, 1)
+  }
+  assert.ok(events.every(e => Object.keys(e).join() === "ticket"))
+  assert.doesNotMatch(JSON.stringify([events, notices]), /Check A|Check B|Looks good/)
+})
+
+test("wrong directory cannot consume a ticket; replay and forged destinations cannot link", bounded, async t => {
+  const { sessions, handlers, events, notices, children } = await harness(t, { windows: 0 })
+  const done = sessions.start(turn)(result)
+  await flush()
+  const input = { ...events[0], directory: location.directory }
+  assert.deepEqual(await handlers.claim({ ...input, directory: "/other" }), {})
+  const { snapshot, receipt } = await handlers.claim(input)
+  assert.ok(snapshot)
+  assert.deepEqual(await handlers.claim(input), {})
+  await handlers.finish({ ...input, ok: false })
+  await handlers.finish({ ...input, directory: "/other", receipt, ok: false })
+  children.set(snapshot.info.id, snapshot.info)
+  await handlers.finish({ ...input, receipt, ok: true, childID: "ses_fake" })
+  await done
+  await handlers.finish({ ...input, receipt, ok: true })
+  assert.equal(notices.length, 2)
+  assert.equal(notices[1].metadata.childID, snapshot.info.id)
+  assert.ok(receipt && receipt !== input.ticket)
+  assert.ok(!JSON.stringify([events, notices]).includes(receipt))
+})
+
+test("deleted parents and locations the public import cannot represent never offer a transcript", bounded, async t => {
+  const { sessions, events, notices } = await harness(t)
+  const finish = sessions.start(turn)
+  sessions.forget(parent.id)
+  await finish(result)
+  await sessions.start({ ...turn, parent: { ...parent, location: { ...location, workspaceID: "ws_other" } } })(result)
+  assert.deepEqual(events, [])
+  assert.equal(notices.filter(n => n.metadata?.childID).length, 0)
+})
+
+test("failed import or mismatched child data keeps exactly one plain outcome", bounded, async t => {
+  for (const options of [
+    { importing: () => { throw Error("offline") } },
+    ...[{ parentID: "other" }, { id: "other" }, { projectID: "other" }, { location: { directory: "/other" } }]
+      .map(change => ({ readback: info => ({ ...info, ...change }) })),
+  ]) {
+    const { sessions, notices } = await harness(t, options)
+    await sessions.start(turn)(result)
+    assert.deepEqual(notices.map(n => n.metadata?.state), [undefined, "completed"])
+    assert.equal(notices[1].metadata.childID, undefined)
+  }
+})
+
+test("timeout and cleanup release tickets, even when import finishes late", bounded, async t => {
+  for (const action of ["forget", "close", "timeout"]) {
+    const hold = Promise.withResolvers()
+    const { sessions, notices, imports, children } = await harness(t, { importing: () => hold.promise })
+    const done = sessions.start(turn)(result)
+    await flush()
+    assert.equal(imports.length, 1)
+    if (action === "forget") sessions.forget(parent.id)
+    if (action === "close") sessions.close()
+    await done
+    hold.resolve()
+    await flush()
+    assert.equal(children.size, 1)
+    assert.equal(notices.length, 2)
+    assert.equal(notices[1].metadata.childID, undefined)
+  }
+})
+
+test("overflow does not evict pending claims; missing models skip handoff", bounded, async t => {
+  const { sessions, handlers, events, notices } = await harness(t, { windows: 0 })
+  await sessions.start(turn)({ ...result, model: undefined })
+  const waiting = Array.from({ length: 64 }, () => sessions.start(turn)(result))
+  await sessions.start(turn)(result)
+  assert.equal(events.length, 64)
+  assert.ok((await handlers.claim({ ...events[0], directory: location.directory })).snapshot)
+  sessions.close()
+  await Promise.all(waiting)
+  assert.equal(notices.filter(n => n.metadata?.state === "completed").length, 66)
+})

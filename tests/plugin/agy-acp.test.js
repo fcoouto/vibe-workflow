@@ -570,7 +570,9 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
     agent: options.agent,
-    session: { hook: async () => {}, get: async () => ({ location: { directory }, permissions: options.permissions }), synthetic },
+    rpc: options.rpc,
+    session: { hook: async () => {}, get: async ({ sessionID }) => options.children?.get(sessionID) ??
+      ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions }), synthetic },
   }))
   return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
@@ -691,29 +693,75 @@ test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => 
   const first = run({ prompt: "EDIT_FIRST private prompt", description: " Check\n\u202eaccess " })
   await asked.promise
   pending.resolve()
-  assert.deepEqual(notices.map(n => n.description), ["Started AGY Agent · Check access"])
+  assert.deepEqual(notices.map(n => n.description), ["Started Vibe Agent · Check access"])
   const result = await first
   assert.equal(result.reply, "allow_once")
   const resume = { session_id: result.session_id }
   assert.equal((await run({ ...resume, description: "Foreign" }, { sessionID: "other" })).error, "invalid_session")
   await run(resume)
   assert.deepEqual(notices.map(n => n.description), [
-    "Started AGY Agent · Check access", "Check access",
-    "Updated AGY Agent · Check access", "Check access",
+    "Started Vibe Agent · Check access", "Check access",
+    "Updated Vibe Agent · Check access", "Check access",
   ])
   assert.equal(notices[0].metadata?.source, undefined)
-  assert.deepEqual(notices[1].metadata, { source: "subagent", agent: "AGY", state: "completed" })
+  assert.deepEqual(notices[1].metadata, { source: "subagent", agent: "Vibe", state: "completed" })
   await run({ ...resume, description: "New label", prompt: "PARTIAL max_tokens" })
-  assert.equal(notices[4].description, "Updated AGY Agent · New label")
+  assert.equal(notices[4].description, "Updated Vibe Agent · New label")
   assert.equal(notices[5].metadata.state, "error")
   await run({ ...resume, prompt: "PARTIAL cancelled" })
   assert.equal(notices[7].description, "New label")
   assert.equal(notices[7].metadata.state, "cancelled")
+  assert.equal(notices[5].metadata.agent, "Vibe")
+  assert.equal(notices[7].metadata.agent, "Vibe")
   await run({ prompt: "UNRELATED_ERROR" })
   assert.equal(notices[9].description, "Delegated task")
   assert.equal(notices[9].metadata.state, "error")
   assert.ok(notices.every(n => n.sessionID === "parent" && n.resume === false))
   assert.doesNotMatch(JSON.stringify(notices), /agy-ses-|private detail|private prompt|allow_once|Part 1|draft|Foreign/)
+})
+
+test("AGY returns before import; each successful Vibe turn links its own original prompt and reply", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const children = new Map(), notices = [], tickets = []
+  let handlers
+  const rpc = { register: async (_, methods) => {
+    handlers = methods
+    return { events: { emit: async (_, data) => tickets.push(data) } }
+  } }
+  const run = await noticeHarness(t, n => notices.push(n), undefined, { fixture, children, rpc })
+  const input = { prompt: "private task", read_only: true, model: "agy-acp/gemini-4-neon#high", description: "Review" }
+  const first = await run(input)
+  assert.equal(first.status, "completed")
+  assert.equal(tickets.length, 1)
+  assert.equal(notices.length, 1)
+  const follow = { session_id: first.session_id, read_only: true, prompt: "private follow-up", model: "claude-opus-5-5-low" }
+  const second = await run(follow)
+  for (const [i, request, result, providerID, variant] of [
+    [0, input, first, "Google (AGY)", "high"], [1, follow, second, "Anthropic (AGY)", "low"],
+  ]) {
+    const { ticket } = tickets[i]
+    const { snapshot, receipt } = await handlers.claim({ ticket, directory: fixture.directory })
+    const { info, messages } = snapshot
+    assert.equal(info.parentID, "parent")
+    assert.equal(info.agent, "explore")
+    assert.equal(info.title, "Review")
+    assert.equal(info.model.providerID, providerID)
+    assert.equal(info.model.variant, variant)
+    assert.equal(messages.length, 2)
+    assert.equal(messages[0].text, request.prompt)
+    assert.deepEqual(messages[1].content, [{ type: "text", text: result.reply }])
+    assert.equal(messages[1].model.providerID, "agy-acp")
+    assert.doesNotMatch(JSON.stringify(snapshot), /agy-ses-|Read-only task|private detail/)
+    children.set(info.id, info)
+    await handlers.finish({ ticket, receipt, directory: fixture.directory, ok: true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(notices.at(-1).metadata.childID, info.id)
+  }
+  assert.equal(children.size, 2)
+  await run({ ...follow, prompt: "PARTIAL max_tokens" })
+  await run({ ...follow, prompt: "PARTIAL cancelled" })
+  assert.equal(tickets.length, 2)
+  assert.doesNotMatch(JSON.stringify([tickets, notices]), /private|agy-ses-|Part 1|draft/)
 })
 
 test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
@@ -928,11 +976,17 @@ print("gemini-4-neon-high\\tGemini 4 Neon (High)")
 print("gemini-4-neon-low\\tGemini 4 Neon (Low)")
 `)
   const models = createAgyModels({ command: ["python3", "-B", script, counterFile] })
+  assert.equal(models.snapshotModel("constructor-model").lab, undefined)
+  assert.equal(models.snapshotModel("unknown-id").name, undefined)
+  assert.equal(models.snapshotModel(undefined), undefined)
   const first = await models.list()
   const second = await models.list()
   assert.deepEqual(first, second)
   assert.equal(first.length, 1)
   assert.deepEqual(first[0].variants, ["low", "high"])
+  assert.deepEqual(models.snapshotModel("agy-acp/gemini-4-neon#high"), {
+    cli: "AGY", lab: "Google", name: "Gemini 4 Neon", providerID: "agy-acp", id: "gemini-4-neon", variant: "high",
+  })
   assert.equal(await readFile(counterFile, "utf8"), "1")
   await writeFile(grant, "false\n")
   assert.deepEqual(await models.list(), [])
