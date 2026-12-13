@@ -24,25 +24,34 @@ an agent-facing settings tool or an AGY probe.
   turns can finish. It does not sign out, delete history or reset quota limits.
 
 Only exact `on` and `off` arguments change the choice. Repeating either is
-safe. Show usage for other input. Confirm the saved state or report a write
-failure without claiming a change.
+safe. Show usage for other input. Confirm the saved state and all-projects
+scope or report a write failure without claiming a change.
 
 ## Enforcement
 
-Use one private user-owned source of truth outside the repository. Neither
+The plugin owns the command and dispatch; selection remains advisory.
+Use one private user-owned preference under the user's Vibe Workflow state
+directory, resolved independently of checkout options. Neither
 project preferences nor a project-supplied `state_dir` can grant access.
-Missing, invalid, unsafe or unreadable consent means off. Check on demand
-across open projects without polling or requiring a restart.
+Use atomic updates. Refuse links, foreign owners and paths writable by
+others. Missing, invalid, unsafe or unreadable consent means off. Check on
+demand across open projects without polling or requiring a restart.
 
 While off, skip CLI lookup, `agy models`, and `agy usage --json`, including
 account proof, refreshes and queued retries. Exclude AGY from Smart Router
-and named or automatic Council seats even with warm caches. Check again
-before dispatch after permission waits. Refuse direct `agy_subagent` starts
-and resumes with `agy_disabled` and the opt-in command.
+and automatic Council picks even with warm caches. Keep normal no-candidate
+outcomes. For an explicitly named AGY seat, mark the roster not ready and
+identify the disabled seat. Never substitute another model.
+
+Check again before dispatch after permission waits. Refuse `agy_subagent`
+starts and resumes with a structured `agy_disabled` error and the opt-in
+command. Discard work blocked while off. Do not retry it on another provider
+or replay it on re-enabling.
 
 Enabling never grants spend or action permissions. Keep existing session,
 workspace, quota and OpenCode permission checks. Native `google-ai-plan`
-remains independent. This controls Vibe Workflow's AGY integration only.
+remains independent. This controls Vibe Workflow's AGY integration only;
+it cannot restrict unrelated processes running as the same OS user.
 
 ## Verification
 
@@ -50,4 +59,5 @@ Use isolated homes and recording fake CLIs. Prove zero invocations by
 default, after upgrade, on status, and after disabling from another project
 with cached picks and queued work. Test invalid input, storage failures,
 project overrides, enabled discovery and delegation, and native routing
-while off. Document the command and upgrade default where users find AGY.
+while off. Document the command and upgrade default in the README and
+release notes.
