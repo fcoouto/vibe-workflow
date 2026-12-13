@@ -1,6 +1,6 @@
 // Thin local `agy acp` stdio client and zero-token `agy models` reader for delegated subagent runs.
 import { spawn } from "node:child_process"
-import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs"
+import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path"
 
@@ -271,6 +271,14 @@ function targetPaths(cwd, path) {
   return [...new Set([named, actual])]
 }
 
+// Match OpenCode FileAccess: ask about the directory, offer to remember its enclosing project.
+function externalScope(directory) {
+  for (let root = directory; ; root = dirname(root)) {
+    if (existsSync(join(root, ".git")) || existsSync(join(root, ".hg"))) return join(root, "*")
+    if (dirname(root) === root) return join(directory, "*")
+  }
+}
+
 export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false) {
   const operation = operationOf(toolCall)
   const invalid = { operation, error: "agy_permission_invalid" }
@@ -286,6 +294,7 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
   const external = new Set()
   const resources = new Set()
   const paths = []
+  let commandDirectory
   if (operation === "websearch" || operation === "webfetch") {
     const field = operation === "websearch" ? /^query$/i : /^url$/i
     const value = typeof input === "string" ? input : oneField(input, field)
@@ -305,6 +314,7 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
                !/^(commandline|command|description|toolsummary|blocking|waitmsbeforeasync|safeToAutoRun|timeout|timeoutms)$/i.test(key)) return invalid
     }
     if (paths.length > 1 || !paths.every(validString)) return invalid
+    commandDirectory = paths[0]
     const locations = toolPaths({ locations: toolCall.locations }, operation)
     if (!locations) return invalid
     paths.push(...locations)
@@ -318,7 +328,7 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
       if (operation === "glob" && (isAbsolute(pattern) || pattern.startsWith("~/") || pattern.split("/").includes(".."))) {
         const prefix = pattern.split(/[*?{[]/, 1)[0]
         if (pattern.slice(prefix.length).split("/").includes("..")) return invalid
-        const base = prefix.endsWith("/") ? prefix : dirname(prefix)
+        const base = prefix.endsWith("/") || prefix.split("/").at(-1) === ".." ? prefix : dirname(prefix)
         if (isAbsolute(base) || base.startsWith("~/") || base === "~") paths.push(base)
         else if (paths.length) paths.push(...paths.map(root => `${root}/${base}`))
         else paths.push(base)
@@ -341,8 +351,8 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
         }
         const internal = local || (project !== "/" && inside(project, target))
         if (!internal) {
-          const folder = shell || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
-          external.add(join(folder ? target : dirname(target), "*"))
+          const folder = path === commandDirectory || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
+          external.add(folder ? target : dirname(target))
         }
         if (!search && !shell) resources.add(internal ? relative(local ?? directory, target) || "." : target)
       }
@@ -350,8 +360,10 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
   } catch { return invalid }
   if (operation === "move" && resources.size < 2) return invalid
   const checks = []
-  if (external.size) checks.push({ action: "external_directory", resources: [...external] })
-  checks.push({ action, resources: [...resources] })
+  if (external.size) checks.push({ action: "external_directory", resources: [...external].map(dir => join(dir, "*")),
+    save: [...external].map(externalScope) })
+  // Only OpenCode's native shell scanner can propose a command prefix.
+  checks.push({ action, resources: [...resources], ...(!shell && { save: ["*"] }) })
   return { operation, checks, targets }
 }
 

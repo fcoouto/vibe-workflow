@@ -305,11 +305,12 @@ test("external permissions cover all targets before access and stop at denial", 
     ["external_directory", ["/outside/*"]], ["shell", ["pwd"]],
   ])
   await probe({ kind: "execute", rawInput: { CommandLine: "pwd" }, locations: [{ path: "/outside/work" }] })
-  assert.deepEqual(calls.map(c => c.resources), [["/outside/work/*"], ["pwd"]])
+  assert.deepEqual(calls.map(c => c.resources), [["/outside/*"], ["pwd"]])
   await probe({ kind: "glob", rawInput: { Pattern: "/outside/*.js" } })
   assert.deepEqual(calls.map(c => c.resources), [["/outside/*"], ["/outside/*.js"]])
   const search = { kind: "glob", rawInput: { Pattern: "../*.js" } }
   assert.equal((await probe(search, true)).error, "agy_permission_read_only")
+  assert.equal((await probe({ kind: "glob", rawInput: { Pattern: ".." } }, true)).error, "agy_permission_read_only")
   deny = true
   assert.equal((await probe(move)).error, "agy_permission_denied")
   assert.deepEqual(calls.map(c => c.action), ["external_directory"])
@@ -331,7 +332,7 @@ test("linked workspaces resolve relative parents and normalize the worktree boun
   assert.equal(sibling.checks[0].action, "external_directory")
   assert.ok(sibling.checks.at(-1).resources.includes(join(real.directory, "../other")))
   const local = hostChecks(read(join(real.directory, "file")), alias, alias, directory, true)
-  assert.deepEqual(local.checks, [{ action: "read", resources: ["file"] }])
+  assert.deepEqual(local.checks, [{ action: "read", resources: ["file"], save: ["*"] }])
   assert.equal(hostChecks(read("/outside/file"), directory, directory, "/./").checks[0].action, "external_directory")
 })
 
@@ -390,7 +391,7 @@ test("forwarded file permissions require every target, including both ends of a 
   assert.equal(check("edit", { Files: ["src/a", null] }), null)
   assert.equal(check("read", { Path: "src/a" }, [{}]), null)
   assert.deepEqual(check("move", { source: "src/a", destination: "src/b" }),
-    { action: "edit", resources: ["src/a", "src/b"] })
+    { action: "edit", resources: ["src/a", "src/b"], save: ["*"] })
 })
 
 test("AGY edit text requires a valid edit path even with location hints", async (t) => {
@@ -399,7 +400,7 @@ test("AGY edit text requires a valid edit path even with location hints", async 
   const input = { Path: "src/a", ...text }
   const check = (rawInput, kind = "edit", path = "src/a") =>
     hostChecks({ kind, rawInput, locations: [{ path }] }, directory, directory).checks?.at(-1) ?? null
-  assert.deepEqual(check(input), { action: "edit", resources: ["src/a"] })
+  assert.deepEqual(check(input), { action: "edit", resources: ["src/a"], save: ["*"] })
   for (const bad of [text, { ...input, Path: ["src/a"] },
     { ...input, Target: false }, { ...input, Replacement: {} }, { Path: "src/a", Target: "old" },
     { Path: "src/a", Replacement: "" }, { ...input, unknown: "src/b" }]) assert.equal(check(bad), null)
@@ -475,7 +476,7 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     assert.deepEqual(calls[0].resources, ["general", "agy_subagent"])
     assert.deepEqual(calls[1].resources, ["tests/run/test_adapters.py"])
     assert.ok(calls.every(c => c.sessionID === "parent" && c.source.messageID === "msg" && c.source.id === "call"))
-    assert.deepEqual(calls[1].save, ["tests/run/test_adapters.py"])
+    assert.deepEqual(calls[1].save, ["*"])
     const resume = { session_id: approved.session_id, prompt: "EDIT_FIRST" }
     denyLaunch = true
     await assert.rejects(run(resume), /launch denied/)
@@ -566,20 +567,26 @@ test("native role allowlists work without ignoring targeted AGY rules on launch 
   assert.deepEqual(calls[3].resources, ["general", "agy_subagent"])
 })
 
-test("OpenCode may save narrow file and directory grants, not patterns from tool input", { timeout: 10000 }, async t => {
+test("OpenCode owns Always allow with native per-action and external project scopes", { timeout: 10000 }, async t => {
   const { probe, calls } = await permissionProbe(t)
   await probe({ kind: "execute", rawInput: { CommandLine: "pwd", Cwd: "/" } })
   assert.deepEqual(calls[0].resources, ["/*"])
-  assert.equal(calls[0].save, undefined)
+  assert.deepEqual(calls[0].save, ["/*"])
+  assert.equal(calls[1].save, undefined)
   await probe({ kind: "read", rawInput: { Path: "/outside/file" } })
-  assert.deepEqual(calls.map(c => c.save), [["/outside/*"], ["/outside/file"]])
+  assert.deepEqual(calls.map(c => c.save), [["/outside/*"], ["*"]])
+  const { directory } = await fakeCommand(t)
+  await mkdir(join(directory, ".git"))
+  await probe({ kind: "edit", rawInput: { Path: join(directory, "src/file") } })
+  assert.deepEqual(calls[0].resources, [`${directory}/src/*`])
+  assert.deepEqual(calls.map(c => c.save), [[`${directory}/*`], ["*"]])
   for (const [kind, rawInput] of [
-    ["edit", { Path: "file?.js" }], ["read", { Path: "/out*side/file" }],
-    ["execute", { command: "pwd" }], ["search", { Pattern: "test" }],
+    ["edit", { Path: "file?.js" }], ["read", { Path: "file" }],
+    ["glob", { Pattern: "*.js" }], ["search", { Pattern: "test" }],
     ["webfetch", { url: "https://example.org" }], ["websearch", { Query: "hello" }],
   ]) {
     assert.match((await probe({ kind, rawInput })).reply, /allow_once/)
-    assert.ok(calls.every(c => !c.save))
+    assert.deepEqual(calls.map(c => c.save), [["*"]])
   }
 })
 

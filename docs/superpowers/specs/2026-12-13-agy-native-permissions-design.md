@@ -14,7 +14,7 @@ Unrestricted CLI approval loses explicit OpenCode denials.
   native role (`general`, or `explore` for read-only). Remove the redundant
   runner requirement for ordinary role allowlists. Honor explicit runner
   restrictions. Use the role, original session and source for each action.
-  Let OpenCode manage saved approvals with narrowly scoped patterns. Only
+  Let OpenCode manage saved approvals with its native scopes. Only
   reply `allow_once` to ACP, never after cancellation or a changed target.
 - Translate known tool identities and structured inputs, including single
   and batch text edits, writes, moves, deletes, reads, grep/glob, web
@@ -40,10 +40,10 @@ Unrestricted CLI approval loses explicit OpenCode denials.
 
 Use the caller's effective agent and session rules to identify explicit
 runner restrictions, leaving the decision to `permission.assert`. If rules
-are unavailable, keep both launch targets. Propose only literal `save`
-resources without wildcard characters for roles and file targets, and
-directory boundaries for external access. Never save raw shell text or
-web/search data. Check grep/glob patterns and web URLs/queries as native
+are unavailable, keep both launch targets. Match OpenCode 2.3.2 `save` scopes:
+role for launch, `*` per file, search or web action, and the enclosing project
+or directory for external access, including `/*` at root. Do not propose
+shell prefixes without the scanner. Check grep/glob patterns and web URLs/queries as native
 resources. Use `location.project.directory` only for the matching session
 location. Compare the entire path decision again after approval, including
 targets not yet created. This cannot lock a file across process boundaries.

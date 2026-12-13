@@ -25,7 +25,7 @@ No dependencies, config changes, live inference, installation or publishing. Kee
 ## Review focus
 
 - Named runner restrictions must survive removal of the extra launch target.
-- Never save a wildcard from a literal filename, command or query.
+- Match native OpenCode “Always allow” scopes without deriving grants from command or query text.
 - Reject extra target fields in an `Edits` item; never parse replacement text as a path.
 - Links that change during approval must not redirect permission.
 - Late approval must not affect a subsequent turn.
@@ -50,8 +50,8 @@ No dependencies, config changes, live inference, installation or publishing. Kee
 
 **Interfaces:** Consume task 1 checks. Use `ctx.agent.get({agentID: agent})`, the originating session, and `ctx.permission.assert({sessionID, agent, source, action, resources, save})`.
 
-- [ ] Test role allowlists (`assert.deepEqual(launch.resources, ["general"])`), targeted runner denies in caller and session rules, unavailable rule inspection, `explore` and denied resumes. Check literal saved scopes, no wildcard filenames or command/query saves, no ACP persistent grant.
+- [ ] Test role allowlists (`assert.deepEqual(launch.resources, ["general"])`), targeted runner denies in caller and session rules, unavailable rule inspection, `explore` and denied resumes. Check native saved scopes, including root, and no ACP persistent grant.
 - [ ] Run `node --test tests/plugin/agy-acp.test.js`; expect the extra launch target and missing saved scopes.
-- [ ] Read `permissions` arrays from the caller agent and session, with `{action, resource, effect}` rules. Include the runner in the assertion for matching non-`*` patterns (test `agy_*` and exact), or unavailable rules. Leave the decision to OpenCode. In `index.js` derive optional `save: string[]` from check resources only for literal role/file targets and external directory boundaries; omit unsafe `*`/`?` inputs. Document mappings, limits and failure output.
+- [ ] Read `permissions` arrays from the caller agent and session, with `{action, resource, effect}` rules. Include the runner in the assertion for matching non-`*` patterns (test `agy_*` and exact), or unavailable rules. Leave the decision to OpenCode. Match OpenCode's `save` proposals for roles, file, search, web and external directory checks. Document mappings, limits and failure output.
 - [ ] Run `python3 -B scripts/validate.py` and `git diff --check`, commit by path, then run `node --test "tests/plugin/*.test.js" "tests/skills/*.test.js"`; expect zero failures.
 - [ ] Obtain independent whole-branch behavior/security review against `566d15fd`, resolve findings and run the full gate before integration.

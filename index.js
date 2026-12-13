@@ -257,13 +257,6 @@ async function launchTargets(ctx, agent, session, role) {
   } catch { return both }
 }
 
-function saveScope({ action, resources }) {
-  if (!["read", "edit", "external_directory"].includes(action)) return {}
-  // OpenCode treats saved resources as globs, even when the filename is literal.
-  const safe = resources.every(path => path !== "/*" && !/[*?\\]/.test(action === "external_directory" ? path.slice(0, -1) : path))
-  return safe ? { save: resources } : {}
-}
-
 const description = "When Smart Router is on, call smart_router_select before ordinary delegation and wait for its result. " +
   "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
   "The recommendation is advisory and does not launch or authorize execution. " +
@@ -860,7 +853,7 @@ export default {
         const source = { type: "tool", messageID, id }
         const resources = await launchTargets(ctx, agent, session, role)
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
-        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check, ...saveScope(check) })
+        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         const notice = async (text, description, metadata) => {
           try {
             await ctx.session.synthetic?.({ sessionID, resume: false, text, description, metadata },
