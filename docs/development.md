@@ -975,7 +975,7 @@ native `google-ai-plan` connection.
 - Each turn closes its ACP session to release the worker. Loading the history requires the same
   OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
   retires the session ID. Both return `status: "cancelled"`. The `stop_reason` is `"timeout"`
-  for the 10-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
+  for the 120-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
   manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
   or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
   Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
