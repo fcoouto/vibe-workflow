@@ -16,11 +16,11 @@ would expire automatically but require opting in every session.
 Handle the slash command directly in the plugin, without a model call,
 an agent-facing settings tool or an AGY probe.
 
-- `/vibe-agy` reports **on** or **off**, the all-projects scope, what
+- `/vibe-agy-cli` reports **on** or **off**, the all-projects scope, what
   enabling permits and how to change it. This reports permission, not login.
-- `/vibe-agy on` permits model discovery, sign-in and quota checks, and
+- `/vibe-agy-cli on` permits model discovery, sign-in and quota checks, and
   delegation of tasks to Antigravity. Do work only when needed.
-- `/vibe-agy off` blocks new calls, including resumes. Already dispatched
+- `/vibe-agy-cli off` blocks new calls, including resumes. Already dispatched
   turns can finish. It does not sign out, delete history or reset quota limits.
 
 Only exact `on` and `off` arguments change the choice. Repeating either is
