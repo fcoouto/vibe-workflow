@@ -2,9 +2,11 @@
 import { spawn } from "node:child_process"
 import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { agyEnabled } from "./agy-consent.js"
 
 export const PROVIDER = "agy-acp"
 export const RUNNER = "agy_subagent"
+export const disabled = () => ({ status: "error", error: "agy_disabled", hint: "/vibe-agy-cli on" })
 
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 const ENV_ALLOWLIST = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR"]
@@ -109,7 +111,8 @@ export function parseAgyModelsOutput(stdout) {
   }))
 }
 
-export function createAgyModels({ env = process.env, command = null, ttlMs = MODELS_TTL_MS, timeoutMs = MODELS_TIMEOUT_MS, now = Date.now } = {}) {
+export function createAgyModels({ env = process.env, enabled = () => agyEnabled(env), command = null,
+  ttlMs = MODELS_TTL_MS, timeoutMs = MODELS_TIMEOUT_MS, now = Date.now } = {}) {
   let cached = null
   let expiresAt = 0
   let inflight = null
@@ -160,10 +163,11 @@ export function createAgyModels({ env = process.env, command = null, ttlMs = MOD
 
   return {
     async list() {
+      if (!enabled()) return []
       if (cached !== null && now() < expiresAt) return cached
       if (!inflight) {
         const request = readOnce().then((items) => {
-          if (inflight !== request) return []
+          if (inflight !== request || !enabled()) return []
           cached = items
           expiresAt = now() + (items.length ? ttlMs : Math.min(ttlMs, 30_000))
           return items
@@ -303,7 +307,7 @@ function abortReason(signal) {
   return signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled"
 }
 
-function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
+function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission }) {
   let child = null
   let ready = null
   let nextId = 1
@@ -336,6 +340,8 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
 
   function request(method, params, timeoutMs, signal, onSent) {
     return new Promise((resolve, reject) => {
+      // Recheck after each awaited setup step, but always allow cleanup of an existing turn.
+      if (method !== "session/close" && !enabled()) return reject(new Error("agy_disabled"))
       if (closed || !child?.stdin?.writable) return reject(new Error("agy_acp_unavailable"))
       const id = nextId++
       const cleanup = () => {
@@ -444,6 +450,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
     if (closed) return Promise.reject(new Error("agy_acp_closed"))
     if (ready) return ready
     ready = (async () => {
+      if (!enabled()) throw new Error("agy_disabled")
       const args = [...cmd.slice(1), ...(readOnly ? ["--sandbox"] : [])]
       const proc = spawn(cmd[0], args, { cwd: "/", env: cleanEnv(env), detached: true, stdio: ["pipe", "pipe", "ignore"] })
       child = proc
@@ -512,6 +519,7 @@ function createWorker({ cmd, env, readOnly, initTimeoutMs, onPermission }) {
 
 export function createAgySubagent({
   env = process.env,
+  enabled = () => agyEnabled(env),
   command = null,
   initTimeoutMs = RPC_INIT_TIMEOUT_MS,
   promptTimeoutMs = PROMPT_TIMEOUT_MS,
@@ -537,6 +545,7 @@ export function createAgySubagent({
     const worker = createWorker({
       cmd,
       env,
+      enabled,
       readOnly,
       initTimeoutMs,
       onPermission: async (request) => {
@@ -552,6 +561,7 @@ export function createAgySubagent({
   }
 
   async function run(input, context = {}) {
+    if (!enabled()) return disabled()
     if (closed) return { status: "error", error: "agy_acp_closed" }
     if (context.signal?.aborted) return { status: "cancelled", stop_reason: abortReason(context.signal) }
     const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : ""
@@ -687,6 +697,7 @@ export function createAgySubagent({
       if (context.signal?.aborted) {
         return { status: "cancelled", stop_reason: abortReason(context.signal), session_id: sessionId, model_ref: modelRef }
       }
+      if (error?.message === "agy_disabled") return disabled()
       const workStarted = turn?.workStarted ?? false
       if (error?.expired) {
         return { status: "error", work_started: workStarted, session_id: sessionId, model_ref: modelRef,

@@ -1,4 +1,5 @@
 import { PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./agy-acp.js"
+import { agyEnabled as userEnabled } from "./agy-consent.js"
 import { registerSkill, registerSkillCommand } from "./onboarding.js"
 
 const NO_AUTHORITY = { admission: false, reservation: false, spend_permit: false }
@@ -104,7 +105,7 @@ function retryDetails(at) {
     ? { quota_retry_at: at } : {}
 }
 
-export function createRoster({ models, check, pick, providers, routable = (provider) => providers.has(provider) }) {
+export function createRoster({ models, check, pick, providers, agyEnabled = userEnabled, routable = (provider) => providers.has(provider) }) {
   const answer = (ready, reason, seats) => ({ ready, reason, seats, ...NO_AUTHORITY })
   async function listed() {
     try {
@@ -117,8 +118,12 @@ export function createRoster({ models, check, pick, providers, routable = (provi
     if (list.length === 0) return answer(false, "models_unavailable", [])
     let got
     try { got = await pick(list.map(({ name, ...entry }) => entry), count, signal) } catch { got = null }
-    const rows = pickedRows(got, list, count)
+    let rows = pickedRows(got, list, count)
     if (!rows) return answer(false, "roster_unavailable", [])
+    if (rows.some(row => row.runner === AGY_RUNNER) && !agyEnabled()) {
+      rows = rows.filter(row => row.runner !== AGY_RUNNER)
+      return { ...answer(false, rows.length ? "fewer_seats" : "no_models", rows), attribution: got.attribution }
+    }
     return { ...answer(rows.length === count, got.reason, rows), attribution: got.attribution,
       ...cooldownDetails(got.chatgpt_cooldown), ...retryDetails(got.quota_retry_at) }
   }
@@ -127,6 +132,10 @@ export function createRoster({ models, check, pick, providers, routable = (provi
     if (count !== null) return picked(count, signal)
     if (!valid(request)) return answer(false, "invalid_request", [])
     const list = await listed()
+    const disabled = () => request.seats.some(s => s.model.startsWith(`${AGY_PROVIDER}/`)) && !agyEnabled()
+    const unavailable = () => answer(false, "agy_disabled", request.seats.map(s => ({ ...s, name: null,
+      status: s.model.startsWith(`${AGY_PROVIDER}/`) ? "agy_disabled" : "unchecked", paid_overflow: null, candidates: [] })))
+    if (disabled()) return unavailable()
     if (list.length === 0) return answer(false, "models_unavailable", request.seats.map((s) => ({ seat: s.seat, model: s.model,
       name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] })))
     const rows = request.seats.map((s) => {
@@ -146,6 +155,7 @@ export function createRoster({ models, check, pick, providers, routable = (provi
     if (sent.length === 0) return answer(rowsOnly.every((r) => r.status === "ok"), null, rowsOnly)
     let checked
     try { checked = await check(sent, signal) } catch { checked = null }
+    if (disabled()) return unavailable()
     if (!lined(checked, sent)) return answer(false, "roster_unavailable", rowsOnly)
     let at = 0
     for (const r of rows) if (r.sent) {

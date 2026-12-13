@@ -53,6 +53,7 @@
     "src/rating-reminder.js",
     "src/routes.js",
     "src/agy-acp.js",
+    "src/agy-consent.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",

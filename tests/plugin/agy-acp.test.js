@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../index.js"
@@ -14,6 +14,13 @@ import {
   parseModelRef,
   readOnlyAllows,
 } from "../../src/agy-acp.js"
+
+const state = await realpath(await mkdtemp(join(tmpdir(), "agy-test-state-")))
+process.env.XDG_STATE_HOME = state
+const grant = join(state, "vibe-workflow/agy-cli/enabled.json")
+await mkdir(join(grant, ".."), { recursive: true, mode: 0o700 })
+test.beforeEach(() => writeFile(grant, "true\n", { mode: 0o600 }))
+test.after(() => rm(state, { recursive: true }))
 
 const FAKE_ACP = `
 import sys, json
@@ -376,6 +383,36 @@ async function noticeHarness(t, synthetic, permission = () => {}) {
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
 }
 
+test("revoking before dispatch blocks starts and resumes without replay", async t => {
+  let checks = 0
+  const notices = []
+  const run = await noticeHarness(t, n => notices.push(n), async () => {
+    if (++checks === 2) await writeFile(grant, "false\n")
+  })
+  const first = await run()
+  assert.equal(first.status, "completed")
+  notices.length = 0
+  for (const input of [{ session_id: first.session_id }, {}]) {
+    const reply = await run(input)
+    assert.equal(reply.error, "agy_disabled")
+    assert.equal(reply.hint, "/vibe-agy-cli on")
+  }
+  assert.equal(checks, 2)
+  await writeFile(grant, "true\n")
+  assert.deepEqual(notices, [])
+})
+
+test("opt-out during ACP configuration prevents sending the task", async t => {
+  const { directory, log, command } = await fakeCommand(t)
+  await writeFile(command[2], FAKE_ACP.replace('elif method == "session/set_config_option":',
+    `elif method == "session/set_config_option":\n        open(${JSON.stringify(grant)}, "w").write("false\\n")`))
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const result = await runner.run({ prompt: "private" }, { directory, sessionID: "parent" })
+  assert.equal(result.error, "agy_disabled")
+  assert.doesNotMatch(await readFile(log, "utf8"), /session\/prompt/)
+})
+
 test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => {
   const notices = []
   const asked = Promise.withResolvers()
@@ -608,6 +645,11 @@ print("gemini-4-neon-low\\tGemini 4 Neon (Low)")
   assert.deepEqual(first, second)
   assert.equal(first.length, 1)
   assert.deepEqual(first[0].variants, ["low", "high"])
+  assert.equal(await readFile(counterFile, "utf8"), "1")
+  await writeFile(grant, "false\n")
+  assert.deepEqual(await models.list(), [])
+  models.clear()
+  assert.deepEqual(await models.list(), [])
   assert.equal(await readFile(counterFile, "utf8"), "1")
 })
 
