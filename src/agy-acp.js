@@ -256,6 +256,16 @@ function oneField(input, pattern) {
   return fields.length === 1 ? input[fields[0]] : undefined
 }
 
+// AGY controls execution timing. Only the command and its locations are permission resources.
+function shellMetadata(key, value) {
+  if (/^(description|toolsummary)$/i.test(key)) return typeof value === "string"
+  if (/^(blocking|safetoautorun|isdaemon|runpersistent)$/i.test(key)) return typeof value === "boolean"
+  if (/^bypasssandbox$/i.test(key)) return value === false
+  if (!Number.isFinite(value)) return false
+  return /^(timeout|waitmsbeforeasync)$/i.test(key) ||
+    /^[a-z_]*(timeout|wait|delay|duration|interval|deadline)_?(ms|milliseconds|seconds|minutes)$/i.test(key)
+}
+
 // Resolve existing ancestors even for new files. A dangling link is not a missing file.
 function targetPaths(cwd, path) {
   if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1)
@@ -309,13 +319,13 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
     }
     resources.add(value)
   } else if (shell) {
-    const command = oneField(input, /^(commandline|command)$/i)
+    const commandField = /^(commandline|command)$/i
+    const command = oneField(input, commandField)
     if (!validString(command)) return invalid
     resources.add(command)
     for (const [key, value] of Object.entries(input)) {
       if (/^(cwd|working_?directory|workdir)$/i.test(key)) paths.push(value)
-      else if (typeof value === "object" ||
-               !/^(commandline|command|description|toolsummary|blocking|waitmsbeforeasync|safeToAutoRun|timeout|timeoutms)$/i.test(key)) return invalid
+      else if (!commandField.test(key) && !shellMetadata(key, value)) return invalid
     }
     if (paths.length > 1 || !paths.every(validString)) return invalid
     commandDirectory = paths[0]

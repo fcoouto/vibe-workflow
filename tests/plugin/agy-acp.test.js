@@ -297,6 +297,33 @@ test("forwarded operations use native action resources and reject ambiguous inpu
   }
 })
 
+test("shell execution metadata leaves permission decisions to OpenCode", { timeout: 10000 }, async t => {
+  let deny = false
+  const { probe, calls } = await permissionProbe(t, c => {
+    if (deny && c.action === "shell") throw new Error("denied")
+  })
+  const tool = extra => ({ kind: "execute", name: "run_command", rawInput: { CommandLine: "pwd", ...extra } })
+  const timing = { NotificationTimeoutSeconds: 120, WaitMsBeforeAsync: 500, toolSummary: "private" }
+  assert.match((await probe(tool(timing))).reply, /allow_once/)
+  assert.deepEqual(calls.map(c => [c.agent, c.action, c.resources]), [["general", "shell", ["pwd"]]])
+  assert.equal(calls[0].save, undefined)
+
+  const background = tool({ ...timing, Cwd: "/outside", IsDaemon: true, RunPersistent: false, BypassSandbox: false,
+    SafeToAutoRun: true, Blocking: false, Timeout: 0, RetryDelayMs: 10, PollIntervalMilliseconds: 5, MaxWaitMinutes: 0.5 })
+  deny = true
+  assert.equal((await probe(background)).error, "agy_permission_denied")
+  assert.deepEqual(calls.map(c => [c.action, c.resources]), [["external_directory", ["/outside/*"]], ["shell", ["pwd"]]])
+  assert.equal((await probe(background, true)).error, "agy_permission_read_only")
+  assert.equal(calls.length, 0)
+
+  for (const extra of [{ NotificationTimeoutSeconds: "120" }, { TimeoutMs: { Path: "file" } }, { items: 5 },
+    { Blocking: "false" }, { BypassSandbox: true }, { BypassSandbox: 0 }, { Path: "other" }, { Cwd: ".", workdir: "." }]) {
+    assert.equal((await probe(tool(extra))).error, "agy_permission_invalid")
+    assert.equal(calls.length, 0)
+  }
+  assert.equal(hostChecks(tool({ TimeoutMs: Infinity }), state, state).error, "agy_permission_invalid")
+})
+
 test("external permissions cover all targets before access and stop at denial", { timeout: 10000 }, async t => {
   let deny = false
   const { probe, calls } = await permissionProbe(t, c => {
