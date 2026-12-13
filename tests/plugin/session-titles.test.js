@@ -294,6 +294,53 @@ test("a spec write binds without renaming; turn boundaries write the meter and l
   assert.equal(h.calls.update.length, 2)
 })
 
+const added = (file) => ({ file, status: "added" })
+const patch = (h, files, sessionID = "ses_1", status = "completed") =>
+  h.write(undefined, sessionID, { tool: "patch", status, input: {}, result: { metadata: { files } } })
+
+test("a patch adding a spec starts the meter; later edits cannot undo a manual opt-out", async (t) => {
+  const h = await host(t)
+  await patch(h, [added(SPEC)])
+  assert.deepEqual(h.calls.update, [])
+  assert.deepEqual(h.calls.run, [])
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "￻▰▱▱▱▱ WAITING · Fix login flow")
+  h.titles.set("ses_1", "Plain title")
+  await h.end()
+  await patch(h, [{ file: OTHER, status: "modified" }])
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), "Plain title")
+})
+
+test("a child's plan-only patch binds the last plan to the root", async (t) => {
+  const h = await host(t)
+  await patch(h, [added("docs/superpowers/plans/earlier.md"), added(PLAN)], "child_1")
+  await h.end("child_1")
+  assert.deepEqual(h.calls.update, [["ses_1", "￻▰▱▱▱▱ WAITING · Fix login flow"]])
+  assert.equal(h.storage.data.get(KEY).task.plan, join(h.root, PLAN))
+})
+
+test("a mixed patch binds only the last added spec and its matching plan in either order", async (t) => {
+  for (const pair of [[PLAN, SPEC], [SPEC, PLAN]]) {
+    const h = await host(t)
+    await patch(h, [null, added(OTHER), ...pair.map(added), added("docs/superpowers/plans/other.md"),
+      added(`elsewhere/${PLAN}`), { file: OTHER, status: "deleted" }])
+    const task = h.storage.data.get(KEY)?.task
+    assert.equal(task?.spec, join(h.root, SPEC))
+    assert.equal(task.plan, join(h.root, PLAN))
+  }
+})
+
+test("failed, malformed and unrelated patches do no session work", async (t) => {
+  const h = await host(t)
+  await patch(h, [added(SPEC)], "ses_1", "error")
+  for (const files of [undefined, added(SPEC), [null, {}, added(7), added("src/app.js"), added(`../${SPEC}`),
+    added(`/${SPEC}`), { file: SPEC, status: "modified" }, { file: PLAN, status: "deleted" }]]) {
+    await patch(h, files)
+  }
+  assert.deepEqual(h.calls.get, [])
+})
+
 test("default titles take the spec slug and a distinct spec replaces the previous topic", async (t) => {
   for (const initial of ["New session - 2026-11-20T10:11:12.345Z", ""]) {
     const h = await host(t)
