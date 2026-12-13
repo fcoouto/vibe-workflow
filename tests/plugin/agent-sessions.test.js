@@ -78,18 +78,24 @@ test("two Desktop windows import only once per task, even with identical labels"
 })
 
 test("wrong directory cannot consume a ticket; replay and forged destinations cannot link", bounded, async t => {
-  const { sessions, handlers, events, notices } = await harness(t, { windows: 0 })
+  const { sessions, handlers, events, notices, children } = await harness(t, { windows: 0 })
   const done = sessions.start(turn)(result)
   await flush()
   const input = { ...events[0], directory: location.directory }
   assert.deepEqual(await handlers.claim({ ...input, directory: "/other" }), {})
-  assert.ok((await handlers.claim(input)).snapshot)
+  const { snapshot, receipt } = await handlers.claim(input)
+  assert.ok(snapshot)
   assert.deepEqual(await handlers.claim(input), {})
-  await handlers.finish({ ticket: input.ticket, ok: true, childID: "ses_fake" })
+  await handlers.finish({ ...input, ok: false })
+  await handlers.finish({ ...input, directory: "/other", receipt, ok: false })
+  children.set(snapshot.info.id, snapshot.info)
+  await handlers.finish({ ...input, receipt, ok: true, childID: "ses_fake" })
   await done
-  await handlers.finish({ ticket: input.ticket, ok: true })
+  await handlers.finish({ ...input, receipt, ok: true })
   assert.equal(notices.length, 2)
-  assert.equal(notices[1].metadata.childID, undefined)
+  assert.equal(notices[1].metadata.childID, snapshot.info.id)
+  assert.ok(receipt && receipt !== input.ticket)
+  assert.ok(!JSON.stringify([events, notices]).includes(receipt))
 })
 
 test("deleted parents and locations the public import cannot represent never offer a transcript", bounded, async t => {

@@ -740,7 +740,7 @@ test("AGY returns before import; each successful Vibe turn links its own origina
     [0, input, first, "Google (AGY)", "high"], [1, follow, second, "Anthropic (AGY)", "low"],
   ]) {
     const { ticket } = tickets[i]
-    const { snapshot } = await handlers.claim({ ticket, directory: fixture.directory })
+    const { snapshot, receipt } = await handlers.claim({ ticket, directory: fixture.directory })
     const { info, messages } = snapshot
     assert.equal(info.parentID, "parent")
     assert.equal(info.agent, "explore")
@@ -753,7 +753,7 @@ test("AGY returns before import; each successful Vibe turn links its own origina
     assert.equal(messages[1].model.providerID, "agy-acp")
     assert.doesNotMatch(JSON.stringify(snapshot), /agy-ses-|Read-only task|private detail/)
     children.set(info.id, info)
-    await handlers.finish({ ticket, ok: true })
+    await handlers.finish({ ticket, receipt, directory: fixture.directory, ok: true })
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(notices.at(-1).metadata.childID, info.id)
   }

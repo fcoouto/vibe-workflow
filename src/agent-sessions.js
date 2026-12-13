@@ -36,12 +36,14 @@ export async function createAgentSessions(ctx) {
         if (!entry?.snapshot || directory !== entry.info.location.directory) return {}
         const snapshot = entry.snapshot
         entry.snapshot = null
-        return { snapshot }
+        // Only the claiming window can acknowledge the broadcast ticket.
+        entry.receipt = randomUUID()
+        return { snapshot, receipt: entry.receipt }
       },
-      async finish({ ticket, ok }) {
+      async finish({ ticket, directory, receipt, ok }) {
         const entry = pending.get(ticket)
-        if (!entry || entry.snapshot || entry.checking) return {}
-        entry.checking = true
+        if (!entry?.receipt || entry.receipt !== receipt || entry.info.location.directory !== directory) return {}
+        entry.receipt = null
         const { info } = entry
         let childID
         try {
