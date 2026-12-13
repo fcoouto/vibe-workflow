@@ -115,6 +115,65 @@ class ClaudeQuotaTest(unittest.TestCase):
         self.assertTrue(partial['meters']['7d']['exhausted'])
         self.assertFalse(partial['scopes_complete'])
 
+    def test_full_meter_without_reset(self):
+        for key, use in (
+            ('5h', usage(five=dict(utilization=100))),
+            ('7d', usage(seven=window(100, 'soon'))),
+            ('7d', usage(limits=[weekly_all(100, stamp(NOW + 8 * 86400))])),
+            ('family:example', usage(model_scoped=[scoped('Claude Example', 100, None)])),
+            ('model:example-5-2', usage(limits=[weekly_scoped('Claude Example 5.2', 100, None)])),
+        ):
+            with self.subTest(key=key):
+                sample = self.quota.evidence(use, MODELS, started=NOW, received=NOW + 0.75, include_usage=True)
+                self.assertEqual(sample['usage'], {})
+                self.assertEqual(sample['meters'], {key: dict(exhausted=True, reset_at=NOW + 14401)})
+                record = self.quota.merge({}, sample, now=NOW + 1)
+                self.assertEqual(self.quota.remaining(record, 'alias-b', MODELS, now=NOW + 14400), 1)
+                self.assertIsNone(self.quota.remaining(record, 'alias-b', MODELS, now=NOW + 14401))
+                if ':' in key:
+                    self.assertFalse(sample['scopes_complete'])
+                    self.assertIsNone(self.quota.remaining(record, 'other', MODELS, now=NOW + 1))
+
+    def test_full_meter_without_reset_needs_consensus(self):
+        full = window(100, None)
+        reset = stamp(NOW + 600)
+        for use in (usage(seven=window(100, stamp(NOW))), usage(limits=[legacy_row(100, None)]),
+                    usage(seven=full, limits=[weekly_all(99, reset)]),
+                    usage(model_scoped=[scoped('Claude Example', 100, None), scoped('Claude Example', 10, reset)])):
+            self.assertEqual(self.evidence(use)['meters'], {})
+        sample = self.evidence(usage(seven=full, limits=[weekly_all(100, reset)], five=window(30, reset)))
+        self.assertEqual(sample['meters']['7d']['reset_at'], NOW + 600)
+        self.assertFalse(sample['meters']['5h']['exhausted'])
+
+    def test_full_meter_without_reset_ordering(self):
+        def merge(record, seconds, percent, reset=None, label='Claude Example'):
+            at = NOW + seconds
+            sample = self.evidence(usage(model_scoped=[scoped(label, percent, reset)]), started=at, received=at)
+            return self.quota.merge(record, sample, now=at)
+
+        record = merge({}, 0, 100)
+        self.assertEqual(self.quota.remaining(record, 'example', MODELS, now=NOW + 61), 14339)
+        for seconds, percent, reset, end in (
+            (61, 100, None, 14461), (122, 100, stamp(NOW + 600), 14461),
+            (183, 100, stamp(NOW + 20000), 20000), (244, 100, None, 20000),
+            (245, 20, stamp(NOW + 600), 20000), (305, 20, None, 20000),
+        ):
+            record = merge(record, seconds, percent, reset)
+            self.assertEqual(self.quota.remaining(record, 'example', MODELS, now=NOW + seconds), end - seconds)
+        record = merge(record, 366, 100, label='Claude Other')
+        self.assertEqual(self.quota.remaining(record, 'example', MODELS, now=NOW + 366), 19634)
+        record = merge(record, 427, 20, stamp(NOW + 600))
+        self.assertIsNone(self.quota.remaining(record, 'example', MODELS, now=NOW + 427))
+
+    def test_idle_repeat_preserves_scoped_recovery_without_matching_full_rows(self):
+        prior = self.evidence(usage(model_scoped=[scoped('Claude Example', 100, None)]))
+        record = self.quota.merge({}, prior, now=NOW + 1)
+        for percent, cleared in ((0, True), (100, False)):
+            use = usage(five=window(percent, None), limits=[legacy_row(percent, None)])
+            sample = self.evidence(use, started=NOW + 62, received=NOW + 62)
+            after = self.quota.merge(record, sample, now=NOW + 62)
+            self.assertEqual('family:example' not in after['meters'], cleared)
+
     def test_idle_meter_is_unknown(self):
         use = usage(five=dict(utilization=0, resets_at=None), seven=window(30, stamp(NOW + 3600)),
                     limits=[weekly_all(30, stamp(NOW + 3600))])

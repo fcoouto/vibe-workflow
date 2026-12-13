@@ -183,22 +183,24 @@ test("200 arriving at t2 suppresses an older 402 still reading its body, which n
   assert.deepEqual(h.calls, [])
 })
 
-test("coalescing two queued marks preserves the longer effective deadline", async () => {
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  const h = harness({ inlineBudgetMs: 10, run: (n) => (n === 1 ? gate : undefined) })
-  const first = h.handler.handle(event402(monthly(null)))
-  await until(() => h.calls.length === 1)
-  await first
-  await h.handler.handle(event402(monthly("30d")))
-  h.set(T + 10_000)
-  await h.handler.handle(event402(monthly(null)))
-  release()
-  await until(() => h.calls.length === 2)
-  assert.equal(h.calls[1].operation, "google_limit")
-  assert.equal(h.calls[1].payload.observed_at_ms, T + 10_000)
-  assert.equal(h.calls[1].payload.retry_after_seconds, 30 * DAY - 10)
-})
+for (const [earlier, later, expected] of [["30d", null, 30 * DAY - 10], ["2h", null, null], [null, "2h", 14400 - 10]]) {
+  test(`queued quota marks keep the longer deadline: ${earlier ?? "fallback"} then ${later ?? "fallback"}`, async () => {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const h = harness({ inlineBudgetMs: 10, run: (n) => (n === 1 ? gate : undefined) })
+    const first = h.handler.handle(event402(monthly(null)))
+    await until(() => h.calls.length === 1)
+    await first
+    await h.handler.handle(event402(monthly(earlier)))
+    h.set(T + 10_000)
+    await h.handler.handle(event402(monthly(later)))
+    release()
+    await until(() => h.calls.length === 2)
+    assert.equal(h.calls[1].operation, "google_limit")
+    assert.equal(h.calls[1].payload.observed_at_ms, T + 10_000)
+    assert.equal(h.calls[1].payload.retry_after_seconds, expected)
+  })
+}
 
 test("a clear after a pending mark supersedes it, and a mark after a clear supersedes the clear", async () => {
   for (const [later, expected] of [[() => ok(), "google_limit_clear"], [() => reply(402, body(monthly("2h 30m"))), "google_limit"]]) {

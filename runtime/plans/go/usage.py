@@ -112,21 +112,14 @@ def valid(name, entry):
         and 0 < entry['reset_at'] - entry['observed_at'] <= WINDOWS[name] + storage.CLOCK_MARGIN
 
 
-def _meter(name, meter, observed_at):
-    if type(meter) is not dict:
-        return None
-    status, percent, reset = meter.get('status'), meter.get('percent'), meter.get('resetsAt')
-    if status not in ('ok', 'rate-limited') or type(percent) is not int or not 0 <= percent <= 100 \
-            or status == 'ok' and percent == 100 or not routing._text(reset) or len(reset) > 40:
+def _reset(reset):
+    if not routing._text(reset) or len(reset) > 40:
         return None
     try:
         stamp = datetime.fromisoformat(reset.replace('Z', '+00:00'))
-        if stamp.tzinfo is None:
-            return None
-        entry = dict(exhausted=status == 'rate-limited', reset_at=int(stamp.timestamp()), observed_at=observed_at)
+        return int(stamp.timestamp()) if stamp.tzinfo is not None else None
     except (ValueError, OverflowError, OSError):
         return None
-    return entry if valid(name, entry) else None
 
 
 def sample(key, deadline, *, reader, refused=None):
@@ -144,13 +137,24 @@ def sample(key, deadline, *, reader, refused=None):
         return started, {}, None
     meters, hints = {}, {}
     for name in WINDOWS:
-        entry = _meter(name, usage.get(name), received)
-        if entry is not None:
-            meters[name] = entry
-            hints[ALIAS.get(name, name)] = dict(
-                used_percent=100 if entry['exhausted'] else usage[name]['percent'],
-                earliest=started, latest=received, reset_at=entry['reset_at'],
-                duration=None if name == 'monthly' else WINDOWS[name], discrete=True)
+        meter = usage.get(name)
+        if type(meter) is not dict:
+            continue
+        status, percent = meter.get('status'), meter.get('percent')
+        if status not in ('ok', 'rate-limited') or type(percent) is not int or not 0 <= percent <= 100 \
+                or status == 'ok' and percent == 100:
+            continue
+        reset = _reset(meter.get('resetsAt'))
+        entry = dict(exhausted=status == 'rate-limited', reset_at=reset, observed_at=received)
+        if not valid(name, entry):
+            if entry['exhausted'] and (reset is None or reset > received):
+                meters[name] = dict(entry, reset_at=received + storage.QUOTA_FALLBACK_SECONDS)
+            continue  # An estimated deadline is neither a ranking hint nor entitlement proof.
+        meters[name] = entry
+        hints[ALIAS.get(name, name)] = dict(
+            used_percent=100 if entry['exhausted'] else percent,
+            earliest=started, latest=received, reset_at=reset,
+            duration=None if name == 'monthly' else WINDOWS[name], discrete=True)
     return started, meters, (received, hints)
 
 
@@ -184,6 +188,8 @@ def merge(previous, reading, now, *, strictly_newer=False):
         tie = not strictly_newer and old is not None and started == old['observed_at'] \
             and entry['exhausted'] and not old['exhausted']
         if entry['observed_at'] <= now and (old is None or started > old['observed_at'] or tie):
+            if old and old['exhausted'] and entry['exhausted']:
+                entry = dict(entry, reset_at=max(old['reset_at'], entry['reset_at']))
             found[name] = entry
     return found
 

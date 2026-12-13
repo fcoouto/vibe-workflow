@@ -375,6 +375,18 @@ class ReaderTest(unittest.TestCase):
         rate["limits"] = [dict(kind="weekly_all", scope=None, percent=percent, resets_at=reset)]
         self.write(self.data)
 
+    def test_claude_fallback_gate(self):
+        self.weekly_only()
+        rate = self.data["usage"]["rate_limits"]
+        del rate["seven_day"]["resets_at"]
+        rate["limits"][0]["resets_at"] = None
+        self.write(self.data)
+        with mock.patch("time.time", return_value=self.now):
+            self.refresh(need=())
+            self.assertEqual(self.opencode()["state"], "stored")
+        self.assertEqual(self.openc.quota_retry_after(self.settings, self.route, self.now + 61), 14339)
+        self.assertEqual(self.native.usable_windows(self.settings, self.now), [])
+
     def test_weekly_only_exhaustion_is_bound_and_expires_at_reset(self):
         self.weekly_only()
         with mock.patch("time.time", return_value=self.now):
@@ -755,6 +767,37 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.openc.quota_retry_after(self.settings, self.go_route, self.now + 61), 739)
         self.assertEqual(self.openc.quota_problem(self.settings, self.go_route, reset - 1), "quota_exhausted")
         self.assertIsNone(self.openc.quota_problem(self.settings, self.go_route, reset))
+
+    def test_go_rate_limited_without_reset(self):
+        limited = dict(status="rate-limited", percent=80)
+        with mock.patch("time.time", return_value=self.now):
+            for name in ("rolling", "weekly", "monthly"):
+                for row in (limited, dict(limited, resetsAt="later"), dict(limited, resetsAt=iso(self.now + 32 * 86400))):
+                    with self.subTest(name=name, row=row):
+                        _, meters, (_, hints) = self.go.sample("unused", 0, reader=lambda *_: dict(usage={name: row}))
+                        self.assertEqual(hints, {})
+                        self.assertEqual(self.go.active(meters, self.now + 14399).keys(), {name})
+                        self.assertEqual(self.go.active(meters, self.now + 14400), {})
+            for row in (dict(limited, resetsAt=iso(self.now)), dict(limited, percent=True),
+                        dict(limited, status="unknown"), dict(status="ok", percent=100), dict(status="ok", percent=20)):
+                self.assertEqual(self.go.sample("unused", 0, reader=lambda *_: dict(usage=dict(weekly=row)))[1], {})
+            self.opencode("go", usage=dict(weekly=limited))
+        other = dict(self.go_route, route="opencode-go-subscription:second", model="second")
+        for route in (self.go_route, other):
+            self.assertEqual(self.openc.quota_retry_after(self.settings, route, self.now), 14400)
+            self.assertEqual(self.openc.quota_retry_after(self.settings, route, self.now + 61), 14339)
+        for elapsed, row, end in (
+            (61, limited, 14461),
+            (62, go_meter(self.now + 600, 100, "rate-limited"), 14461),
+            (63, dict(status="ok", percent=20), 14461),
+            (64, go_meter(self.now + 20000, 100, "rate-limited"), 20000),
+            (65, limited, 20000),
+            (66, go_meter(self.now + 600, 20), None),
+        ):
+            now = self.now + elapsed
+            with mock.patch("time.time", return_value=now):
+                self.publish_go_sample(dict(weekly=row), now)
+            self.assertEqual(self.openc.quota_retry_after(self.settings, self.go_route, now), end and end - elapsed)
 
     def test_go_only_newer_valid_meter_evidence_clears_its_own_pause(self):
         short, long = self.now + 500, self.now + 800
@@ -1197,9 +1240,12 @@ class ReaderTest(unittest.TestCase):
                         self.opencode("go", force=True, usage={})
                     self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + elapsed))
                 with mock.patch("time.time", return_value=start + 660):
+                    self.opencode("go", force=True, usage=dict(weekly=dict(status="rate-limited", percent=100)))
+                self.assertIsNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
+                with mock.patch("time.time", return_value=start + 960):
                     self.opencode("go", force=True, weekly=20)
-                self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 660))
-                start += 720
+                self.assertIsNotNone(self.openc.billing_fact(self.settings, self.go_route, start + 960))
+                start += 1020
 
     def test_go_full_refusal_table_admits_a_fresh_binding_without_forgetting_denials(self):
         names = [f"DENIED-SYNTHETIC-{i}" for i in range(8)]
@@ -2956,9 +3002,19 @@ class ChatgptUsageTest(unittest.TestCase):
         start = self.now
         source = self.observations.LocalSource(self.settings)
         self.assertIs(source.chatgpt_pause_revisable(start), False)  # no pause
-        self.mark_quota(start, "1")  # no Codex reading: a one-hour fallback no batch can revise
+        self.mark_quota(start, "1")  # no Codex reading: a four-hour fallback no batch can revise
         self.assertEqual(json.loads((self.settings.parent / "chatgpt-limit.json").read_text())["source"], "fallback")
         self.assertIs(source.chatgpt_pause_revisable(start), False)
+
+    def test_a_shorter_reset_on_a_new_failure_keeps_the_active_fallback_floor(self):
+        self.chatgpt()
+        start = self.now
+        self.mark_quota(start, "1")
+        at = start + 900  # the failed Codex read has cooled down
+        self.chatgpt(force=True, at=at)
+        mark = self.mark_quota(at, "2", self.meters(at, weekly=None, five=(100, 7200)))
+        self.assertTrue(self.usage()["ok"])
+        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 14400))
 
     def test_a_shorter_five_hour_reference_cannot_replace_the_retained_weekly_reference(self):
         self.chatgpt()
@@ -3017,7 +3073,7 @@ class ChatgptUsageTest(unittest.TestCase):
                 mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=AssertionError("not due")) as reader:
             mark = self.openc.record_chatgpt_limit(self.settings, observed_at_ms=at * 1000, event_id="1" * 32)
         reader.assert_not_called()
-        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 3600))
+        self.assertEqual((mark["source"], mark["until"]), ("fallback", at + 14400))
 
     def test_quota_recheck_drops_a_read_when_the_binding_rotates(self):
         self.chatgpt()

@@ -19,7 +19,6 @@ LOCK = '.antigravity-usage.lock'
 FIELD = 'antigravity_usage'
 LIMIT_FIELD = 'agy_limit'
 EXHAUSTED = 'quota_exhausted'
-LIMIT_FALLBACK_SECONDS = 300
 MAX_PAUSE = 8 * 86400
 GROUPS = (('3p-', 'claude'), ('gemini-', 'gemini-pro'))
 WINDOWS = {'5h': ('5h', 18000), 'weekly': ('7d', 604800)}
@@ -58,8 +57,8 @@ def parse_usage(answer, started, received):
 
     `proven` is True only when `status == 'SUCCESS'`, `usage.total_tokens == 0`, `command.name == 'usage'`,
     and at least one recognized quota bucket carried a valid fraction in `[0, 1]`. `meters` holds only
-    unambiguous buckets with a valid future reset time. `exhausted` maps a group and window to its reset timestamp
-    when an unambiguous bucket in that group has `remaining_fraction <= 0` and a future reset.
+    unambiguous buckets with a valid future reset time. `exhausted` maps a zero balance to the window's
+    reset or the shared fallback deadline. An elapsed reset never starts a fallback.
     `confirmed` contains only groups whose reported windows all have unambiguous positive quota."""
     if type(answer) is not dict or answer.get('status') != 'SUCCESS':
         return False, {}, {}, set()
@@ -93,6 +92,8 @@ def parse_usage(answer, started, received):
             valid = valid_fraction and reset is not None \
                 and received < reset <= received + duration + storage.CLOCK_MARGIN
             claim = ((1 - fraction) * 100, reset) if valid else None
+            if valid_fraction and fraction == 0 and (reset is None or reset > received + duration + storage.CLOCK_MARGIN):
+                claim = (100, None)
             claims.setdefault(name + ':' + key, []).append((claim, duration))
     meters = {}
     exhausted = {}
@@ -103,11 +104,12 @@ def parse_usage(answer, started, received):
         if claim is None or any(other != claim for other, _ in entries):
             confirmed.discard(group_name)
             continue
-        meters[key] = dict(used_percent=claim[0], earliest=started, latest=received, reset_at=claim[1],
-                           duration=duration, discrete=True)
         if claim[0] >= 100:
             confirmed.discard(group_name)
-            exhausted[key] = claim[1]
+            exhausted[key] = claim[1] or received + storage.QUOTA_FALLBACK_SECONDS
+        if claim[1] is not None:
+            meters[key] = dict(used_percent=claim[0], earliest=started, latest=received, reset_at=claim[1],
+                               duration=duration, discrete=True)
     return proven, meters, exhausted, confirmed
 
 
@@ -181,7 +183,7 @@ def usage_record(record, *, started, finished, meters, exhausted=None, previous=
         last = previous.get('finished')
         for key, until in prior.items():
             if type(until) is int and finished < until <= finished + MAX_PAUSE and (
-                    key not in meters or type(last) is not int or started <= last):
+                    key in pauses or key not in meters or type(last) is not int or started <= last):
                 pauses[key] = max(until, pauses.get(key, 0))
     change = dict(key=record['key'], generation=record['generation'], started=started, finished=finished,
                   ok=True, reset=None, ranking=prev_ranking, exhausted=pauses)
@@ -244,8 +246,8 @@ def record_limit(settings_path, *, group, observed_at_ms, retry_after_seconds=No
         if observed <= 0 or observed > now + storage.CLOCK_MARGIN:
             return dict(state='failed')
         delay = retry_after_seconds if type(retry_after_seconds) is int and 0 < retry_after_seconds <= MAX_PAUSE \
-            else LIMIT_FALLBACK_SECONDS
-        until = max(now, observed) + delay
+            else storage.QUOTA_FALLBACK_SECONDS
+        until = observed + delay
         result = {}
 
         def apply(part):

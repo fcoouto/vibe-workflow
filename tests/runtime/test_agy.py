@@ -136,6 +136,31 @@ class AgyTest(unittest.TestCase):
         self.assertEqual(self.prove(force=True, at=NOW + 1005), 'stored')
         self.assertIsNone(opencode_account.quota_problem(settings, self.candidate(), NOW + 1005))
 
+    def test_unknown_reset_pause_is_not_a_meter_or_a_reason_to_shorten_a_longer_pause(self):
+        drained = copy.deepcopy(SAMPLE)
+        bucket = drained['command']['data']['groups'][0]['buckets'][3]
+        bucket['remaining_fraction'] = 0
+        for reset in (None, 'invalid', iso(NOW + 86400), iso(NOW)):
+            with self.subTest(reset=reset):
+                bucket['reset_time'] = reset
+                _, meters, exhausted, confirmed = agy.parse_usage(drained, NOW, NOW)
+                self.assertNotIn('claude:5h', meters)
+                self.assertNotIn('claude', confirmed)
+                self.assertEqual(exhausted, {} if reset == iso(NOW) else {'claude:5h': NOW + 14400})
+        bucket['reset_time'] = None
+        self.assertEqual(self.prove(drained), 'stored')
+        bucket['reset_time'] = iso(NOW + 600)
+        self.assertEqual(self.prove(drained, force=True, at=NOW + 5), 'stored')
+        self.assertEqual(self.usage()['exhausted'], {'claude:5h': NOW + 14400})
+        self.assertEqual(self.prove(force=True, at=NOW + 10), 'stored')
+        self.assertEqual(self.usage()['exhausted'], {})
+
+    def test_live_limit_without_reset_expires_four_hours_after_observation(self):
+        self.assertEqual(self.prove(), 'stored')
+        with mock.patch('time.time', return_value=NOW + 30):
+            marked = agy.record_limit(self.root / 'router.json', group='claude', observed_at_ms=NOW * 1000)
+        self.assertEqual(marked, dict(state='marked', until=NOW + 14400))
+
     def test_live_limit_mark_gates_group_and_fresh_refresh_clears_it(self):
         self.assertEqual(self.prove(), 'stored')
         marked = agy.record_limit(self.root / 'router.json', group='gemini-pro',

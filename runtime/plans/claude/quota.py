@@ -1,8 +1,8 @@
 """Claude quota evidence from one native usage answer, independent of snapshot completeness.
 
 Pure: the caller supplies the answer, the native catalog records and the observation times. An account window (5h, 7d)
-or a model or family scope becomes a meter only with a whole-second reset strictly after receipt and within its window
-plus the clock margin. A row that cannot be attributed or classified leaves its meter unknown or makes the scope
+or a model or family scope needs a bounded future reset for ranking. Confirmed exhaustion without one can only pause
+the route. A row that cannot be attributed or classified leaves its meter unknown or makes the scope
 inventory incomplete; it never claims headroom. Account binding, storage and selection belong to the caller.
 """
 import math
@@ -102,18 +102,20 @@ def _times(started, received):
 
 
 def _reading(item, value):
-    """`(percent, reset)` of one meter-shaped item; reset is None only for an explicit idle 0%."""
+    """Keep a confirmed 100% even when its reset cannot be parsed."""
     usage = _usage()
     if type(item) is not dict:
         raise usage.ReadError('claude_usage_invalid')
     percent = usage._percent(item.get(value))
+    if percent == 100:
+        return percent, _stamp(item)
     if percent == 0 and 'resets_at' in item and item['resets_at'] is None:
         return percent, None
     return percent, usage._time(item.get('resets_at'))
 
 
 def _stamp(item):
-    """The whole-second reset of a row whose percentage is malformed, or None when its reset is unreadable too."""
+    """The whole-second reset of a row, or None when unreadable."""
     usage = _usage()
     try:
         return usage._time(item.get('resets_at'))
@@ -127,12 +129,20 @@ def _agree(first, second):
     return abs(first - second) <= 1
 
 
-def _settled(readings):
-    """`(percent, reset)` when every reading of one window names one reset and all percentages agree, else None."""
+def _settled(readings, received, length):
+    """Agree on usage first. Only unanimous exhaustion can lack a usable reset."""
     percents = [percent for percent, _ in readings]
-    if len({reset for _, reset in readings}) != 1 or None in percents or not _agree(min(percents), max(percents)):
+    if None in percents or not _agree(min(percents), max(percents)):
         return None
-    return max(percents), readings[0][1]
+    resets = {reset for _, reset in readings if reset is not None}
+    if any(reset <= received for reset in resets):
+        return None
+    valid = [reset for reset in resets if _bounded(reset, received, length)]
+    if percents[0] == 100 and not valid:
+        return 100, None
+    if len(valid) != 1 or percents[0] != 100 and any(reset != valid[0] for _, reset in readings):
+        return None
+    return max(percents), valid[0]
 
 
 def _key(value):
@@ -228,6 +238,8 @@ def merge(previous, sample, *, now):
         if inventory is not None and key not in ACCOUNT and key not in inventory['scopes'] \
                 and earliest <= inventory['latest']:
             continue
+        if old and old['exhausted'] and value['exhausted']:
+            value = dict(value, reset_at=max(old['reset_at'], value['reset_at']))
         meters[key] = dict(value, earliest=earliest, latest=latest)
     if sample['scopes_complete'] and (inventory is None or earliest > inventory['latest']):
         scopes = sorted(key for key in sample['meters'] if key not in ACCOUNT)
@@ -277,7 +289,7 @@ def evidence(use, models, *, started, received, include_usage=False):
     `started` and `received` are epoch seconds. Meters are `5h`, `7d`, `family:<name>` or `model:<resolved>`, each
     `{exhausted, reset_at}`. `scopes_complete` is False when a present scoped entry yields no valid meter, or a row is
     unrecognized or cannot be attributed; account windows never affect it. With `include_usage`, a `usage` element
-    adds the same readings as ranking meters `{used_percent, earliest, latest, reset_at, duration, discrete}`."""
+    adds only actual resets as ranking meters `{used_percent, earliest, latest, reset_at, duration, discrete}`."""
     if not _times(started, received) or type(use) is not dict or use.get('rate_limits_available') is not True:
         return None
     rate = use.get('rate_limits')
@@ -306,7 +318,9 @@ def evidence(use, models, *, started, received, include_usage=False):
             except usage.ReadError:
                 percent, reset = None, _stamp(item)
                 incomplete = True
-            hits = [window for window, (_, at) in windows.items() if at == reset]
+            # Only an explicit idle repeat can match a window without a reset.
+            hits = [window for window, (used, at) in windows.items()
+                    if at == reset and (reset is not None or used == percent == 0)]
             if len(hits) != 1:
                 incomplete = True
             else:
@@ -328,40 +342,31 @@ def evidence(use, models, *, started, received, include_usage=False):
         else:
             listed += [(item.get('display_name') if type(item) is dict else None, item, 'utilization')
                        for item in rate['model_scoped']]
-    scopes, excluded, ids = {}, set(), set()
+    scopes = {}
     for label, item, value in listed:
         meter = _scope(label, catalog)
         try:
             percent, reset = _reading(item, value)
         except usage.ReadError:
             percent, reset = None, None
-        usable = reset is not None and _bounded(reset, received, LENGTHS['7d'])
-        if meter is None or not usable:
+        if meter is None:
             incomplete = True
-        if meter is not None:
-            ids.add(meter)
-            if usable:
-                scopes.setdefault(meter, []).append((percent, reset))
-            else:
-                excluded.add(meter)
-    if len(ids) > MAX_SCOPES:
-        incomplete, excluded = True, ids
-    meters, settled_by = {}, {}
-    for meter, entries in scopes.items():
-        if meter in excluded:
-            continue
-        settled = _settled(entries)
-        if settled is None:
-            incomplete = True
-            continue
-        meters[meter] = dict(exhausted=settled[0] >= 100, reset_at=settled[1])
-        settled_by[meter] = settled
-    for window, readings in claims.items():
-        settled = None if window in broken else _settled(readings)
-        if settled and settled[1] is not None and _bounded(settled[1], received, LENGTHS[window]):
-            meters[window] = dict(exhausted=settled[0] >= 100, reset_at=settled[1])
-            settled_by[window] = settled
+        else:
+            scopes.setdefault(meter, []).append((percent, reset))
+    if len(scopes) > MAX_SCOPES:
+        incomplete, scopes = True, {}
     earliest, latest = max(0, math.floor(started) - usage.CACHE_CEILING), math.ceil(received)
+    meters, settled_by = {}, {}
+    for key, readings in (claims | scopes).items():
+        settled = None if key in broken else _settled(readings, received, _window(key))
+        if key in scopes and (settled is None or settled[1] is None):
+            incomplete = True
+        if settled is None:
+            continue
+        percent, reset = settled
+        meters[key] = dict(exhausted=percent == 100, reset_at=reset or latest + storage.QUOTA_FALLBACK_SECONDS)
+        if reset is not None:
+            settled_by[key] = settled
     result = dict(earliest=earliest, latest=latest, meters=meters, scopes_complete=not incomplete)
     if include_usage:
         result['usage'] = {key: dict(used_percent=percent, earliest=earliest, latest=latest, reset_at=reset,

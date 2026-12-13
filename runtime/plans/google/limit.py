@@ -1,6 +1,7 @@
 """The Google AI plan pause: OpenCode reported a quota or ineligible-account failure, so `google-ai-plan` routes wait
-for Google's reset countdown (or one hour) until a live HTTP 200 clears it. A pause binds to one account, never
-shortens a still-valid pause of the same kind, and a cleared tombstone blocks older stale marks."""
+for Google's reset countdown (or four hours) or one hour for ineligibility. A live HTTP 200 clears the pause.
+A pause binds to one account, never shortens a still-valid pause of the same kind, and a cleared tombstone
+blocks older stale marks."""
 from contextlib import contextmanager
 from pathlib import Path
 import time
@@ -12,7 +13,7 @@ from runtime import storage
 FILE = 'google-limit.json'
 LOCK = '.google-limit.lock'
 MIN_RESET = 300  # matches OpenCode's threshold separating burst retries from monthly or daily pauses
-FALLBACK = 3600  # Google omitted a usable countdown, or the account is ineligible
+FALLBACK = {'quota': storage.QUOTA_FALLBACK_SECONDS, 'ineligible': 3600}  # Google omitted a usable countdown, or the account is ineligible
 MAX_PAUSE = 31 * 86400 + storage.CLOCK_MARGIN
 KINDS = ('quota', 'ineligible')
 PAUSE_FIELDS = {'version', 'cleared', 'kind', 'source', 'marked_at', 'until', 'observed_at_ms', 'event_id', 'binding'}
@@ -68,8 +69,10 @@ def _stored(value, now):
     if type(marked) is not int or type(until) is not int or marked > observed // 1000:
         return None
     span = until - marked
-    if value['source'] == 'google' and not MIN_RESET <= span <= MAX_PAUSE \
-            or value['source'] == 'fallback' and span != FALLBACK:
+    if value['source'] == 'google' and not MIN_RESET <= span <= MAX_PAUSE:
+        return None
+    # Older releases wrote one-hour quota pauses. Honour their original deadlines.
+    if value['source'] == 'fallback' and span not in (3600, FALLBACK[value['kind']]):
         return None
     return value
 
@@ -114,7 +117,7 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
         raise ValueError('google_kind_invalid')
     event_id, binding = _event(event_id), _binding(binding)
     reset = kind == 'quota' and routing._amount(retry_after_seconds) and MIN_RESET <= retry_after_seconds <= MAX_PAUSE
-    duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK, 'fallback')
+    duration, source = (retry_after_seconds, 'google') if reset else (FALLBACK[kind], 'fallback')
     with _guarded(state_dir, now) as (path, current):
         observed_at_ms = _observed(observed_at_ms, current if now is None else now)
         marked = observed_at_ms // 1000

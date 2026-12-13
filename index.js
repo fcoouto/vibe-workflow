@@ -62,10 +62,11 @@ const ROUTER_NOTE =
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. On authorized quota reselection keep inclusions and add the failed model_ref to " +
-  "constraints.excluded_models. If no pick, show the notice; ask which model if ambiguous. Never substitute metered " +
-  "access, retry automatically " +
-  "or override a native denial; routing grants no launch or spending authority."
+  "otherwise to `subagent`. If quota exhaustion or expired provider access blocks launch before work starts, " +
+  "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
+  "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
+  "retry; ask which model if ambiguous. Never substitute metered access or override a native denial; routing grants " +
+  "no launch or spending authority."
 // Like the runtime: at most 256 entries, each 1-256 printable characters.
 const printable = (text) => [...text].every((char) => char === " " || !/[\p{C}\p{Z}]/u.test(char))
 const validEntries = (entries) => Array.isArray(entries) && entries.length <= 256 && entries.every((entry) =>
@@ -206,7 +207,8 @@ const feedbackDescription = "Optional. Rate a subagent's finished work for a Sma
   "stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider failed. One " +
   "card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing."
 // Read by the agent where it asks for a model; the stakes design's "Texts" section owns the wording.
-const definitions = "One request per delegated task. Rate risk by what a mistake would cost, not by the task's size; " +
+const definitions = "One request per delegated task unless quota exhaustion or expired provider access prevents launch. " +
+  "Rate risk by what a mistake would cost, not by the task's size; " +
   "give the size in estimate_agentic_effort_hours, the hours the delegated agent will work, not a person's. risk: critical = " +
   "a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a " +
   "revert, including config, flags, helpers or fixtures that feed such a path; shared = it changes code, data or " +

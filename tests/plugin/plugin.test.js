@@ -1496,10 +1496,11 @@ const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. On authorized quota reselection keep inclusions and add the failed model_ref to " +
-  "constraints.excluded_models. If no pick, show the notice; ask which model if ambiguous. Never substitute metered " +
-  "access, retry automatically " +
-  "or override a native denial; routing grants no launch or spending authority."
+  "otherwise to `subagent`. If quota exhaustion or expired provider access blocks launch before work starts, " +
+  "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
+  "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
+  "retry; ask which model if ambiguous. Never substitute metered access or override a native denial; routing grants " +
+  "no launch or spending authority."
 const FULL = `NEVER set this unless the user explicitly asks for a particular model or variant. ${ROUTER_NOTE} ${MODEL_NOTE}`
 const NEVER = "NEVER set this unless the user explicitly asks for a particular model or variant."
 const schema = () => ({ subagent: { description: "Spawns an agent in a child session.", input: { type: "object",
@@ -1875,7 +1876,8 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
   assert.ok(select.description.length < 2048)
   assert.match(select.description, /one task of a written plan/)
   assert.match(select.description, /estimate_agentic_effort_hours/)
-  assert.match(select.description, /One request per delegated task\. Rate risk by what a mistake would cost/)
+  assert.match(select.description, /One request per delegated task unless quota exhaustion or expired provider access prevents launch\./)
+  assert.match(select.description, /Rate risk by what a mistake would cost/)
   assert.doesNotMatch(select.description, /Rate the task, not the project/)
   assert.doesNotMatch(select.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
   const feedback = h.tools.get("smart_router_feedback")

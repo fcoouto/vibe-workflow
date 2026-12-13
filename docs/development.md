@@ -619,11 +619,34 @@ at `data.error`, keeping the top-level and `properties` fallbacks. An event stre
 is not re-subscribed if it ends, so later limits go unmarked until the plugin reloads.
 Other OpenCode versions are unverified.
 
+### Quota cooldowns for every plan
+
+Each subscription adapter must identify the authoritative exhaustion signal, its
+observation time, its scope and what proves recovery. Use the provider's valid
+reset. When confirmed exhaustion has no usable reset, use the observation time
+plus `storage.QUOTA_FALLBACK_SECONDS` (four hours). Never restart a pause by
+rereading the same evidence or treating an elapsed reset as missing. A newer
+confirmation starts a new interval; keep a longer active stored deadline.
+Only newer confirmed recovery clears a pause early. Missing usage alone,
+expired access and low headroom do not start fallback pauses. Estimated
+deadlines are neither ranking hints nor billing proof.
+
+Claude applies limits to account windows, families or models. Go applies
+workspace windows across models. Antigravity uses a zero per quota group and
+window from `agy usage` or a group limit from `agy acp`. Google AI and ChatGPT
+use their existing limit events. Google's queued-event comparisons use the
+same four hours; account ineligibility is a separate one-hour pause.
+
+For each new path in `config/routes.json`, add a real adapter case to
+`tests/runtime/test_quota_cooldown.py` and tests for scope and recovery.
+Selection and council must agree. Reuse existing reads; never poll.
+
 ### On-demand ChatGPT cooldown recheck
 
 The local Codex login remains the reference for the cooldown estimate. Smart
 Router assumes it represents the same plan as the OpenCode token-sharing login.
-The read cannot verify OpenCode's app allowance. A new OpenCode usage-limit
+The read cannot verify OpenCode's app allowance. Without a usable reset,
+Smart Router pauses ChatGPT for four hours. A new OpenCode usage-limit
 error invalidates any revised estimate. Cached Codex quota evidence can move
 only the pause that was present when the read started. The plugin allows at
 most two limit-mark workers and retains only the newest pending notification.
@@ -870,7 +893,7 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 
 - Pauses `google-ai-plan` on a monthly `402` and on a raw monthly/daily `429`, honouring
   Google's reset countdown. A missing countdown, or one under 5 minutes or over 31 days, uses
-  the one-hour fallback.
+  the four-hour fallback. Existing one-hour quota pauses keep their original expiry.
 - Never pauses on a one-minute burst `429`, or on a zero-quota or unsupported-feature `429`.
 - Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
 - Clears an active pause early on any live HTTP `200` from `google-ai-plan`, including a
@@ -923,7 +946,7 @@ native `google-ai-plan` connection.
 - Scores each base model by its own lab's OpenRouter entry. An unrecognised base model never
   borrows another lab's score; a unique exact-key or dated OpenRouter row still scores it.
 - Gates a quota group (`claude` or `gemini-pro`) when fresh `agy usage --json` meters report
-  0% remaining with a future reset, or when `agy_subagent` records a live ACP quota pause
+  0% remaining with a future or unknown reset, or when `agy_subagent` records a live ACP quota pause
   (`--agy-limit`), until a fresh reading confirms recovery or the reset passes. A bucket without
   a reset can prove sign-in but cannot clear a pause. Conflicting readings cannot clear it either.
   A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the

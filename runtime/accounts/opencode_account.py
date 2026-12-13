@@ -943,7 +943,7 @@ def _record(settings_path, name, rows, held, command, environ, deadline):
                     sample = opencode_go.sample(usage_key, deadline, reader=_go_request, refused=refuse)
                     if sample[1] and _go_live(command, environ, deadline)[0] != key:
                         raise ReadError('opencode_go_workspace_mismatch')
-            if name == 'go' and opencode_go.refused(settings_path, key) and (sample is None or not sample[1]):
+            if name == 'go' and opencode_go.refused(settings_path, key) and not (sample and sample[2] and sample[2][1]):
                 raise ReadError('opencode_go_unsupported')
             _transition(settings_path, name, continuity._observe(key, held))
             generation = held['observed']

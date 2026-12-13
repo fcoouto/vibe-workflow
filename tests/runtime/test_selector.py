@@ -1874,7 +1874,7 @@ class AgyStore:
     def agy_usage_cmd(self, *, gemini=0.8, claude=0.8, gemini_reset=NOW + 3600, claude_reset=NOW + 7200):
         payload = dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[
             dict(buckets=[
-                dict(id="gemini-5h", window="5h", remaining_fraction=gemini, reset_time=iso(gemini_reset)),
+                dict(id="gemini-5h", window="5h", remaining_fraction=gemini, reset_time=gemini_reset and iso(gemini_reset)),
                 dict(id="gemini-weekly", window="weekly", remaining_fraction=max(gemini, 0.5), reset_time=iso(NOW + 172800)),
                 dict(id="3p-5h", window="5h", remaining_fraction=claude, reset_time=iso(claude_reset)),
                 dict(id="3p-weekly", window="weekly", remaining_fraction=max(claude, 0.5), reset_time=iso(NOW + 172800)),
@@ -2322,6 +2322,18 @@ class AntigravityQuotaTest(AgyStore, unittest.TestCase):
         self.assertEqual(result["quota_retry_at"], NOW + 3600)
         self.assertEqual(result["state"], "selected")
         self.assertTrue(result["route"]["model"].startswith("claude-"))
+
+    def test_antigravity_fallback_selection_and_council(self):
+        with mock.patch("time.time", return_value=NOW - 60):
+            self.assertEqual(self.prove(gemini=0, gemini_reset=None), "stored")
+        source = routing_observations.LocalSource(self.root / "router.json")
+        result = self.run_select(source)
+        self.assertEqual(sorted((item["route"], item["reason"]) for item in result["excluded"]),
+                         sorted((route, "quota_exhausted") for route in GEMINI_ROUTES))
+        self.assertEqual(result["quota_retry_at"], NOW + 14340)
+        roster = council.roster(dict(v=1, models=[AG_QUOTA_MODELS[2], AG_QUOTA_MODELS[0]]),
+                                state_dir=self.root, source=source, now=NOW)
+        self.assertEqual([seat["status"] for seat in roster["seats"]], ["quota_exhausted", "ok"])
 
     def test_antigravity_meters_need_the_proved_account(self):
         source = routing_observations.LocalSource(self.root / "router.json")
