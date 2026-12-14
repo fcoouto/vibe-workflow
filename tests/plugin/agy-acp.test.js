@@ -863,6 +863,27 @@ test("AGY returns complete replies without a local output cap", async (t) => {
   }
 })
 
+test("an unrepresentable ACP frame fails the worker without crashing the host", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command, promptTimeoutMs: 1000 })
+  t.after(() => runner.close())
+  const join = Array.prototype.join
+  t.after(() => { Array.prototype.join = join })
+  Array.prototype.join = function (separator) {
+    if (separator === "" && this.some(part => typeof part === "string" && part.includes('"content": "xxxxxxxx"'))) {
+      throw new RangeError("Invalid string length")
+    }
+    return join.call(this, separator)
+  }
+
+  const context = { directory, sessionID: "parent" }
+  const result = await runner.run({ prompt: "LONG_REPLY 1 8" }, context)
+  assert.equal(result.status, "error")
+  assert.equal(result.error, "agy_acp_unrepresentable_output")
+  const resumed = await runner.run({ prompt: "next", session_id: result.session_id }, context)
+  assert.equal(resumed.status, "completed", resumed.error)
+})
+
 test("only quota failures before work starts can be treated as failed launches", async (t) => {
   const { directory, command } = await fakeCommand(t)
   const marks = []

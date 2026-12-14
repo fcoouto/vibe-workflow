@@ -569,9 +569,19 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
         const lines = chunk.split("\n")
         fragments.push(lines[0])
         if (lines.length === 1) return
-        handleLine(fragments.join(""))
-        for (const line of lines.slice(1, -1)) handleLine(line)
+        let first
+        try {
+          first = fragments.join("")
+        } catch {
+          fragments = []
+          stop()
+          proc.stdout.destroy()
+          failAll(new Error("agy_acp_unrepresentable_output"))
+          return
+        }
         fragments = [lines.at(-1)]
+        handleLine(first)
+        for (const line of lines.slice(1, -1)) handleLine(line)
       })
       proc.on("error", (err) => { if (proc === child) failAll(err) })
       proc.on("close", () => { if (proc === child) failAll(new Error("agy_acp_exited")) })
