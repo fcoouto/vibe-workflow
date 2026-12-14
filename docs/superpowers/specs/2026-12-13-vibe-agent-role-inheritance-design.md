@@ -92,3 +92,33 @@ govern whether delegation starts. A single counterexample or unverified
 requirement stops the work. Report the evidence and the missing capability
 needed to resume. No model calls, new settings, custom permission engine
 or Desktop transcript changes.
+
+## Spike result (2026-12-14): blocked on OpenCode 2.5.1
+
+The running server and the isolated Desktop binary were 2.5.1. The
+[plugin shell interface](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/plugin/src/promise/shell.ts#L11-L17)
+offers a creation hook, not a permission-only check. The server's
+`/openapi.json` exposes shell execution and permission evaluation for
+caller-supplied resources. Neither runs the native scanner without execution.
+The [core helper](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/shell/permissions.ts#L17-L45)
+requires the host's file access service, resolved target and effective
+policy. Importing another copy of Core would not provide that host context.
+
+On an isolated server, set session rules to allow shell then deny exactly
+the second command in [OpenCode's compound-command fixture](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/test/shell-parse.test.ts#L8-L19).
+For each agent, submit `shell` resources to
+`POST /api/session/{sessionID}/permission`:
+
+| Resources | General | Explore |
+| --- | --- | --- |
+| `hostChecks` result: `["git status && npm run test -- --watch"]` | allow | allow |
+| Native test fixture: `["git status", "npm run test -- --watch"]` | deny | deny |
+
+These are real permission decisions, not executions. The second input came
+from the upstream test, not a live scanner invocation. Today's Explore veto
+prevents the first request from reaching OpenCode. General can miss a denial.
+
+Stop here. Resume when the host can check a shell invocation in its actual
+session, role, shell and working directory without spawning it, including
+external directory checks, saved scopes and fallback for unscannable input.
+Then verify CLI mediation separately. No partial rollout.
