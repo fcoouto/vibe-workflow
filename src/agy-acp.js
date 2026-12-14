@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process"
 import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { agyEnabled } from "./agy-consent.js"
 
 export const PROVIDER = "agy-acp"
@@ -20,10 +20,6 @@ const MAX_LINE_BYTES = 1024 * 1024
 const MAX_REPLY_BYTES = 256 * 1024
 const MAX_SESSIONS = 64
 
-const READ_ONLY_ALLOW_KIND = /^(?:read|search|grep|find|list|glob|view|inspect|fetch_docs)$/i
-const READ_ONLY_ALLOW_NAME = /^(?:read_file|view_file|view_file_outline|view_code_item|list_dir|find_by_name|grep_search|glob|search|ls|stat)$/i
-const READ_ONLY_DENY_TOKEN = /^(?:edit|write|delete|remove|patch|create|execute|exec|run|shell|bash|terminal|subagent|agent|move|rename|replace|append|mkdir|rmdir|chmod|chown|install|deploy|push|commit|merge|curl|wget|fetch|http|browser|web|url)$/i
-const SENSITIVE_PATH = /(?:^|[\\/\s"'=:])(?:\.env(?:\.[^\\/\s"']*)?|\.ssh|\.aws|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/\s"']*\.(?:pem|key|p12|pfx)|\.git[\\/]config)(?=$|[\\/\s"'])/i
 const QUOTA_ERROR = /^(?:RESOURCE_EXHAUSTED|quota[ _-](?:exhausted|exceeded)|rate[ _-]limit(?:ed| exceeded)?)\b/i
 const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
 
@@ -301,7 +297,7 @@ function externalScope(directory) {
   }
 }
 
-export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false) {
+export function hostChecks(toolCall, directory, cwd, worktree) {
   const operation = operationOf(toolCall)
   const invalid = { operation, error: "agy_permission_invalid" }
   if (operation === "unknown") return { operation, error: "agy_permission_unsupported" }
@@ -368,9 +364,6 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
       for (const target of resolved) {
         targets.push(target)
         const local = inside(directory, target) ? directory : inside(root, target) ? root : null
-        if (readOnly && (!local || SENSITIVE_PATH.test(target))) {
-          return { operation, error: "agy_permission_read_only" }
-        }
         const internal = local || (project !== "/" && inside(project, target))
         if (!internal) {
           const folder = path === commandDirectory || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
@@ -387,36 +380,6 @@ export function hostChecks(toolCall, directory, cwd, worktree, readOnly = false)
   // Only OpenCode's native shell scanner can propose a command prefix.
   checks.push({ action, resources: [...resources], ...(!shell && { save: ["*"] }) })
   return { operation, checks, targets }
-}
-
-function toolCallText(toolCall) {
-  if (!toolCall || typeof toolCall !== "object") return ""
-  const parts = [toolCall.kind, toolCall.title, toolCall.name]
-  if (toolCall.rawInput !== undefined) {
-    try { parts.push(typeof toolCall.rawInput === "string" ? toolCall.rawInput : JSON.stringify(toolCall.rawInput)) } catch {}
-  }
-  for (const path of toolPaths(toolCall, operationOf(toolCall)) ?? []) parts.push(path, normalize(path.replaceAll("\\", "/")))
-  return parts.filter((value) => typeof value === "string" && value).join(" ")
-}
-
-function tokensOf(text) {
-  if (typeof text !== "string" || !text) return []
-  return text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean)
-}
-
-export function readOnlyAllows(toolCall) {
-  if (!toolCall || typeof toolCall !== "object") return false
-  const kind = typeof toolCall.kind === "string" ? toolCall.kind.trim() : ""
-  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : ""
-  // Fail closed unless the tool kind or name explicitly matches a read-only inspection tool.
-  const explicitlySafe = READ_ONLY_ALLOW_KIND.test(kind) || READ_ONLY_ALLOW_NAME.test(name)
-  if (!explicitlySafe) return false
-  for (const token of [...tokensOf(kind), ...tokensOf(name)]) {
-    if (READ_ONLY_DENY_TOKEN.test(token)) return false
-  }
-  const text = toolCallText(toolCall)
-  if (SENSITIVE_PATH.test(text)) return false
-  return true
 }
 
 function extractChunkText(update) {
@@ -694,9 +657,8 @@ export function createAgySubagent({
       readOnly,
       initTimeoutMs,
       onPermission: async (request) => {
-        if (readOnly && !readOnlyAllows(request.toolCall)) return "agy_permission_read_only"
         if (typeof permission !== "function") return "agy_permission_unavailable"
-        const decision = await permission({ ...request, readOnly })
+        const decision = await permission(request)
         return request.active() && decision
       },
     })
@@ -711,17 +673,14 @@ export function createAgySubagent({
     const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : ""
     if (!prompt || Buffer.byteLength(prompt) > 65536) return { status: "error", error: "invalid_prompt" }
     const hasCwd = input?.cwd !== undefined && input?.cwd !== null
-    if (hasCwd && (typeof input.cwd !== "string" || !isAbsolute(input.cwd))) {
-      return { status: "error", error: "invalid_cwd" }
-    }
     let cwd = hasCwd ? input.cwd : context.directory
-    if (typeof cwd !== "string" || !isAbsolute(cwd) || SENSITIVE_PATH.test(cwd) || SENSITIVE_PATH.test(normalize(cwd))) {
+    if (typeof cwd !== "string" || !isAbsolute(cwd)) {
       return { status: "error", error: "invalid_cwd" }
     }
     if (hasCwd) {
       try {
         cwd = realpathSync(cwd)
-        if (!inside(realpathSync(context.directory), cwd) || SENSITIVE_PATH.test(cwd)) {
+        if (!inside(realpathSync(context.directory), cwd) || !statSync(cwd).isDirectory()) {
           return { status: "error", error: "invalid_cwd" }
         }
       } catch { return { status: "error", error: "invalid_cwd" } }
@@ -747,8 +706,7 @@ export function createAgySubagent({
     }
     let effectivePrompt = prompt
     if (readOnly) {
-      effectivePrompt = "Read-only task. Use the supplied context first. If needed, use only built-in file read " +
-        "and search tools. Never run shell commands, edit files or delegate. Return the requested result directly, " +
+      effectivePrompt = "Read-only task. Use the supplied context first. Return the requested result directly, " +
         "without progress updates. If blocked, explain what you could not verify.\n\n" + prompt
     } else if (!sessionId) {
       const notes = []
