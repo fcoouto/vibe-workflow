@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
@@ -387,6 +387,7 @@ export default {
       agentSessions.forget(sessionID)
     }
     let closed = false
+    let agyCalls = 0
     const project = createProjectSettings(directory)
     // The only read of Smart Router's setting: observing off forgets picks here, so no path can skip it.
     const inspectRouter = async () => {
@@ -466,7 +467,7 @@ export default {
       const fallback = () => council || pick || rate || claude || usage || agyLimit ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
-      if (closed || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
+      if ((closed && !(agyLimit && agyCalls)) || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
         || typeof stateDir !== "string" || !isAbsolute(stateDir) || typeof raw !== "string"
         || Buffer.byteLength(raw) > MAX_BYTES) return fallback()
       return new Promise((resolve) => {
@@ -494,7 +495,7 @@ export default {
           if (usage) args.push("--usage-refresh")
           child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"] })
         } catch { resolve(fallback()); return }
-        active.add(stop)
+        if (!agyLimit) active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
         timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit ? 10000
           : setup ? (allowFetch ? 10000 : 5000) : 60000)
@@ -815,6 +816,7 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
       command: testOptions?.agy_acp_command,
+      sessionMaps: sharedAgySessionMaps(),
       permission: async ({ toolCall, directory, cwd, assert, active }) => {
         const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
         const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
@@ -827,8 +829,7 @@ export default {
         return JSON.stringify(inspect()) === JSON.stringify(decision) || "agy_permission_changed"
       },
       onQuotaError: async ({ group, retry_after_seconds }) => {
-        if (closed) return
-        if ((await inspectRouter()).state !== "on" || closed) return
+        if (!agyCalls || (await inspectRouter()).state !== "on") return
         if (group === "claude" || group === "gemini-pro") {
           await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group, retry_after_seconds },
             { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
@@ -842,11 +843,26 @@ export default {
       },
       creativeTimNote: async () => (await creativeTimOn()) ? CREATIVE_TIM_FOUNDATION : null,
     })
+    let agyRetiring = false
+    const retireAgy = () => {
+      if (!closed || agyCalls || agyRetiring) return
+      agyRetiring = true
+      void agySubagent.drain().finally(() => {
+        agentSessions.close()
+        agyModels.clear()
+      }).catch(() => {})
+    }
+    const releaseAgyCall = () => {
+      agyCalls--
+      retireAgy()
+    }
+    const reloadingAgy = { content: JSON.stringify({ status: "error", error: "agy_plugin_reloading" }) }
     await ctx.tool.transform((editor) => editor.add({
       name: AGY_RUNNER,
       description: agySubagentDescription,
       input: agySubagentInput,
       execute: async (request, context = {}) => {
+        if (closed) return reloadingAgy
         if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         const { sessionID, agent, messageID, id, signal } = context
         if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
@@ -854,23 +870,34 @@ export default {
         }
         let session
         try { session = await ctx.session.get({ sessionID }) } catch {}
+        if (closed) return reloadingAgy
         const dir = session?.location?.directory
         if (typeof dir !== "string" || !isAbsolute(dir)) {
           return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
         }
         const role = request.read_only === true ? "explore" : "general"
+        const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])
         const source = { type: "tool", messageID, id }
         const resources = await launchTargets(ctx, agent, session, role)
+        if (closed) return reloadingAgy
         if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
+        if (closed) return reloadingAgy
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         let finish
         const onDispatch = (resumed, label) => {
           finish = agentSessions.start({ parent: { ...session, id: sessionID }, role, label, resumed, prompt: request.prompt })
         }
-        const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert, onDispatch })
-        void finish?.({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
-        return { content: JSON.stringify(answer) }
+        agyCalls++
+        let delivery
+        try {
+          const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, ownerScope, assert, onDispatch })
+          delivery = finish?.({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
+          return { content: JSON.stringify(answer) }
+        } finally {
+          if (delivery) void delivery.then(releaseAgyCall, releaseAgyCall)
+          else releaseAgyCall()
+        }
       },
     }))
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
@@ -1016,12 +1043,11 @@ export default {
     // The startup prune is queued behind any storage call; setup never waits for it.
     enqueue((op) => pruneStoredPicks(op, writes))
     return () => {
+      if (closed) return
       closed = true
       subscription.abort()
       googleLimit.close()
-      agySubagent.close()
-      agentSessions.close()
-      agyModels.clear()
+      retireAgy()
       advice.close()
       titles.close()
       notices.clear()
