@@ -997,8 +997,9 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   This is not a guarantee against writes. Explore may allow shell commands, and AGY
   can restrict tools independently. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
-- Each turn closes its ACP session to release the worker. Loading the history requires the same
-  OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
+- Each turn closes its ACP session to release the worker. Loading its history requires the same
+  OpenCode parent, project/location/workspace, working directory and mode.
+  An abort or prompt timeout sends `session/cancel` and
   retires the session ID. Both return `status: "cancelled"`. The `stop_reason` is `"timeout"`
   for the 120-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
   manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
@@ -1010,6 +1011,35 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   `agy_permission_unavailable` or `agy_permission_denied`
   (OpenCode rejected the check). Without a refusal, an empty reply returns `agy_no_final_reply`.
   Approval waits count toward the deadline.
+
+### Package updates
+
+On a same-process OpenCode package update, admitted turns keep their existing
+worker, permissions and cancellation signal until they finish. The replacement
+version takes new calls immediately. The old runner closes its own workers after
+the bounded ACP close attempts settle. Captured tools that were not yet admitted
+return `agy_plugin_reloading`. Completion notices keep the existing plain
+fallback if the Desktop bridge cannot finish the handoff.
+
+The replacement runner remembers owned AGY IDs in process memory, with at most
+64 idle IDs per mode. It rechecks consent and native launch permission. A resume
+waits for the old `session/close` before calling `session/load` with the same ID.
+No prompts, replies, credentials or grants are carried in the ownership map.
+This does not apply to a full OpenCode reload or process restart. Apply the first
+release with this support while AGY is idle; the previous version cannot drain
+its workers or hand over its session IDs.
+
+Observed live on 14 December 2026: OpenCode 2.5.1, AGY 1.5.30, runtime
+commit `f09858f2`. A private OpenCode server used two local npm fixtures with
+the same plugin implementation and different package versions. The native
+`plugin update` command ran while the old AGY turn waited for an actual
+OpenCode file permission prompt. A new worker finished a separate turn before
+the old prompt was answered. After approval, the old worker edited only the
+scratch file, returned once, and acknowledged its `session/close`. The new
+worker loaded the same AGY ID and recalled a code supplied only to the initial
+turn. Wrong parent, directory and mode sent no load or prompt. The coordinating
+model was a local fixture; all three AGY turns were real. The live test did not
+open a Desktop transcript; tests cover both linked and plain notices.
 
 **Not verified:**
 
