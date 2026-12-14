@@ -925,6 +925,176 @@ test("AGY hot update refuses stale calls and honours cancellation", { timeout: 1
   assert.doesNotMatch(log, /"edit":.*"optionId": "allow_once"/)
 })
 
+test("AGY hot update resumes the same ID from the same parent", { timeout: 10000 }, async t => {
+  const { sharedAgySessionMaps } = await import("../../src/agy-acp.js")
+  t.after(() => sharedAgySessionMaps?.().clear())
+  for (const timing of ["idle", "active"]) {
+    const first = await fakeCommand(t), second = await fakeCommand(t)
+    const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+    const old = await noticeHarness(t, undefined, request => {
+      if (request.action === "edit") { asked.resolve(); return approval.promise }
+    }, { fixture: first })
+    const running = old({ prompt: "EDIT_FIRST secret prompt", description: `Public\n${"x".repeat(120)}` })
+    await asked.promise
+    if (timing === "idle") { approval.resolve(); await running }
+    old.unload()
+    const checks = [], notices = [], children = new Map()
+    let deny = false
+    const next = await noticeHarness(t, n => notices.push(n), request => {
+      checks.push(request)
+      if (deny && request.action === "subagent") throw Error("launch denied")
+    }, {
+      fixture: second, directory: first.directory, children,
+    })
+    approval.resolve()
+    const initial = await running
+    const resumed = await next({ prompt: "EDIT_FIRST", session_id: initial.session_id }, { id: "resumed" })
+    assert.equal(resumed.status, "completed", JSON.stringify(resumed))
+    assert.equal(resumed.session_id, initial.session_id)
+    assert.equal(resumed.reply, "allow_once")
+    assert.deepEqual(checks.map(check => [check.action, check.source.id]), [
+      ["subagent", "resumed"], ["edit", "resumed"],
+    ])
+    assert.equal(notices[0].description, `Updated Vibe Agent · Public ${"x".repeat(93)}`)
+    const calls = (await readFile(second.log, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    assert.deepEqual(calls.filter(call => ["session/new", "session/load", "session/prompt"].includes(call.method))
+      .map(call => [call.method, call.params.sessionId]), [
+      ["session/load", initial.session_id], ["session/prompt", initial.session_id],
+    ])
+    const follow = { session_id: initial.session_id }
+    for (const [location, projectID] of [
+      [{ directory: first.directory }, "other"],
+      [{ directory: first.directory, workspaceID: "workspace-other" }, "test"],
+      [{ directory: second.directory }, "test"],
+      [undefined, "test"],
+    ]) {
+      children.set("parent", { id: "parent", projectID, location })
+      assert.equal((await next(follow)).error, "invalid_session")
+    }
+    children.clear()
+    deny = true
+    await assert.rejects(next(follow), /launch denied/)
+    const after = await readFile(second.log, "utf8")
+    assert.equal(after.match(/"method": "session\/load"/g)?.length, 1)
+    assert.equal(after.match(/"method": "session\/prompt"/g)?.length, 1)
+    const entries = [...sharedAgySessionMaps().get(false).values()]
+    for (const entry of entries) {
+      assert.deepEqual(Object.keys(entry).sort(), ["busy", "closing", "cwd", "description", "parent"])
+      assert.doesNotMatch(JSON.stringify(entry), /secret prompt|allow_once/)
+    }
+  }
+})
+
+test("AGY hot update serializes resume with the previous close", { timeout: 10000 }, async t => {
+  const first = await fakeCommand(t), second = await fakeCommand(t)
+  const release = await holdAgyClose(first)
+  const failLoad = join(second.directory, "fail-load")
+  await writeFile(second.command[2], FAKE_ACP.replace('elif method == "session/load":',
+    `elif method == "session/load":
+        from pathlib import Path
+        if Path(${JSON.stringify(failLoad)}).exists():
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603}})
+            continue`))
+  const sessionMaps = new Map()
+  const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+  const old = createAgySubagent({ command: first.command, sessionMaps, permission: () => {
+    asked.resolve()
+    return approval.promise
+  } })
+  const next = createAgySubagent({ command: second.command, sessionMaps })
+  t.after(() => { old.close(); next.close() })
+  const context = { directory: first.directory, sessionID: "parent", ownerScope: "shared" }
+  const turn = old.run({ prompt: "EDIT_FIRST" }, context)
+  await asked.promise
+  const follow = { session_id: "agy-ses-1", prompt: "resume" }
+  approval.resolve(true)
+  assert.equal((await next.run(follow, context)).error, "session_busy")
+  assert.equal((await turn).status, "completed")
+  await untilAgy(async () => (await readFile(first.log, "utf8")).includes("close_pid"))
+  const retiring = old.drain()
+  await writeFile(failLoad, "")
+  const pending = next.run(follow, context)
+  assert.equal((await next.run(follow, context)).error, "session_busy")
+  await assert.rejects(readFile(second.log), { code: "ENOENT" })
+  // A hard close rejects the pending close RPC but still frees the ordering barrier.
+  old.close()
+  await retiring
+  assert.equal((await pending).error, "agy_acp_error")
+  await rm(failLoad)
+  assert.equal((await next.run(follow, context)).status, "completed")
+  assert.doesNotMatch(await readFile(second.log, "utf8"), /session\/new/)
+  const dispatch = Promise.withResolvers()
+  const direct = next.run({ ...follow, prompt: "WAIT_CANCEL" }, { ...context, onDispatch: dispatch.resolve })
+  await dispatch.promise
+  next.close()
+  assert.equal((await direct).error, "agy_acp_closed")
+  const last = createAgySubagent({ command: second.command, sessionMaps })
+  t.after(() => last.close())
+  assert.equal((await last.run(follow, context)).status, "completed")
+  await writeFile(release, "")
+})
+
+test("AGY hot update keeps ownership, opt-in and cancellation checks", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const nextFixture = await fakeCommand(t)
+  const sessionMaps = new Map()
+  const old = createAgySubagent({ command: fixture.command, sessionMaps, promptTimeoutMs: 250 })
+  const next = createAgySubagent({ command: nextFixture.command, sessionMaps })
+  t.after(() => { old.close(); next.close() })
+  const context = { directory: fixture.directory, sessionID: "parent", ownerScope: "project-workspace-checkout" }
+  const subdir = join(fixture.directory, "subdir")
+  await mkdir(subdir)
+  const initial = await old.run({ prompt: "test" }, context)
+  const follow = { session_id: initial.session_id, prompt: "resume" }
+  for (const [request, owner] of [
+    [follow, { ...context, sessionID: "other-parent" }],
+    [follow, { ...context, ownerScope: "different-workspace" }],
+    [{ ...follow, cwd: subdir }, context],
+    [{ ...follow, read_only: true }, context],
+  ]) {
+    assert.equal((await next.run(request, owner)).error, "invalid_session")
+  }
+  await writeFile(grant, "false\n")
+  assert.equal((await next.run(follow, context)).error, "agy_disabled")
+  await writeFile(grant, "true\n")
+  await assert.rejects(readFile(nextFixture.log), { code: "ENOENT" })
+  for (const cancel of [true, false]) {
+    const controller = new AbortController()
+    const result = await old.run({ prompt: "WAIT_CANCEL" }, {
+      ...context, signal: controller.signal, onDispatch: () => { if (cancel) controller.abort() },
+    })
+    assert.equal(result.status, "cancelled")
+    assert.equal(result.stop_reason, cancel ? "cancelled" : "timeout")
+    const retired = await next.run({ ...follow, session_id: result.session_id }, context)
+    assert.equal(retired.error, "invalid_session")
+  }
+  assert.equal((await next.run(follow, context)).status, "completed")
+})
+
+test("AGY hot update evicts idle IDs without dropping busy or closing owners", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const release = await holdAgyClose(fixture)
+  const id = raw => JSON.stringify(["test", raw])
+  const entry = () => ({ parent: "parent", cwd: fixture.directory, busy: false })
+  const expectedClose = Promise.withResolvers()
+  const sessions = new Map([[id("busy"), { ...entry(), busy: true }],
+    [id("closing"), { ...entry(), closing: expectedClose.promise }]])
+  for (let i = 0; i < 64; i++) sessions.set(id(`idle-${i}`), entry())
+  const sessionMaps = new Map([[false, sessions]])
+  const runner = createAgySubagent({ command: fixture.command, sessionMaps })
+  t.after(() => runner.close())
+  const context = { directory: fixture.directory, sessionID: "parent", ownerScope: "test" }
+  const first = await runner.run({ prompt: "new turn" }, context)
+  assert.equal(first.status, "completed")
+  await writeFile(release, "")
+  await runner.drain()
+  assert.equal(sessions.has(id("idle-0")), false)
+  assert.equal(sessions.has(id("busy")), true)
+  assert.equal(sessions.has(id("closing")), true)
+  assert.equal(sessions.has(id(first.session_id)), true)
+  expectedClose.resolve()
+})
+
 test("late approvals cannot authorize a cancelled or timed-out edit", { timeout: 10000 }, async (t) => {
   for (const timing of ["pending", "timeout", "queued"]) {
     const { directory, command, log } = await fakeCommand(t)

@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
@@ -816,6 +816,7 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
       command: testOptions?.agy_acp_command,
+      sessionMaps: sharedAgySessionMaps(),
       permission: async ({ toolCall, directory, cwd, assert, active }) => {
         const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
         const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
@@ -875,6 +876,7 @@ export default {
           return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
         }
         const role = request.read_only === true ? "explore" : "general"
+        const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])
         const source = { type: "tool", messageID, id }
         const resources = await launchTargets(ctx, agent, session, role)
         if (closed) return reloadingAgy
@@ -889,7 +891,7 @@ export default {
         agyCalls++
         let delivery
         try {
-          const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, assert, onDispatch })
+          const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, ownerScope, assert, onDispatch })
           delivery = finish?.({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
           return { content: JSON.stringify(answer) }
         } finally {

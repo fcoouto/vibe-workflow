@@ -17,6 +17,17 @@ const MODELS_MAX_BYTES = 256 * 1024
 const RPC_INIT_TIMEOUT_MS = 15000
 const PROMPT_TIMEOUT_MS = 120 * 60 * 1000
 const MAX_SESSIONS = 64
+const SESSION_OWNERSHIP = Symbol.for("vibe-workflow.agy-session-ownership.v1")
+
+export function sharedAgySessionMaps() {
+  return globalThis[SESSION_OWNERSHIP] ??= new Map()
+}
+
+function pruneIdleSessions(sessions) {
+  if (sessions.size <= MAX_SESSIONS) return
+  const idle = [...sessions].filter(([, session]) => !session.busy && !session.closing)
+  for (const [key] of idle.slice(0, Math.max(0, idle.length - MAX_SESSIONS))) sessions.delete(key)
+}
 
 const QUOTA_ERROR = /^(?:RESOURCE_EXHAUSTED|quota[ _-](?:exhausted|exceeded)|rate[ _-]limit(?:ed| exceeded)?)\b/i
 const UI_HINT = /\b(ui|ux|frontend|front-end|design|layout|component|page|screen|css|tailwind|shadcn|impeccable|creative[- ]?tim|react|next\.?js|style|polish)\b/i
@@ -416,7 +427,6 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
   let closed = false
   const pending = new Map()
   const listeners = new Map()
-  const sessions = new Map()
 
   function failAll(reason) {
     const err = reason instanceof Error ? reason : new Error(String(reason))
@@ -455,8 +465,8 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
         if (method !== "session/prompt") return reject(new Error(`agy_acp_timeout:${method}`))
         notify("session/cancel", { sessionId: params.sessionId })
         // A late update from an unacknowledged turn must not reach a later prompt.
+        listeners.get(params.sessionId)?.retire()
         listeners.delete(params.sessionId)
-        sessions.delete(params.sessionId)
         resolve({ stopReason: signal?.aborted ? abortReason(signal) : "timeout" })
       }
       const timer = setTimeout(cancel, timeoutMs)
@@ -613,9 +623,8 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
   return {
     ensureReady,
     request,
-    sessions,
-    listen(sessionId, context, update) {
-      const turn = { context, update, workStarted: false }
+    listen(sessionId, context, update, retire) {
+      const turn = { context, update, retire, workStarted: false }
       listeners.set(sessionId, turn)
       turn.unlisten = () => { if (listeners.get(sessionId) === turn) listeners.delete(sessionId) }
       return turn
@@ -638,6 +647,7 @@ export function createAgySubagent({
   onQuotaError = null,
   primaryNote = null,
   creativeTimNote = null,
+  sessionMaps = new Map(),
 } = {}) {
   const workers = new Map() // readOnly boolean -> worker
   const pendingCloses = new Set()
@@ -697,10 +707,14 @@ export function createAgySubagent({
     const worker = workerFor(readOnly)
     if (!worker) return { status: "unavailable", error: "agy_unavailable", model_ref: modelRef }
 
+    let sessions = sessionMaps.get(readOnly)
+    if (!sessions) sessionMaps.set(readOnly, sessions = new Map())
+    const keyFor = (id) => JSON.stringify([context.ownerScope ?? null, id])
     let sessionId = typeof input?.session_id === "string" && input.session_id.trim() ? input.session_id.trim() : null
     const resumed = !!sessionId
     const parent = typeof context.sessionID === "string" ? context.sessionID.trim() : ""
-    let session = worker.sessions.get(sessionId)
+    let key = sessionId ? keyFor(sessionId) : null
+    let session = key ? sessions.get(key) : undefined
     if (sessionId) {
       if (!parent || session?.parent !== parent || session.cwd !== cwd) {
         return { status: "error", error: "invalid_session" }
@@ -708,6 +722,7 @@ export function createAgySubagent({
       if (session.busy) return { status: "error", error: "session_busy" }
       session.busy = true
     }
+    const retire = () => { if (session && sessions.get(key) === session) sessions.delete(key) }
     let effectivePrompt = prompt
     if (readOnly) {
       effectivePrompt = "Read-only task. Use the supplied context first. Return the requested result directly, " +
@@ -729,19 +744,23 @@ export function createAgySubagent({
       if (notes.length) effectivePrompt = `${notes.join("\n\n")}\n\n${prompt}`
     }
 
-    let turn
+    let turn, opened = false
     try {
+      // The old generation still owns any release of this ACP session.
+      if (sessionId) await session.closing
       await worker.ensureReady()
       if (sessionId) {
-        await session.closing
+        opened = true
         await worker.request("session/load", { sessionId, cwd, mcpServers: [] }, initTimeoutMs)
       } else {
         const created = await worker.request("session/new", { cwd, mcpServers: [] }, initTimeoutMs)
         sessionId = created?.sessionId
         if (typeof sessionId !== "string" || !sessionId) throw new Error("agy_acp_session_failed")
-        if (worker.sessions.has(sessionId)) throw new Error("agy_acp_session_conflict")
+        key = keyFor(sessionId)
+        if (sessions.has(key)) throw new Error("agy_acp_session_conflict")
         session = { parent, cwd, busy: true }
-        worker.sessions.set(sessionId, session)
+        opened = true
+        sessions.set(key, session)
       }
       if (base) {
         await worker.request("session/set_config_option", { sessionId, configId: "model", value: base }, initTimeoutMs)
@@ -766,7 +785,7 @@ export function createAgySubagent({
         if (!text) return
         chunks.push(text)
         if (text.trim()) turn.hasAnswer = true
-      })
+      }, retire)
       try {
         const result = await worker.request("session/prompt", {
           sessionId,
@@ -778,6 +797,7 @@ export function createAgySubagent({
           context.onDispatch?.(resumed, session.description)
         })
         const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason
+        if (context.signal?.aborted) retire()
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
         if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn")) {
           const error = stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
@@ -796,6 +816,7 @@ export function createAgySubagent({
       }
     } catch (error) {
       if (context.signal?.aborted) {
+        retire()
         return { status: "cancelled", stop_reason: abortReason(context.signal), session_id: sessionId, model_ref: modelRef }
       }
       if (error?.message === "agy_disabled") return disabled()
@@ -816,17 +837,19 @@ export function createAgySubagent({
       return { status: "error", session_id: sessionId, model_ref: modelRef, error: code }
     } finally {
       if (session) {
-        // Release the CLI's per-session process; only the owner may load its history again.
-        const closing = worker.request("session/close", { sessionId }, initTimeoutMs).catch(() => {})
-        session.closing = closing
-        pendingCloses.add(closing)
-        void closing.then(() => pendingCloses.delete(closing))
-        session.busy = false
-      }
-      if (worker.sessions.size > MAX_SESSIONS) {
-        for (const [id, entry] of worker.sessions) {
-          if (!entry.busy) { worker.sessions.delete(id); break }
+        if (opened) {
+          // The next turn can claim the record now, but cannot load it until release settles.
+          const closing = worker.request("session/close", { sessionId }, initTimeoutMs).catch(() => {})
+          session.closing = closing
+          pendingCloses.add(closing)
+          void closing.then(() => {
+            pendingCloses.delete(closing)
+            if (session.closing === closing) session.closing = undefined
+            pruneIdleSessions(sessions)
+          })
         }
+        session.busy = false
+        pruneIdleSessions(sessions)
       }
     }
   }
