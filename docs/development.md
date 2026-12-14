@@ -969,7 +969,7 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
   using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
 - On launch and resume, OpenCode checks the caller's `subagent` permission for `general`
-  (implementation) or `explore` (read-only). The assertion also includes `agy_subagent`
+  (implementation) or `explore` (`read_only: true`). The assertion also includes `agy_subagent`
   when a non-`*` rule targets it or the caller's rules are unavailable. Forwarded requests
   use the child role in the originating session. OpenCode owns prompts and saved approvals.
   Like native OpenCode 2.3.2, “Always allow” proposes the role for delegation and `*` per
@@ -990,9 +990,12 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   permission resource. Searches use `grep` or `glob` patterns; web operations use `webfetch`
   URLs or `websearch` queries. Shell requests check explicit external working directories
   and the full command as `shell`. The plugin cannot call OpenCode's native shell scanner
-  to check embedded commands and inferred directories separately. Read-only mode adds
-  `--sandbox` and `mode: "plan"` and restricts forwarded operations to non-sensitive local
-  reads and searches. AGY's own rules control actions that never ask the host:
+  to check embedded commands and inferred directories separately. A rule denying one
+  command may not match a compound command containing it. Both roles use the same
+  translation and ask OpenCode about each supported request, including sensitive paths.
+  `read_only: true` requests a review with AGY `--sandbox` and `mode: "plan"`.
+  This is not a guarantee against writes. Explore may allow shell commands, and AGY
+  can restrict tools independently. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
 - Each turn closes its ACP session to release the worker. Loading the history requires the same
   OpenCode session, directory and mode. An abort or prompt timeout sends `session/cancel` and
@@ -1004,7 +1007,7 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
   With no final text after a refusal, `end_turn` reports the first failure and a safe `operation`
   label: `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
-  `agy_permission_read_only`, `agy_permission_unavailable` or `agy_permission_denied`
+  `agy_permission_unavailable` or `agy_permission_denied`
   (OpenCode rejected the check). Without a refusal, an empty reply returns `agy_no_final_reply`.
   Approval waits count toward the deadline.
 

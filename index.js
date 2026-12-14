@@ -230,7 +230,7 @@ const agySubagentInput = {
     description: { type: "string", maxLength: 100, description: "Short public task label for chat notices. Omit on follow-up to reuse it. Never include private details." },
     model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
     effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Thinking level when the model ref omits it." },
-    read_only: { type: "boolean", description: "True for reviewers, exploration, and Council seats: requests sandboxed plan mode. AGY controls automatic workspace reads." },
+    read_only: { type: "boolean", description: "True selects OpenCode Explore and AGY sandboxed plan mode for reviews, exploration, and Council seats. Explore may allow shell commands that write files. AGY controls automatic workspace reads." },
     cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
     session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
   },
@@ -815,14 +815,11 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const agySubagent = createAgySubagent({
       command: testOptions?.agy_acp_command,
-      permission: async ({ toolCall, directory, cwd, assert, readOnly, active }) => {
+      permission: async ({ toolCall, directory, cwd, assert, active }) => {
         const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
-        const inspect = () => hostChecks(toolCall, directory, cwd, worktree, readOnly)
+        const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
         const decision = inspect()
         if (decision.error) return decision.error
-        if (readOnly && (decision.checks.length > 1 || !["read", "grep", "glob"].includes(decision.operation))) {
-          return "agy_permission_read_only"
-        }
         for (const check of decision.checks) {
           if (!active()) return false
           await assert(check)
