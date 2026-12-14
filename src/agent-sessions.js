@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { contract } from "./agent-desktop.cjs"
+import { contract, snapshotMarker } from "./agent-desktop.cjs"
 
 const id = prefix => prefix + randomUUID().replaceAll("-", "")
 
@@ -15,6 +15,7 @@ function snapshot({ parent, role, label, prompt }, { reply, model }, started) {
       // Desktop uses the session ref as the footer and the message ref as the historical model.
       model: { providerID, id: model.name || model.id, ...variant },
       outcome: "succeeded", time: { created: started, updated: ended, idle: ended },
+      metadata: { [snapshotMarker]: true },
       cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     },
     messages: [

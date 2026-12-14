@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { setImmediate as flush } from "node:timers/promises"
+import { runInNewContext } from "node:vm"
 import desktop from "../../src/agent-desktop.cjs"
 import { createAgentSessions } from "../../src/agent-sessions.js"
 
@@ -68,13 +70,65 @@ test("two Desktop windows import only once per task, even with identical labels"
     assert.match(info.id, /^ses_/)
     assert.equal(info.parentID, parent.id)
     assert.equal(info.outcome, "succeeded")
-    assert.equal(info.metadata, undefined)
+    assert.deepEqual(info.metadata, { "vibe-workflow.agentSnapshot": true })
     assert.deepEqual(info.model, { providerID: "Example Lab (Demo)", id: "Example Model" })
     assert.deepEqual(messages[1].model, { providerID: "demo-cli", id: "example" })
     assert.equal(notices.filter(n => n.metadata?.childID === info.id).length, 1)
   }
   assert.ok(events.every(e => Object.keys(e).join() === "ticket"))
   assert.doesNotMatch(JSON.stringify([events, notices]), /Check A|Check B|Looks good/)
+})
+
+test("open Desktop windows fetch an imported reply on first open, without invalidating native sessions", bounded, async t => {
+  const source = readFileSync(new URL("../../src/agent-desktop.cjs", import.meta.url), "utf8")
+  const windows = Array.from({ length: 2 }, () => {
+    const synced = new Set()
+    const listeners = new Set()
+    const cleanups = []
+    const exports = {}
+    runInNewContext(source, {
+      exports, queueMicrotask,
+      require(name) {
+        if (name === "@opencode/plugin/gui") return { createKeyed: (get, setup) => setup(get()) }
+        assert.equal(name, "solid-js")
+        return { onCleanup: cleanup => cleanups.push(cleanup) }
+      },
+    })
+    const data = {
+      on(type, listener) {
+        assert.equal(type, "session.created")
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      session: { message: { invalidate: id => synced.delete(id) } },
+    }
+    exports.default.setup({ servers: { get: key => key === "sidecar" ? { data } : undefined } })
+    t.after(() => cleanups.forEach(cleanup => cleanup()))
+    return {
+      created({ id, parentID, metadata }) {
+        for (const listener of listeners) listener({ data: { sessionID: id, parentID, metadata } })
+        // Desktop can finish marking a new session synced after typed subscribers run.
+        synced.add(id)
+      },
+      open: ({ info, messages }) => synced.has(info.id) ? [] : messages,
+    }
+  })
+  const { sessions, imports } = await harness(t, {
+    importing: snapshot => windows.forEach(window => window.created(snapshot.info)),
+  })
+  await sessions.start(turn)(result)
+  const native = { info: { id: "ses_native", parentID: parent.id }, messages: ["native"] }
+  const root = { info: { id: "ses_root", metadata: { "vibe-workflow.agentSnapshot": true } }, messages: ["root"] }
+  for (const window of windows) {
+    window.created(native.info)
+    window.created(root.info)
+  }
+  await flush()
+  for (const window of windows) {
+    assert.equal(window.open(imports[0])[1]?.content[0].text, result.reply)
+    assert.deepEqual(window.open(native), [])
+    assert.deepEqual(window.open(root), [])
+  }
 })
 
 test("wrong directory cannot consume a ticket; replay and forged destinations cannot link", bounded, async t => {
