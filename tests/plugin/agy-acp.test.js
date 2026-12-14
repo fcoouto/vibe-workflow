@@ -107,9 +107,14 @@ for line in sys.stdin:
             continue
         if "PARTIAL" in text:
             update(sessionUpdate="agent_message_chunk", content="draft")
-            if "OVERFLOW" in text:
-                update(sessionUpdate="agent_message_chunk", content="x" * 262144)
             send({"jsonrpc":"2.0", "id":msg_id, "result":{"stopReason": text.split()[-1]}})
+            continue
+        if "LONG_REPLY" in text:
+            count, size = map(int, text.split()[-2:])
+            for _ in range(count):
+                update(sessionUpdate="agent_message_chunk", content="x" * size)
+            update(sessionUpdate="agent_message_chunk", content="done")
+            send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":"end_turn"}})
             continue
         if "UNRELATED_ERROR" in text:
             send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603,"message":"private detail","data":{"input":"rate limit 429"}}})
@@ -834,11 +839,27 @@ test("truncated and refused replies cannot complete a review", async (t) => {
   const { directory, command } = await fakeCommand(t)
   const runner = createAgySubagent({ command })
   t.after(() => runner.close())
-  for (const reason of ["max_tokens", "refusal", "OVERFLOW end_turn"]) {
+  for (const reason of ["max_tokens", "refusal"]) {
     const result = await runner.run({ prompt: `PARTIAL ${reason}`, read_only: true }, { directory, sessionID: "parent" })
     assert.equal(result.status, "error", reason)
-    assert.equal(result.error, reason.startsWith("OVERFLOW") ? "agy_reply_too_large" : "agy_incomplete_reply")
-    assert.equal(result.stop_reason, reason.split(" ").at(-1))
+    assert.equal(result.error, "agy_incomplete_reply")
+    assert.equal(result.stop_reason, reason)
+  }
+})
+
+test("AGY returns complete replies without a local output cap", async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  for (const [label, count, size] of [
+    ["reply spread across ACP messages", 3, 100_000],
+    ["reply in a single large ACP message", 1, 1_100_000],
+  ]) {
+    await t.test(label, async () => {
+      const result = await runner.run({ prompt: `LONG_REPLY ${count} ${size}` }, { directory, sessionID: "parent" })
+      assert.equal(result.status, "completed", result.error)
+      assert.ok(result.reply === "x".repeat(count * size) + "done", "reply text must arrive intact")
+    })
   }
 })
 

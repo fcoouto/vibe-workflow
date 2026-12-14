@@ -16,8 +16,6 @@ const MODELS_TTL_MS = 10 * 60 * 1000
 const MODELS_MAX_BYTES = 256 * 1024
 const RPC_INIT_TIMEOUT_MS = 15000
 const PROMPT_TIMEOUT_MS = 120 * 60 * 1000
-const MAX_LINE_BYTES = 1024 * 1024
-const MAX_REPLY_BYTES = 256 * 1024
 const MAX_SESSIONS = 64
 
 const QUOTA_ERROR = /^(?:RESOURCE_EXHAUSTED|quota[ _-](?:exhausted|exceeded)|rate[ _-]limit(?:ed| exceeded)?)\b/i
@@ -415,7 +413,6 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
   let child = null
   let ready = null
   let nextId = 1
-  let buffer = ""
   let closed = false
   const pending = new Map()
   const listeners = new Map()
@@ -564,23 +561,17 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
       const args = [...cmd.slice(1), ...(readOnly ? ["--sandbox"] : [])]
       const proc = spawn(cmd[0], args, { cwd: "/", env: cleanEnv(env), detached: true, stdio: ["pipe", "pipe", "ignore"] })
       child = proc
-      buffer = ""
+      let fragments = []
       proc.stdin.on("error", () => {})
       proc.stdout.setEncoding("utf8")
       proc.stdout.on("data", (chunk) => {
         if (proc !== child) return
-        buffer += chunk
-        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
-          stop()
-          failAll(new Error("agy_acp_output_too_large"))
-          return
-        }
-        let nl
-        while ((nl = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, nl)
-          buffer = buffer.slice(nl + 1)
-          handleLine(line)
-        }
+        const lines = chunk.split("\n")
+        fragments.push(lines[0])
+        if (lines.length === 1) return
+        handleLine(fragments.join(""))
+        for (const line of lines.slice(1, -1)) handleLine(line)
+        fragments = [lines.at(-1)]
       })
       proc.on("error", (err) => { if (proc === child) failAll(err) })
       proc.on("close", () => { if (proc === child) failAll(new Error("agy_acp_exited")) })
@@ -754,7 +745,6 @@ export function createAgySubagent({
       }, initTimeoutMs)
 
       const chunks = []
-      let replyBytes = 0
       turn = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         // AGY can end a turn right after a denied command, leaving only a progress message.
         const kind = update?.sessionUpdate ?? update?.type
@@ -763,11 +753,8 @@ export function createAgySubagent({
         }
         const text = extractChunkText(update)
         if (!text) return
-        replyBytes += Buffer.byteLength(text)
-        if (replyBytes <= MAX_REPLY_BYTES) {
-          chunks.push(text)
-          if (text.trim()) turn.hasAnswer = true
-        }
+        chunks.push(text)
+        if (text.trim()) turn.hasAnswer = true
       })
       try {
         const result = await worker.request("session/prompt", {
@@ -781,9 +768,8 @@ export function createAgySubagent({
         })
         const stopReason = context.signal?.aborted ? abortReason(context.signal) : result?.stopReason
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
-        if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn" || replyBytes > MAX_REPLY_BYTES)) {
-          const error = replyBytes > MAX_REPLY_BYTES ? "agy_reply_too_large"
-            : stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
+        if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn")) {
+          const error = stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
           return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason,
             ...(error === turn.permissionError && { operation: turn.operation }) }
         }
