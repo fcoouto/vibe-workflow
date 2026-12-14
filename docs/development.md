@@ -1003,8 +1003,8 @@ turns. It does not erase quota pauses or govern unrelated shell processes.
   for the 120-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
   manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
   or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
-  Only nonblank `end_turn` replies within 256 KiB count as completed and qualify for a rating.
-  Refused or cut-off turns return `agy_incomplete_reply`; oversized replies return `agy_reply_too_large`.
+  Only nonblank `end_turn` replies count as completed and qualify for a rating.
+  The bridge adds no output size limit. Refused or cut-off turns return `agy_incomplete_reply`.
   With no final text after a refusal, `end_turn` reports the first failure and a safe `operation`
   label: `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
   `agy_permission_unavailable` or `agy_permission_denied`
