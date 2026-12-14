@@ -163,9 +163,11 @@ export function createAgyModels({ env = process.env, enabled = () => agyEnabled(
       const parsed = parseModelRef(modelRef)
       if (!parsed?.base) return
       const { base: id, effort } = parsed
-      const lab = { __proto__: null, gemini: "Google", claude: "Anthropic", gpt: "OpenAI" }[id.split("-")[0]]
+      const family = id.split("-")[0]
+      const cli = family === "gemini" ? "Google Antigravity CLI" : "AGY"
+      const lab = { __proto__: null, claude: "Anthropic", gpt: "OpenAI" }[family]
       const name = cached?.find(model => model.id === id)?.name
-      return { cli: "AGY", lab, name, providerID: PROVIDER, id, variant: effort }
+      return { cli, lab, name, providerID: PROVIDER, id, variant: effort }
     },
     async list() {
       if (!enabled()) return []
