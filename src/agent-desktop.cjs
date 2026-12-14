@@ -1,6 +1,7 @@
 // The Desktop loader accepts one CommonJS file. Share its JSON RPC contract with the server.
 const string = { type: "string" }
 const fields = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false })
+const snapshotMarker = "vibe-workflow.agentSnapshot"
 const contract = {
   id: "vibe-workflow.agent",
   events: { ready: { schema: fields({ ticket: string }) } },
@@ -27,9 +28,34 @@ async function receive(client, rpc, event, signal) {
   }
 }
 
+function watchImportedSessions(ctx) {
+  if (typeof ctx.servers?.get !== "function") return
+  try {
+    const { createKeyed } = require("@opencode/plugin/gui")
+    const { onCleanup } = require("solid-js")
+    createKeyed(() => ctx.servers.get("sidecar")?.data, data => {
+      const messages = data?.session?.message
+      if (typeof messages?.invalidate !== "function" || typeof data.on !== "function") return
+      let active = true
+      const off = data.on("session.created", ({ data: info }) => {
+        if (!info?.sessionID || !info.parentID || info.metadata?.[snapshotMarker] !== true) return
+        // OpenCode marks a new session's transcript synced before the event dispatch ends.
+        queueMicrotask(() => {
+          if (active && !ctx.signal?.aborted) messages.invalidate(info.sessionID)
+        })
+      })
+      onCleanup(() => { active = false; off() })
+    })
+  } catch {
+    // Older GUI hosts can still import sessions even without cache helpers.
+  }
+}
+
 exports.contract = contract
+exports.snapshotMarker = snapshotMarker
 exports.default = {
   setup(ctx) {
+    watchImportedSessions(ctx)
     const client = ctx.client
     if (!client?.rpc || !client.experimental?.session?.import) return
     const rpc = client.rpc(contract)
