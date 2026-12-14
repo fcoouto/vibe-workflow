@@ -3,7 +3,10 @@
 Keep **Vibe Agent** as the shared display name for external CLIs. The model
 footer identifies the adapter. There is no new permission role. A change to
 OpenCode's effective General or Explore rules should apply on the next
-supported request, without a Vibe release.
+request, without a Vibe release. **Exact parity is a release condition.**
+Stop after the spike if OpenCode or AGY cannot provide it, or if coverage
+cannot be established. Do not ship a subset or remove current safeguards
+while the gate is open.
 
 ## What differs today
 
@@ -42,6 +45,8 @@ comparison project.
   asks OpenCode under the selected role, originating session and tool source.
   [OpenCode resolves the explicit role and originating session rules](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts#L229-L234).
   That session can have overrides a fresh native child would not have.
+  A different decision or approval scope from the equivalent native child
+  blocks rollout; do not compensate with a local rules engine.
   Keep the [existing save scopes](../../development.md#L975-L983). OpenCode
   owns prompts and saved decisions, including an earlier saved approval
   when a later check denies the operation. Do not isolate or replay grants.
@@ -53,13 +58,14 @@ comparison project.
   cancellation checks. Do not ignore a second target. Only return `allow_once`
   after all assertions succeed. No blanket CLI approval.
 - A raw command alone does not reproduce [OpenCode's shell checks](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/shell.ts#L397-L411).
-  Require a supported host path for those checks before expanding Explore
-  shell access. If unavailable, keep that operation blocked and report the
-  gap. Do not implement a local scanner or change General's shell behavior.
+  Require a supported host path for those checks for both roles. If missing,
+  stop after the spike. Neither leaving Explore shell blocked nor authorizing
+  a raw command in place of native checks meets the requirement.
 - AGY can read workspace files without asking ([observed example](../../development.md#L996)).
-  Keep sandbox and plan mode. A CLI-side block is a reported limitation,
-  not a reason to block other mapped actions or relax the CLI. This scope
-  covers forwarded requests only, not full CLI enforcement.
+  Any autonomous action that can bypass a native decision blocks rollout,
+  as does a CLI restriction on an action OpenCode permits. Require evidence
+  that AGY can mediate all relevant actions without silently broadening access.
+  Keep the current sandbox and plan mode during the spike.
 
 ## First plan step: prove inheritance
 
@@ -71,12 +77,18 @@ Check the native decision, prompt count and actual reply to the CLI. Cover
 web, external paths, a synthetic `.env.example` and a harmless shell command.
 Verify that an unavailable role or host never grants execution.
 
-Pass when changing the host rule alone changes the forwarded outcome on
+Require that changing the host rule alone changes the forwarded outcome on
 the first request after OpenCode loads the rule. Include a compound command
 and an inferred external directory to expose missing shell checks. Verify
 that a denied second target prevents execution of the whole operation. Use
 that invariant in regression tests, not today's default permission values.
-Record any differences in resource extraction, session scope or autonomous CLI
-behavior separately. Synthetic requests prove only the forwarded path. Do not
-relax protections to make a test pass. No new settings, extra model calls,
-custom permission engine or Desktop transcript changes.
+
+Check for definitive blockers first. Synthetic requests prove only the
+forwarded path. Verify that the supported APIs cover native resource
+extraction, role and session scope, approvals, and CLI mediation before
+declaring parity. Compare equivalent actions under the same effective
+configuration, excluding CLI opt-in and explicit runner restrictions that
+govern whether delegation starts. A single counterexample or unverified
+requirement stops the work. Report the evidence and the missing capability
+needed to resume. No model calls, new settings, custom permission engine
+or Desktop transcript changes.
