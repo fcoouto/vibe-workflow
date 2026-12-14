@@ -3131,6 +3131,47 @@ if "--agy-limit" in sys.argv:
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("AGY hot update records quota from a retiring turn", { timeout: 10000 }, async t => {
+  await enableAgy(t)
+  const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+  const acp = `import sys,json
+def send(**msg):
+    print(json.dumps(dict(jsonrpc="2.0", **msg)), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        send(method="session/update", params=dict(sessionId=sid, update=dict(
+            sessionUpdate="agent_message_chunk", content="working")))
+        send(id="read", method="session/request_permission", params=dict(sessionId=sid,
+            toolCall=dict(kind="read", name="read_file", rawInput=dict(Path="fixture.txt")),
+            options=[dict(optionId="one", kind="allow_once")]))
+        sys.stdin.readline()
+        send(id=msg["id"], error=dict(code=429, message="RESOURCE_EXHAUSTED: quota exceeded",
+            data=dict(retry_after_seconds=480)))
+    else:
+        send(id=msg.get("id"), result=dict(protocolVersion=1, sessionId="quota"))
+`
+  const f = await fixture(`import sys
+if "--agy-limit" in sys.argv:
+    with open("marked", "a") as out:
+        print(sys.stdin.read(), file=out)
+`, listed(), { options: { agy_acp_command: ["python3", "-c", acp] },
+    permission: { assert: async request => {
+      if (request.action === "read") { asked.resolve(); await approval.promise }
+    } },
+    session: { hook: async () => {}, get: async () => ({ location: { directory: f.root } }) } })
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  const running = f.h.tools.get("agy_subagent").execute({ prompt: "review", model: "gemini-bird" },
+    { sessionID: "parent" })
+  await asked.promise
+  await f.cleanup()
+  approval.resolve()
+  assert.equal(JSON.parse((await running).content).error, "agy_quota_interrupted")
+  const marks = (await readFile(join(f.root, "marked"), "utf8")).trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(marks.map(mark => [mark.group, mark.retry_after_seconds]), [["gemini-pro", 480]])
+})
+
 test("a google-ai-plan 402 records a pause that the next pick waits for", async () => {
   const f = await fixture(googleSelect)
   try {

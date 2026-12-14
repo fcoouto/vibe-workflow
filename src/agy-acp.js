@@ -640,6 +640,7 @@ export function createAgySubagent({
   creativeTimNote = null,
 } = {}) {
   const workers = new Map() // readOnly boolean -> worker
+  const pendingCloses = new Set()
   let closed = false
 
   function resolveCommand() {
@@ -816,7 +817,10 @@ export function createAgySubagent({
     } finally {
       if (session) {
         // Release the CLI's per-session process; only the owner may load its history again.
-        session.closing = worker.request("session/close", { sessionId }, initTimeoutMs).catch(() => {})
+        const closing = worker.request("session/close", { sessionId }, initTimeoutMs).catch(() => {})
+        session.closing = closing
+        pendingCloses.add(closing)
+        void closing.then(() => pendingCloses.delete(closing))
         session.busy = false
       }
       if (worker.sessions.size > MAX_SESSIONS) {
@@ -827,12 +831,18 @@ export function createAgySubagent({
     }
   }
 
+  function close() {
+    closed = true
+    for (const worker of workers.values()) worker.close()
+    workers.clear()
+  }
+
   return {
-    run,
-    close() {
+    run, close,
+    async drain() {
       closed = true
-      for (const worker of workers.values()) worker.close()
-      workers.clear()
+      await Promise.all(pendingCloses)
+      close()
     },
   }
 }

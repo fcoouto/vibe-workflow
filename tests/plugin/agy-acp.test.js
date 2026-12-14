@@ -568,14 +568,16 @@ test("plugin checks launches as the caller and forwarded requests as the native 
 })
 
 async function noticeHarness(t, synthetic, permission = () => {}, options = {}) {
-  const { directory, command } = options.fixture ?? await fakeCommand(t)
+  const fixture = options.fixture ?? await fakeCommand(t)
+  const { command } = fixture
+  const directory = options.directory ?? fixture.directory
   const saved = process.env.VCW_TEST_HOME
   if (saved === undefined) {
     process.env.VCW_TEST_HOME = directory
     t.after(() => { delete process.env.VCW_TEST_HOME })
   }
   const tools = new Map()
-  t.after(await plugin.setup({
+  const unload = await plugin.setup({
     location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
     options: { agy_acp_command: command, state_dir: directory },
     command: { transform: async cb => cb({ add: entry => options.commands?.set(entry.name, entry) }) },
@@ -585,9 +587,11 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     rpc: options.rpc,
     session: { hook: async () => {}, get: async ({ sessionID }) => options.children?.get(sessionID) ??
       ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions }), synthetic },
-  }))
-  return async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
+  })
+  t.after(unload)
+  const run = async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
+  return Object.assign(run, { unload })
 }
 
 test("vibe-agy-cli off in another project lets a turn finish but blocks its resume", async t => {
@@ -791,6 +795,134 @@ test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
   assert.equal(notices.length, 4)
   assert.equal(notices[1].description, "A".repeat(100))
   assert.equal(notices[3].metadata.state, "completed")
+})
+
+async function untilAgy(check) {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const result = await check()
+    if (result) return result
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail("Timed out waiting for the AGY fixture")
+}
+
+async function holdAgyClose(fixture) {
+  const release = join(fixture.directory, "close-ready")
+  await writeFile(fixture.command[2], FAKE_ACP.replace('elif method == "session/close":',
+    `elif method == "session/close":
+        from pathlib import Path
+        import os, time
+        log({"close_pid": os.getpid()})
+        while not Path(${JSON.stringify(release)}).exists():
+            time.sleep(.01)
+        log({"close_released": True})`))
+  return release
+}
+
+test("AGY hot update drains the old tool call and keeps its outcome", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const release = await holdAgyClose(fixture)
+  const asked = Promise.withResolvers(), decision = Promise.withResolvers()
+  const notices = []
+  const old = await noticeHarness(t, n => notices.push(n), request => {
+    if (request.action === "edit") { asked.resolve(); return decision.promise }
+  }, { fixture })
+  const first = old({ prompt: "EDIT_FIRST" })
+  await asked.promise
+  assert.equal(old.unload(), undefined)
+  assert.equal(old.unload(), undefined)
+  const next = await noticeHarness(t)
+  assert.equal((await next({})).status, "completed")
+  decision.resolve()
+  const answer = await first
+  assert.equal(answer.status, "completed", JSON.stringify(answer))
+  assert.equal(answer.reply, "allow_once")
+  const pid = await untilAgy(async () => (await readFile(fixture.log, "utf8")).match(/"close_pid": (\d+)/)?.[1])
+  const log = await readFile(fixture.log, "utf8")
+  assert.equal(log.match(/"method": "session\/prompt"/g)?.length, 1)
+  assert.equal(log.match(/"method": "session\/close"/g)?.length, 1)
+  assert.doesNotMatch(log, /close_released/)
+  assert.equal(notices.filter(n => n.metadata?.state === "completed").length, 1)
+  await writeFile(release, "")
+  await untilAgy(() => {
+    try { process.kill(Number(pid), 0); return false } catch (error) { return error.code === "ESRCH" }
+  })
+  assert.match(await readFile(fixture.log, "utf8"), /close_released/)
+})
+
+test("AGY hot update keeps transcript delivery off the reply path", { timeout: 10000 }, async t => {
+  for (const available of [true, false]) {
+    const fixture = await fakeCommand(t)
+    const notices = [], children = new Map(), tickets = []
+    const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+    let handlers
+    const rpc = { register: async (_, methods) => {
+      handlers = methods
+      return { events: { emit: async (_, data) => {
+        tickets.push(data)
+        if (!available) throw Error("RPC disposed")
+      } } }
+    } }
+    const old = await noticeHarness(t, n => notices.push(n), request => {
+      if (request.action === "edit") { asked.resolve(); return approval.promise }
+    }, { fixture, children, rpc })
+    const running = old({ prompt: "EDIT_FIRST", model: "agy-acp/gemini-4-neon#low" })
+    await asked.promise
+    old.unload()
+    approval.resolve()
+    assert.equal((await running).reply, "allow_once")
+    const { ticket } = tickets[0]
+    let childID
+    if (available) {
+      assert.equal(notices.length, 1)
+      const { snapshot, receipt } = await handlers.claim({ ticket, directory: fixture.directory })
+      childID = snapshot.info.id
+      children.set(childID, snapshot.info)
+      await handlers.finish({ ticket, receipt, directory: fixture.directory, ok: true })
+      await handlers.finish({ ticket, receipt, directory: fixture.directory, ok: true })
+    } else {
+      assert.deepEqual(await handlers.claim({ ticket, directory: fixture.directory }), {})
+    }
+    const outcome = await untilAgy(() => notices.find(n => n.metadata?.state === "completed"))
+    assert.equal(outcome.metadata.childID, childID)
+    assert.equal(notices.filter(n => n.metadata?.source === "subagent").length, 1)
+  }
+})
+
+test("AGY hot update refuses stale calls and honours cancellation", { timeout: 10000 }, async t => {
+  const unopened = await fakeCommand(t)
+  const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+  const old = await noticeHarness(t, undefined, request => {
+    if (request.action === "subagent") { asked.resolve(); return approval.promise }
+  }, { fixture: unopened })
+  const launching = old({})
+  await asked.promise
+  old.unload()
+  approval.resolve()
+  assert.equal((await launching).error, "agy_plugin_reloading")
+  assert.equal((await old({})).error, "agy_plugin_reloading")
+  await assert.rejects(readFile(unopened.log), { code: "ENOENT" })
+
+  const fixture = await fakeCommand(t)
+  await writeFile(fixture.command[2], FAKE_ACP.replace('if msg.get("method") == "session/cancel":\n            return {}',
+    'if msg.get("method") == "session/cancel":\n            log({"cancelled": msg["params"]["sessionId"]})\n            return {}'))
+  const pending = Promise.withResolvers(), permission = Promise.withResolvers()
+  const controller = new AbortController()
+  const active = await noticeHarness(t, undefined, request => {
+    if (request.action === "edit") { pending.resolve(); return permission.promise }
+  }, { fixture })
+  const running = active({ prompt: "EDIT_FIRST" }, { signal: controller.signal })
+  await pending.promise
+  active.unload()
+  controller.abort()
+  assert.equal((await running).status, "cancelled")
+  permission.resolve()
+  const log = await untilAgy(async () => {
+    const contents = await readFile(fixture.log, "utf8")
+    return contents.includes('"method": "session/close"') && contents
+  })
+  assert.equal(log.match(/"cancelled":/g)?.length, 1)
+  assert.doesNotMatch(log, /"edit":.*"optionId": "allow_once"/)
 })
 
 test("late approvals cannot authorize a cancelled or timed-out edit", { timeout: 10000 }, async (t) => {
