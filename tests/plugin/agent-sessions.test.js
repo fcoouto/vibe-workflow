@@ -13,7 +13,7 @@ const model = { cli: "Demo", lab: "Example Lab", name: "Example Model", provider
 const result = { status: "completed", reply: "Looks good", model }
 const bounded = { timeout: 10000 }
 
-async function harness(t, { windows = 1, importing, readback } = {}) {
+async function harness(t, { windows = 1, importing, readback, setupDesktop = desktop.default.setup } = {}) {
   const notices = [], events = [], imports = [], listeners = new Set()
   const children = new Map()
   let handlers, contract
@@ -55,7 +55,7 @@ async function harness(t, { windows = 1, importing, readback } = {}) {
       return { data: snapshot.info }
     } } },
   }
-  for (let i = 0; i < windows; i++) t.after(desktop.default.setup({ client }))
+  for (let i = 0; i < windows; i++) t.after(setupDesktop({ client }))
   return { sessions, notices, events, imports, handlers, children }
 }
 
@@ -79,15 +79,20 @@ test("two Desktop windows import only once per task, even with identical labels"
   assert.doesNotMatch(JSON.stringify([events, notices]), /Check A|Check B|Looks good/)
 })
 
+function desktopBundle(globals = {}) {
+  const exports = {}
+  runInNewContext(readFileSync(new URL("../../src/agent-desktop.cjs", import.meta.url), "utf8"), {
+    exports, AbortController, AbortSignal, queueMicrotask, ...globals,
+  })
+  return exports.default
+}
+
 test("open Desktop windows fetch an imported reply on first open, without invalidating native sessions", bounded, async t => {
-  const source = readFileSync(new URL("../../src/agent-desktop.cjs", import.meta.url), "utf8")
   const windows = Array.from({ length: 2 }, () => {
     const synced = new Set()
     const listeners = new Set()
     const cleanups = []
-    const exports = {}
-    runInNewContext(source, {
-      exports, queueMicrotask,
+    const gui = desktopBundle({
       require(name) {
         if (name === "@opencode/plugin/gui") return { createKeyed: (get, setup) => setup(get()) }
         assert.equal(name, "solid-js")
@@ -102,9 +107,11 @@ test("open Desktop windows fetch an imported reply on first open, without invali
       },
       session: { message: { invalidate: id => synced.delete(id) } },
     }
-    exports.default.setup({ servers: { get: key => key === "sidecar" ? { data } : undefined } })
-    t.after(() => cleanups.forEach(cleanup => cleanup()))
+    gui.setup({ servers: { get: key => key === "sidecar" ? { data } : undefined } })
+    const dispose = () => cleanups.splice(0).forEach(cleanup => cleanup())
+    t.after(dispose)
     return {
+      dispose,
       created({ id, parentID, metadata }) {
         for (const listener of listeners) listener({ data: { sessionID: id, parentID, metadata } })
         // Desktop can finish marking a new session synced after typed subscribers run.
@@ -128,7 +135,22 @@ test("open Desktop windows fetch an imported reply on first open, without invali
     assert.equal(window.open(imports[0])[1]?.content[0].text, result.reply)
     assert.deepEqual(window.open(native), [])
     assert.deepEqual(window.open(root), [])
+    window.created(imports[0].info)
+    window.dispose()
   }
+  await flush()
+  for (const window of windows) {
+    assert.deepEqual(window.open(imports[0]), [])
+  }
+})
+
+test("unavailable GUI cache helpers do not disable Desktop imports", bounded, async t => {
+  const gui = desktopBundle()
+  const { sessions, notices, imports } = await harness(t, {
+    setupDesktop: ({ client }) => gui.setup({ client, servers: { get: () => undefined } }),
+  })
+  await sessions.start(turn)(result)
+  assert.equal(notices[1].metadata.childID, imports[0].info.id)
 })
 
 test("wrong directory cannot consume a ticket; replay and forged destinations cannot link", bounded, async t => {
