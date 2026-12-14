@@ -744,7 +744,7 @@ test("AGY returns before import; each successful Vibe turn links its own origina
   const follow = { session_id: first.session_id, read_only: true, prompt: "private follow-up", model: "claude-opus-5-5-low" }
   const second = await run(follow)
   for (const [i, request, result, providerID, variant] of [
-    [0, input, first, "Google (AGY)", "high"], [1, follow, second, "Anthropic (AGY)", "low"],
+    [0, input, first, "Google Antigravity CLI", "high"], [1, follow, second, "Anthropic (AGY)", "low"],
   ]) {
     const { ticket } = tickets[i]
     const { snapshot, receipt } = await handlers.claim({ ticket, directory: fixture.directory })
@@ -992,7 +992,7 @@ print("gemini-4-neon-low\\tGemini 4 Neon (Low)")
   assert.equal(first.length, 1)
   assert.deepEqual(first[0].variants, ["low", "high"])
   assert.deepEqual(models.snapshotModel("agy-acp/gemini-4-neon#high"), {
-    cli: "AGY", lab: "Google", name: "Gemini 4 Neon", providerID: "agy-acp", id: "gemini-4-neon", variant: "high",
+    cli: "Google Antigravity CLI", lab: undefined, name: "Gemini 4 Neon", providerID: "agy-acp", id: "gemini-4-neon", variant: "high",
   })
   assert.equal(await readFile(counterFile, "utf8"), "1")
   await writeFile(grant, "false\n")
