@@ -95,7 +95,7 @@ export async function createAgentSessions(ctx) {
         } catch {}
       }
       const action = resumed ? "Updated" : "Started"
-      const sent = notice(`${action} Vibe Agent`, `${action} Vibe Agent · ${label}`)
+      const sent = turn.nativeLaunch ? undefined : notice(`${action} Vibe Agent`, `${action} Vibe Agent · ${label}`)
       return async result => {
         const state = ["completed", "cancelled"].includes(result.status) ? result.status : "error"
         // OpenCode treats every subagent notice as an outcome, even without a state.
@@ -108,7 +108,10 @@ export async function createAgentSessions(ctx) {
           } catch {}
         }
         await sent
-        await notice(`Vibe task ${state}`, label, metadata)
+        const delivery = notice(`Vibe task ${state}`, label, metadata)
+        // The direct tool needs the verified child, but never waits for the notice.
+        if (turn.nativeLaunch) return { childID: metadata.childID, delivery }
+        await delivery
       }
     },
     forget(sessionID) {

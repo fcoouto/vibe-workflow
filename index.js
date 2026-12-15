@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
@@ -63,8 +63,9 @@ const ROUTER_NOTE =
   "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. If quota exhaustion or expired provider access blocks launch before work starts, " +
+  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
+  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
+  "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
   "retry; ask which model if ambiguous. Never substitute metered access or override a native denial; routing grants " +
@@ -238,6 +239,16 @@ const agySubagentInput = {
 const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
   "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
   "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run."
+const { prompt, model, effort, read_only, cwd, description: label } = agySubagentInput.properties
+const agyTaskInput = {
+  ...agySubagentInput, required: ["agent", "description", "prompt", "model"],
+  properties: {
+    prompt, model: { ...model, minLength: 1 }, effort, read_only, cwd,
+    agent: { type: "string", enum: ["Vibe"] },
+    description: { ...label, minLength: 1, description: "Short public task label on one line. Use single spaces. Never include private details." },
+    sessionID: { type: "string", minLength: 1, description: "Latest sessionID returned by this Vibe task. Omit for a new task." },
+  },
+}
 
 // Inspect only which targets to ask about. OpenCode decides the effect and rule precedence.
 async function launchTargets(ctx, agent, session, role) {
@@ -264,7 +275,7 @@ const description = "When Smart Router is on, call smart_router_select before or
   "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model."
+  " For runner `agy_subagent` use direct `task` (agent: Vibe) only if its description identifies Vibe Workflow, else `agy_subagent`; otherwise use `subagent`."
 
 export default {
   id: "vibe-workflow",
@@ -614,7 +625,7 @@ export default {
             reminder.dispatched(sessionID, ref, child, candidates, typeof event.input?.sessionID === "string")
             return
           }
-          if (event.tool === AGY_RUNNER) {
+          if (event.tool === AGY_RUNNER || (event.tool === "task" && event.result?.metadata?.runner === AGY_RUNNER)) {
             const info = agyResultInfo(event.result)
             if (!info) return
             const child = `agy:${info.session_id}`
@@ -624,7 +635,7 @@ export default {
               .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
               .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
                 voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
-            reminder.dispatched(sessionID, ref, child, candidates, Boolean(event.input?.session_id?.trim()))
+            reminder.dispatched(sessionID, ref, child, candidates, Boolean(event.input?.session_id?.trim() || event.input?.sessionID))
             reminder.finished(child)
           }
         } catch {}
@@ -864,50 +875,80 @@ export default {
       agyCalls--
       retireAgy()
     }
-    const reloadingAgy = { content: JSON.stringify({ status: "error", error: "agy_plugin_reloading" }) }
-    await ctx.tool.transform((editor) => editor.add({
-      name: AGY_RUNNER,
-      description: agySubagentDescription,
-      input: agySubagentInput,
-      execute: async (request, context = {}) => {
-        if (closed) return reloadingAgy
-        if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
+    const reloadingAgy = { status: "error", error: "agy_plugin_reloading" }
+    await ctx.tool.transform(editor => {
+      const executeAgy = nativeLaunch => async (request, context = {}) => {
+        const reject = answer => {
+          // A direct call rejected before dispatch must not leave a successful Started row.
+          if (nativeLaunch) {
+            const { status, error, hint, model_ref, work_started, stop_reason } = answer
+            throw new Error(JSON.stringify({ status, error, hint, model_ref, work_started, stop_reason }))
+          }
+          return { content: JSON.stringify(answer) }
+        }
+        if (closed) return reject(reloadingAgy)
+        if (!agyEnabled()) return reject(agyDisabled())
+        // Desktop uses the raw input for the launch, so it must match the public outcome label.
+        if (nativeLaunch && (request?.agent !== "Vibe" || "session_id" in request ||
+            typeof request.model !== "string" || !request.model.trim() ||
+            !request.description || request.description !== agyLabel(request.description) ||
+            (request.sessionID !== undefined && (typeof request.sessionID !== "string" || !request.sessionID.trim())))) {
+          return reject({ status: "error", error: "invalid_request" })
+        }
         const { sessionID, agent, messageID, id, signal } = context
         if (typeof sessionID !== "string" || !sessionID || typeof ctx.permission?.assert !== "function") {
-          return { content: JSON.stringify({ status: "error", error: "agy_permission_unavailable" }) }
+          return reject({ status: "error", error: "agy_permission_unavailable" })
         }
         let session
         try { session = await ctx.session.get({ sessionID }) } catch {}
-        if (closed) return reloadingAgy
+        if (closed) return reject(reloadingAgy)
         const dir = session?.location?.directory
         if (typeof dir !== "string" || !isAbsolute(dir)) {
-          return { content: JSON.stringify({ status: "error", error: "invalid_session" }) }
+          return reject({ status: "error", error: "invalid_session" })
         }
         const role = request.read_only === true ? "explore" : "general"
         const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])
         const source = { type: "tool", messageID, id }
         const resources = await launchTargets(ctx, agent, session, role)
-        if (closed) return reloadingAgy
-        if (!agyEnabled()) return { content: JSON.stringify(agyDisabled()) }
+        if (closed) return reject(reloadingAgy)
+        if (!agyEnabled()) return reject(agyDisabled())
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
-        if (closed) return reloadingAgy
+        if (closed) return reject(reloadingAgy)
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
-        let finish
-        const onDispatch = (resumed, label) => {
-          finish = agentSessions.start({ parent: { ...session, id: sessionID }, role, label, resumed, prompt: request.prompt })
+        let finish, link
+        const onDispatch = (resumed, label, linkChild) => {
+          link = linkChild
+          finish = agentSessions.start({ parent: { ...session, id: sessionID }, role, label, resumed, nativeLaunch, prompt: request.prompt })
         }
         agyCalls++
         let delivery
         try {
-          const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, ownerScope, assert, onDispatch })
-          delivery = finish?.({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
+          const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, ownerScope, assert, onDispatch,
+            nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined })
+          if (!finish) return reject(answer)
+          delivery = finish({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
+          if (nativeLaunch) {
+            const outcome = await delivery
+            delivery = outcome.delivery
+            const metadata = { runner: AGY_RUNNER }
+            if (link(outcome.childID)) metadata.sessionID = answer.sessionID = outcome.childID
+            return { content: JSON.stringify(answer), metadata }
+          }
           return { content: JSON.stringify(answer) }
         } finally {
           if (delivery) void delivery.then(releaseAgyCall, releaseAgyCall)
           else releaseAgyCall()
         }
-      },
-    }))
+      }
+      editor.add({ name: AGY_RUNNER, description: agySubagentDescription, input: agySubagentInput, execute: executeAgy(false) })
+      if (typeof editor.get !== "function" || editor.get("task")) return
+      editor.add({
+        name: "task", options: { codemode: false }, input: agyTaskInput, execute: executeAgy(true),
+        description: "Vibe Workflow's direct task for runner `agy_subagent` only. Use agent Vibe and the selected AGY model. " +
+          "Set read_only: true for reviews, exploration and Council. Resume with the latest sessionID and same read_only and cwd. " +
+          "If only session_id was returned, resume with agy_subagent instead.",
+      })
+    })
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides

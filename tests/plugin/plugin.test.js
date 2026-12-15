@@ -1015,7 +1015,7 @@ test("the tool describes its input and rubric", async () => {
   assert.equal(tool.input.properties.task.properties.context_tokens.minimum, 0)
   assert.match(tool.description, /files: 1-2 \| 3\+ \| cross-system/)
   assert.ok(tool.description.length < 2048)
-  assert.match(tool.description, /Pass a pick's model_ref to `agy_subagent` when runner is `agy_subagent`, otherwise as the subagent tool's model\./)
+  assert.match(tool.description, /runner `agy_subagent`.*direct `task`.*else `agy_subagent`.*otherwise use `subagent`/)
   assert.match(tool.description, /critical = a mistake could lose real money/)
   assert.match(tool.description, /cross-system = changes in more than one repository or deployed service that must stay compatible with each other/)
   assert.match(tool.description, /To review a design or plan, use work_kind planning/)
@@ -1521,8 +1521,9 @@ const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call
   "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `agy_subagent` if route.runner is `agy_subagent` (read_only: true for reviews or exploration), " +
-  "otherwise to `subagent`. If quota exhaustion or expired provider access blocks launch before work starts, " +
+  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
+  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
+  "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
   "retry; ask which model if ambiguous. Never substitute metered access or override a native denial; routing grants " +
@@ -3281,7 +3282,7 @@ test("a request without edit tools reads no session", async (t) => {
   assert.equal(counted(), 0)
 })
 
-test("agy_subagent completion links and marks Smart Router picks ready to rate", async t => {
+for (const tool of ["agy_subagent", "task"]) test(`${tool} completion links and marks Smart Router picks ready to rate`, async t => {
   await enableAgy(t)
   const afterHooks = []
   const f = await fixture(`from pathlib import Path
@@ -3299,9 +3300,10 @@ print(Path("answer.json").read_text())
     assert.equal(picked.route.model_ref, "agy-acp/gemini-4-neon#high")
     for (const cb of afterHooks) {
       await cb({
-        tool: "agy_subagent", status: "completed", sessionID: "ses_agy",
+        tool, status: "completed", sessionID: "ses_agy",
         input: { prompt: "review", model: picked.route.model_ref, read_only: true },
-        result: { content: JSON.stringify({ status: "completed", session_id: "agy-1", model_ref: picked.route.model_ref, reply: "ok" }) },
+        result: { metadata: tool === "task" ? { runner: "agy_subagent" } : {},
+          content: JSON.stringify({ status: "completed", session_id: "agy-1", model_ref: picked.route.model_ref, reply: "ok" }) },
       })
     }
     const model = { description: "The model." }

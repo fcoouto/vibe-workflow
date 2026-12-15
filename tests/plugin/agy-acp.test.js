@@ -577,12 +577,12 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     process.env.VCW_TEST_HOME = directory
     t.after(() => { delete process.env.VCW_TEST_HOME })
   }
-  const tools = new Map()
+  const tools = options.tools ?? new Map()
   const unload = await plugin.setup({
     location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
     options: { agy_acp_command: [...command, `--session-prefix=${basename(fixture.directory)}-`], state_dir: directory },
     command: { transform: async cb => cb({ add: entry => options.commands?.set(entry.name, entry) }) },
-    tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
+    tool: { transform: async (fn) => fn({ get: name => tools.get(name), add: tool => tools.set(tool.name, tool) }) },
     skill: { transform: async () => {} }, permission: { assert: permission },
     agent: options.agent,
     rpc: options.rpc,
@@ -592,8 +592,145 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
   t.after(unload)
   const run = async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
     { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
-  return Object.assign(run, { unload })
+  return Object.assign(run, { unload, tools })
 }
+
+async function directHarness(t, beforeFinish) {
+  const fixture = await fakeCommand(t)
+  const children = new Map(), notices = [], calls = []
+  const rpc = { register: async (_, handlers) => ({ events: { async emit(_, { ticket }) {
+    const directory = fixture.directory
+    const { snapshot, receipt } = await handlers.claim({ ticket, directory })
+    children.set(snapshot.info.id, snapshot.info)
+    await beforeFinish?.(children.size)
+    await handlers.finish({ ticket, directory, receipt, ok: true })
+  } } }) }
+  const run = await noticeHarness(t, n => notices.push(n), c => calls.push(c), { rpc, children, fixture })
+  const task = run.tools.get("task")
+  assert.ok(task)
+  const call = async (input = {}, sessionID = "parent") => {
+    const result = await task.execute({
+      agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high", read_only: true,
+      prompt: "private task", ...input,
+    }, { sessionID, agent: "build" })
+    const answer = JSON.parse(result.content)
+    // Desktop renders status: "completed" as another outcome instead of a launch.
+    assert.deepEqual(result.metadata, { runner: "agy_subagent", ...(answer.sessionID && { sessionID: answer.sessionID }) })
+    return answer
+  }
+  return { run, task, call, children, notices, calls }
+}
+
+test("direct Vibe task resumes only the verified turn and emits outcomes once", async t => {
+  const { task, call, children, notices, calls } = await directHarness(t)
+  assert.equal(task.options.codemode, false)
+  assert.deepEqual(task.input.properties.agent.enum, ["Vibe"])
+  assert.ok(!task.input.properties.session_id)
+  const [first, second] = await Promise.all([call(), call()])
+  assert.match(first.reply, /high\/plan/)
+  assert.deepEqual(calls[0].resources, ["explore", "agy_subagent"])
+  assert.notEqual(first.sessionID, second.sessionID)
+  assert.ok(children.has(first.sessionID))
+  const resume = { sessionID: first.sessionID }
+  await assert.rejects(call(resume, "other"), /invalid_session/)
+  await assert.rejects(call({ ...resume, read_only: false }), /invalid_session/)
+  await assert.rejects(call({ sessionID: first.session_id }), /invalid_session/)
+  const updated = await call(resume)
+  assert.equal(updated.session_id, first.session_id)
+  assert.notEqual(updated.sessionID, first.sessionID)
+  assert.equal(notices.at(-1).metadata.childID, updated.sessionID)
+  await assert.rejects(call(resume), /invalid_session/)
+  await call({ prompt: "NO_TEXT" })
+  await call({ prompt: "PARTIAL cancelled" })
+  assert.deepEqual(notices.map(n => n.metadata?.state), ["completed", "completed", "completed", "error", "cancelled"])
+  assert.doesNotMatch(JSON.stringify(notices), /private|agy-ses-/)
+})
+
+test("direct Vibe task rejects ambiguous public labels and malformed fields before approval", async t => {
+  const { call, task, calls } = await directHarness(t)
+  for (const description of ["\u202e", "A\nB", "A\u0000B", "A\u2028B", "a".repeat(101)]) {
+    await assert.rejects(call({ description }), /invalid_request/)
+  }
+  for (const input of [{ model: " " }, { sessionID: " " }, { sessionID: 1 }]) {
+    await assert.rejects(call(input), /invalid_request/)
+  }
+  await assert.rejects(task.execute(null, { sessionID: "parent" }), /invalid_request/)
+  assert.deepEqual(calls, [])
+  assert.equal((await call({ description: "例".repeat(100) })).status, "completed")
+})
+
+test("direct Vibe task keeps ACP IDs out of setup errors", async t => {
+  const fixture = await fakeCommand(t)
+  await writeFile(fixture.command[2], FAKE_ACP.replace('elif method == "session/set_config_option":',
+    `elif method == "session/set_config_option":
+        send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603}})
+        continue`))
+  const notices = []
+  const run = await noticeHarness(t, n => notices.push(n), undefined, { fixture })
+  await assert.rejects(run.tools.get("task").execute({
+    agent: "Vibe", description: "Check", prompt: "read", model: "agy-acp/gemini-4-neon#high",
+  }, { sessionID: "parent" }), error => {
+    assert.match(error.message, /agy_acp_error/)
+    assert.doesNotMatch(error.message, /session_id|agy-ses-/)
+    return true
+  })
+  assert.deepEqual(notices, [])
+})
+
+test("direct Vibe task respects consent, launch denial and missing Desktop", async t => {
+  const notices = []
+  let deny = true
+  const run = await noticeHarness(t, n => notices.push(n), () => { if (deny) throw Error("denied") })
+  const task = run.tools.get("task")
+  assert.ok(task)
+  const call = (input = {}) => task.execute({ agent: "Vibe", description: "Check", prompt: "read",
+    model: "agy-acp/gemini-4-neon#high", ...input }, { sessionID: "parent" })
+  await assert.rejects(call(), /denied/)
+  deny = false
+  await assert.rejects(call({ agent: "General" }), /invalid_request/)
+  await assert.rejects(call({ session_id: "foreign" }), /invalid_request/)
+  await assert.rejects(call({ model: "invalid model" }), /invalid_model/)
+  assert.deepEqual(notices, [])
+  const result = await call()
+  assert.deepEqual(result.metadata, { runner: "agy_subagent" })
+  const first = JSON.parse(result.content)
+  assert.equal(first.sessionID, undefined)
+  assert.equal(notices.length, 1)
+  assert.equal((await run({ session_id: first.session_id })).status, "completed")
+  await rm(grant)
+  await assert.rejects(call(), /agy_disabled/)
+  assert.equal(notices.length, 3)
+})
+
+test("a pre-existing task stays registered beside the legacy AGY runner", async t => {
+  const existing = { name: "task" }
+  const tools = new Map([["task", existing]])
+  await noticeHarness(t, undefined, undefined, { tools })
+  assert.equal(tools.get("task"), existing)
+  assert.ok(tools.has("agy_subagent"))
+})
+
+test("direct Vibe task returns even if outcome delivery stalls", { timeout: 5000 }, async t => {
+  const pending = Promise.withResolvers()
+  t.after(() => pending.resolve())
+  const run = await noticeHarness(t, () => pending.promise)
+  const answer = await run.tools.get("task").execute({
+    agent: "Vibe", description: "Check", prompt: "read", model: "agy-acp/gemini-4-neon#high",
+  }, { sessionID: "parent" })
+  assert.equal(JSON.parse(answer.content).status, "completed")
+})
+
+test("a late Vibe snapshot cannot resume a newer legacy turn", { timeout: 5000 }, async t => {
+  const pending = Promise.withResolvers()
+  const { call, run, children } = await directHarness(t, count => count === 2 && pending.promise)
+  const first = await call()
+  const delayed = call({ sessionID: first.sessionID })
+  await untilAgy(() => children.size === 2)
+  assert.equal((await run({ session_id: first.session_id, read_only: true })).status, "completed")
+  pending.resolve()
+  assert.equal((await delayed).sessionID, undefined)
+  await assert.rejects(call({ sessionID: [...children.keys()][1] }), /invalid_session/)
+})
 
 test("vibe-agy-cli off in another project lets a turn finish but blocks its resume", async t => {
   await rm(grant)
