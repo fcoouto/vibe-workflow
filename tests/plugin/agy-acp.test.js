@@ -112,6 +112,7 @@ for line in sys.stdin:
                 for _ in range(2):
                     update(sessionUpdate="tool_call_update", toolCallId="file",
                         status="failed" if "FAIL_EDIT" in text else "completed",
+                        **({"name":"run_command"} if "WRONG_NAME" in text else {}),
                         **({"locations":[{"path":"other"}]} if "MISMATCH" in text else {}))
             update(sessionUpdate="agent_message_chunk", content="result")
             send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":"cancelled" if "CANCEL" in text else "end_turn"}})
@@ -674,6 +675,7 @@ test("ACP evidence requires permission and matching completion in this invocatio
   const first = await launch("NO_RESULT")
   await launch("NO_PERMISSION", { session_id: first.session_id })
   await launch("MISMATCH")
+  await launch("WRONG_NAME")
   await launch("FAIL_EDIT")
   await launch("", { read_only: true })
   allowed = false

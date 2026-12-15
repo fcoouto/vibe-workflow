@@ -454,7 +454,8 @@ function editEvidence(sink) {
       const id = call.toolCallId, path = pending.get(id)
       if (!path) return
       const paths = toolPaths(call, "edit")
-      if ((call.kind && operationOf(call) !== "edit") || !paths || paths.some(item => item !== path) ||
+      if ((call.kind && operationOf(call) !== "edit") || (call.name && TOOL_NAMES.get(call.name) !== "edit") ||
+          !paths || paths.some(item => item !== path) ||
           call.status === "failed") {
         pending.delete(id)
         return
@@ -557,14 +558,15 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
         }
         if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
-        const optionId = selectOption(params?.options, allowed && listeners.get(sessionId) === turn
+        const authorized = allowed && listeners.get(sessionId) === turn
+        const optionId = selectOption(params?.options, authorized
           ? ["allow_once"] : ["reject_once", "reject_always"])
         writeMessage({
           jsonrpc: "2.0",
           id,
           result: optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } },
         })
-        try { turn?.evidence?.permission(params.toolCall, allowed && Boolean(optionId)) } catch {}
+        try { turn?.evidence?.permission(params.toolCall, authorized && Boolean(optionId)) } catch {}
       } catch {
         try { writeMessage({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } }) } catch {}
       }

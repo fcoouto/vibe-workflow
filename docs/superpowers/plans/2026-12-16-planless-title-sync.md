@@ -74,7 +74,7 @@ Phase 1: 1 → 2 → 3 → 4. Phase 2: 5 → 6 → 7 → 8. Task 3's scanner and
 
 **Per task:** Use the named affected command for red (the new assertion must fail for the stated reason) and green (zero failures). Run `python3 -B scripts/validate.py`, commit only the listed paths with the indicated subject, then run that affected command again. Use `node --test tests/plugin/*.test.js` for the whole plugin caller set. Keep test helpers local to their suite.
 
-**Full gate, once on the final tree:** CI `Check / test` on `ubuntu-latest` and `macos-latest`, each with Python `3.11` and `3.x` (Node 24). When publishing is authorized, check all four on the pushed SHA. Otherwise run this local equivalent through the queue:
+**Full gate, once on the final tree:** After the CI cutover in #488, CI `Check / test` runs on `ubuntu-latest` with Python `3.11` and `3.x` (Node 24). Check both on the pushed SHA and run the affected macOS checks from `docs/development.md` locally. Without publishing authorization, run this local equivalent through the queue:
 
 ```sh
 python3 -B scripts/run_queued.py --deadline-minutes 60 -- sh -c 'set -e

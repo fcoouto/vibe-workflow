@@ -2369,6 +2369,37 @@ test("runner edits need no snapshot, deduplicate echoes and expire per invocatio
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
 })
 
+test("a stale child step cannot restart a retired meter in a new root turn", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  const late = h.registered.beginRun({ sessionID: "child_1", cwd: h.root, readOnly: false })
+  late.edit("e", ["src/a.js"])
+  await h.write("src/a.js", "child_1", { messageID: "late" })
+  await h.shell("gh pr create", "ses_1", created())
+  h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+  await h.end()
+  await h.start()
+  await late.finish()
+  h.push({ type: "session.step.ended", location: { directory: h.root },
+    data: { sessionID: "child_1", assistantMessageID: "late", files: ["src/a.js"] } })
+  await settle()
+  assert.equal(h.storage.data.size, 0)
+})
+
+test("blank work titles use a fallback until the first matching artifact supplies a topic", async t => {
+  for (const [title, expected] of [["  \n ", "fix auth"], ["Development", "Development"]]) {
+    const h = await host(t)
+    h.titles.set("ses_1", title)
+    h.facts.changed = ["src/a.js"]
+    await editWork(h)
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), compose("Development", 2, true))
+    await h.write(SPEC)
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), compose(expected, 2, true))
+  }
+})
+
 test("runner cannot publish after a move, new turn, disable or shutdown", async t => {
   for (const mode of ["move", "new", "disable", "shutdown", "read"]) {
     const h = await host(t)

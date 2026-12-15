@@ -10,7 +10,7 @@ export function createEvidence() {
   return {
     forget: id => pending.delete(id),
     clear: () => pending.clear(),
-    after({ sessionID, messageID, status, tool, input, result }, directory) {
+    after({ sessionID, messageID, status, tool, input, result }, directory, admission) {
       if (!directory || status !== "completed" || typeof messageID !== "string" || !messageID) return
       const files = tool === "patch" ? result?.metadata?.files :
         tool === "edit" || tool === "write" ? [{ file: input?.path, status: "modified" }] : null
@@ -22,7 +22,7 @@ export function createEvidence() {
         const path = relative(directory, resolve(directory, item.file))
         if (!valid(path) || excluded.test(path)) continue
         if (batch?.messageID !== messageID) {
-          batch = { messageID, directory, paths: new Set() }
+          batch = { messageID, directory, admission, paths: new Set() }
           pending.set(sessionID, batch)
           if (pending.size > 128) pending.delete(pending.keys().next().value)
         }
@@ -30,13 +30,15 @@ export function createEvidence() {
         batch.paths.add(path)
       }
     },
-    take({ location, data: { sessionID, assistantMessageID, files } }) {
+    take({ location, data: { sessionID, assistantMessageID, files } }, accept) {
       const batch = pending.get(sessionID)
       if (!batch || batch.messageID !== assistantMessageID || location?.directory !== batch.directory) return []
       pending.delete(sessionID)
       if (!Array.isArray(files)) return []
       const snapshot = new Set(files)
-      return [...batch.paths].filter(path => snapshot.has(path))
+      const matches = [...batch.paths].filter(path => snapshot.has(path))
+      if (matches.length) accept?.(matches, batch.admission)
+      return matches
     },
   }
 }
@@ -51,12 +53,14 @@ export async function workPaths(top, cwd, paths) {
     const path = relative(top, resolve(cwd, file))
     if (!valid(path) || excluded.test(path)) continue
     let parent = top
-    for (const part of path.split("/")) {
-      parent = join(parent, part)
-      const entry = await info(parent)
-      if (!entry) break // A deleted path can have missing parents.
-      if (entry.isSymbolicLink() || (entry.isDirectory() && await info(join(parent, ".git")))) continue candidates
-    }
+    try {
+      for (const part of path.split("/")) {
+        parent = join(parent, part)
+        const entry = await info(parent)
+        if (!entry) break // A deleted path can have missing parents.
+        if (entry.isSymbolicLink() || (entry.isDirectory() && await info(join(parent, ".git")))) continue candidates
+      }
+    } catch { continue }
     accepted.add(path)
   }
   return accepted

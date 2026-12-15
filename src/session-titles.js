@@ -218,6 +218,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const { top, spec, plan, remembered, cells, slug, fresh } = task
     return { top, spec, plan, remembered, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
       ...(work && validProof(task.proof) && { proof: task.proof }),
+      ...(work && task.placeholder === true && { placeholder: true }),
       ...(task.resetFrom != null && { resetFrom: task.resetFrom }) }
   }
 
@@ -365,9 +366,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
 
   function workEntry(top, info, branch) {
     const title = info.title ?? "", topic = strip(title)
-    const stable = topic && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || title.startsWith(`${MARK}▰▰▰▰▰ `))
+    const stable = topic.trim() && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || title.startsWith(`${MARK}▰▰▰▰▰ `))
     const task = { kind: "work", top, spec: null, plan: null, cells: 2, fresh: true,
-      slug: topic && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
+      slug: topic.trim() && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
       bound: Date.now(), ...(stable && { resetFrom: title }) }
     return { task, last: null, silenced: false, diag: null }
   }
@@ -1066,7 +1067,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       return
     }
     const kept = strip(title)
-    const topic = !kept || DEFAULT_TITLE.test(kept) || (reset && task.kind !== "work") ? task.slug : kept
+    const fallback = !kept.trim() || DEFAULT_TITLE.test(kept)
+    const placeholder = task.placeholder && kept === "Development"
+    const topic = fallback || placeholder || (reset && task.kind !== "work") ? task.slug : kept
+    if (task.kind === "work") {
+      if ((fallback || placeholder) && !task.spec && !task.plan) task.placeholder = true
+      else delete task.placeholder
+    }
     const waiting = pending.get(sessionID)?.size > 0 ||
       (ended && !busy.children && !hasShell(sessionID) && !activeShellGrace(sessionID))
     const next = compose(topic, cells, cells < 5 && waiting)
@@ -1094,7 +1101,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         const input = event.input, metadata = event.result?.metadata
         if (SHELLS.has(event.tool) && typeof metadata?.shellID === "string" && metadata.status === "running" &&
             !shells.has(metadata.shellID)) track(metadata.shellID, event.sessionID)
-        if (!sessions.has(event.sessionID) && !retired.has(event.sessionID)) evidence.after(event, where)
+        if (!sessions.has(event.sessionID) && !retired.has(event.sessionID) && ["write", "patch", "edit"].includes(event.tool))
+          evidence.after(event, where, admit(event.sessionID))
         if (event.tool === "write") {
           if (typeof input?.path === "string" && ARTIFACT.test(input.path)) await enqueue(event.sessionID, (admitted) => route(event.sessionID, input.path, admitted))
         } else if (event.tool === "patch") {
@@ -1147,8 +1155,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           if (deleted.has(sessionID)) continue
           if (event.type === STEP) {
             stepProgress(event, sessionID)
-            const paths = evidence.take(event)
-            if (paths.length) enqueue(sessionID, admitted => forward(sessionID, here, { paths }, admitted))
+            evidence.take(event, (paths, admitted) => enqueue(sessionID, () => forward(sessionID, here, { paths }, admitted), admitted))
           }
           else if (event.type === "session.moved") forget(sessionID)
           else if (TURNS.includes(event.type)) {
