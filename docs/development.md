@@ -81,8 +81,9 @@ OpenCode update. The user pre-authorized agents to run `--injection` without ask
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
 There is no linter, type checker or package manager here. CI is two workflows. `check.yml` runs
-the gates above, read-only, on every pull request and push to `main`, on Ubuntu and macOS with
-Python 3.11 and the latest 3.x. `release.yml` publishes version tags (see "Release to npm").
+the gates above, read-only, on every pull request and push to `main`. Both jobs use Ubuntu
+and Node 24, one with Python 3.11 and one with the latest stable 3.x.
+`release.yml` publishes version tags (see "Release to npm").
 The npm packaging test needs the npm CLI.
 Test native readers only with synthetic transports and isolated private homes.
 Report deterministic package checks separately from observed native execution.
@@ -93,6 +94,45 @@ Nontrivial changes require independent behavior/security review before acceptanc
 The extraction plan and design retain the task's explicit local-only delivery
 and authorization. Its original workflow policy remains pinned for that task;
 removing old product instructions does not waive its completion gates.
+
+## Local macOS checks
+
+Before merging changes to process shutdown, signals, file locking, permissions, path
+resolution or worktrees, run the affected tests on macOS. Test only reviewed, trusted
+commits, including their scripts and tests. Never connect a personal Mac as a runner
+for public pull requests.
+
+Use a clean checkout pinned to the reviewed SHA, not a moving branch. For example,
+`git -c core.hooksPath=/dev/null worktree add --detach <new-directory> <reviewed-sha>`.
+In that checkout, confirm `git rev-parse HEAD` matches the reviewed SHA and
+`git status --porcelain` prints nothing before running tests.
+
+Check the Darwin shutdown fallback with Python 3.11. Require `ok`, not `skipped`:
+newer interpreters with `os.waitid` bypass this code.
+
+```sh
+python3.11 -B -m unittest -v tests.runtime.test_readers.ReaderTest.test_normal_shutdown_does_not_signal_an_exited_child_without_waitid
+```
+
+For each full macOS run, select Node 24 and the intended Python as `python3` on `PATH`
+so child processes use the same versions. Check both versions before starting. The
+queue serializes local runs and each run gets a fresh export path.
+
+```sh
+python3 --version
+node --version
+python3 -B scripts/run_queued.py --deadline-minutes 60 -- sh -ec '
+  python3 -B scripts/validate.py
+  python3 -B -m unittest discover -s tests -t .
+  node --test "tests/**/*.test.js"
+  out=$(mktemp -d)
+  cleanup() { rm -rf -- "$out"; }
+  trap cleanup EXIT
+  dist=$(cd "$out" && pwd -P)/dist
+  python3 -B scripts/package.py --output "$dist"
+  python3 -B scripts/validate.py --root "$dist"
+'
+```
 
 ## Release to npm
 
@@ -118,9 +158,16 @@ runs on a pushed tag such as `0.16.0`, in three jobs:
 
 1. Set the version in `package.json` in the release pull request, so the reviewed commit is the one
    published, and merge it.
-2. Tag the merge commit with that version and push the tag:
+2. Verify the exact merge commit in a clean macOS checkout. This step is manual:
+   without a fresh hosted Mac runner, macOS regressions can reach `main`. Follow
+   [Local macOS checks](#local-macos-checks): rerun the verbose Darwin test and
+   require `ok`, then run the full suite twice with Node 24, first with Python 3.11
+   and then with the latest stable 3.x. Comment on the merged PR with the commit
+   SHA, versions, Darwin result and both full results. Do not tag if any evidence
+   is missing, for a different commit, or shows a failure.
+3. Tag the verified merge commit with that version and push the tag:
    `git tag 0.16.0 <merge commit> && git push origin 0.16.0`.
-3. Watch the "Release" run in the Actions tab. To retry, use "Re-run failed jobs" on that run; a tag
+4. Watch the "Release" run in the Actions tab. To retry, use "Re-run failed jobs" on that run; a tag
    that was published must never be moved or reused.
 
 Who can release: anyone who can push a version tag. npm trusts the repository, the workflow file and
