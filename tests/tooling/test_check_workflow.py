@@ -1,4 +1,4 @@
-"""The pull request check runs the project's own gates, read-only, on the supported platforms."""
+"""The pull request check runs the project's own gates, read-only, on Ubuntu."""
 from pathlib import Path
 import re
 import unittest
@@ -42,10 +42,14 @@ class CheckWorkflowTest(unittest.TestCase):
         for ref in uses:
             self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", ref)
 
-    def test_covers_both_platforms_and_the_minimum_python(self):
-        self.assertIn("ubuntu-latest", self.text)
-        self.assertIn("macos-latest", self.text)
-        self.assertIn('"3.11"', self.text)
+    def test_runs_both_ubuntu_checks_only(self):
+        self.assertRegex(self.text, r"(?m)^        os: \[ubuntu-latest\]$")
+        self.assertRegex(self.text, r'(?m)^        python: \["3\.11", "3\.x"\]$')
+        self.assertIn("name: test (${{ matrix.os }}, Python ${{ matrix.python }})", self.text)
+        self.assertIn("runs-on: ${{ matrix.os }}", self.text)
+        self.assertIn("python-version: ${{ matrix.python }}", self.text)
+        self.assertIn('node-version: "24"', self.text)
+        self.assertNotIn("macos-latest", self.text)
 
     def test_runs_every_project_gate(self):
         for command in ('python3 -B scripts/validate.py', 'python3 -B -m unittest discover -s tests -t .',

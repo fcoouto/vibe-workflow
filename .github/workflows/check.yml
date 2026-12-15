@@ -1,5 +1,5 @@
-# Runs the project's own gates on every pull request and on main, read-only, on the platforms the
-# plugin supports (macOS and Linux) with the minimum and the latest Python.
+# Runs the project's read-only checks on Ubuntu with the minimum and latest Python.
+# See docs/development.md for local macOS checks before merging and tagging.
 name: Check
 
 on:
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ["3.11", "3.x"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
