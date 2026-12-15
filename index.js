@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
@@ -463,8 +463,9 @@ export default {
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
       const googleMark = operation === "google_limit", googleClear = operation === "google_limit_clear"
-      const agyLimit = operation === "agy_limit"
-      const fallback = () => council || pick || rate || claude || usage || agyLimit ? { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
+      const agyLimit = operation === "agy_limit", agySignIn = operation === "agy_sign_in"
+      const fallback = () => agySignIn ? { state: "unknown" } : council || pick || rate || claude || usage || agyLimit ?
+        { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
       if ((closed && !(agyLimit && agyCalls)) || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
@@ -489,15 +490,18 @@ export default {
           if (googleMark) args.push("--google-limit")
           if (googleClear) args.push("--google-limit-clear")
           if (agyLimit) args.push("--agy-limit")
+          if (agySignIn) args.push("--agy-sign-in")
           if (council) args.push("--council-roster")
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
           if (usage) args.push("--usage-refresh")
-          child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"] })
+          child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"],
+            ...(agySignIn && { env: { ...cleanEnv(), XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+              VCW_TEST_HOME: process.env.VCW_TEST_HOME } }) })
         } catch { resolve(fallback()); return }
         if (!agyLimit) active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
-        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit ? 10000
+        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit || agySignIn ? 10000
           : setup ? (allowFetch ? 10000 : 5000) : 60000)
         child.stdin.on("error", stop)
         child.stdout.on("data", (chunk) => {
@@ -515,6 +519,10 @@ export default {
             if (failed || code !== 0) throw Error()
             if (refresh || mark || claude || usage || googleMark || googleClear || agyLimit) return resolve(null)
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+            if (agySignIn) {
+              if (!["off", "not_found", "signed_in", "signed_out", "unknown"].includes(value?.state)) throw Error()
+              return resolve({ state: value.state })
+            }
             if (setup) {
               if (value.state === "ready" && value.reason === null) return resolve({ state: "ready", reason: null })
               if (value.state !== "setup_needed" || !["scores_unavailable", "selector_unavailable"].includes(value.reason)) throw Error()
@@ -942,7 +950,8 @@ export default {
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
     () => gitWorkflow.inspect(),
     checkSecurityPartners,
-    securityGate)
+     securityGate,
+     (signal) => runRouter({}, { directory: "/", stateDir: "/", signal, operation: "agy_sign_in" }))
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")

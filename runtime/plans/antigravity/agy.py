@@ -199,6 +199,23 @@ def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
         return False if refused else None, {}, {}, set(), started, math.ceil(time.time())
 
 
+def sign_in_status(*, environ=None):
+    """Report only sign-in status, without updating account or quota state."""
+    env = os.environ if environ is None else environ
+    if not enabled(env):
+        return 'off'
+    if 'VCW_TEST_HOME' in env:
+        return 'unknown'
+    try:
+        command = _command(env)
+    except processes.ReadError:
+        return 'not_found'
+    proven, *_ = read_usage(environ=env, command=command)
+    if not enabled(env):
+        return 'off'
+    return {True: 'signed_in', False: 'signed_out', None: 'unknown'}[proven]
+
+
 def read_meters(*, timeout=TIMEOUT, environ=None, command=None):
     """Read named meters, or return an empty batch on failure."""
     return read_usage(timeout=timeout, environ=environ, command=command)[1]
