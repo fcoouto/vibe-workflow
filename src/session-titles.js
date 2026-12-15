@@ -568,6 +568,34 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return direct ? job() : enqueue(root, job, admitted)
   }
 
+  function beginRun({ sessionID, cwd, readOnly }) {
+    if (readOnly !== false || !sessionID || !here || typeof cwd !== "string" || !isAbsolute(cwd)) return
+    const admitted = admit(sessionID), calls = new Set(), paths = new Set()
+    let finished = false, tail
+    const take = id => {
+      if (finished || !current(sessionID, admitted) || typeof id !== "string" || !id || calls.size >= 128 || calls.has(id)) return false
+      calls.add(id)
+      return true
+    }
+    const send = evidence => enqueue(sessionID, () => forward(sessionID, cwd, evidence, admitted), admitted)
+    return {
+      edit(id, files) {
+        if (!take(id) || !Array.isArray(files)) return
+        for (const file of files.slice(0, 128)) if (paths.size < 128 && typeof file === "string") paths.add(file)
+      },
+      delivery(id, action, exit) {
+        if (!take(id) || exit !== 0 || !["push", "pr_create", "pr_ready", "pr_merge"].includes(action?.kind)) return
+        const { kind, head, number, created } = action
+        return tail = send({ action: { kind, head, number, created: kind === "pr_create" && created } })
+      },
+      finish() {
+        if (!finished && paths.size) tail = send({ paths: [...paths] })
+        finished = true
+        return tail
+      },
+    }
+  }
+
   async function recordDelivery(id, top, action, admitted) {
     const entry = sessions.get(id), task = entry?.task, batch = attempts.get(id)
     const target = task ?? entry?.creation ?? batch
@@ -1146,7 +1174,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       } catch {}
     })()
   } catch { close(); return unavailable }
-  return { registered: true, close, preferenceSaved(enabled) {
+  return { registered: true, close, beginRun, preferenceSaved(enabled) {
     if (typeof enabled === "boolean" && !controller.signal.aborted) {
       preference.revision++
       evidence.clear(); attempts.clear()

@@ -2347,6 +2347,57 @@ const pull = { state: "OPEN", number: 7, title: "change", headRefName: "feat/x",
   url: "https://github.com/org/repo/pull/7", isCrossRepository: false }
 const created = (text = pull.url) => ({ result: { metadata: { exit: 0 }, content: [{ type: "text", text }] } })
 
+const fakeRunner = (h, readOnly = false) => h.registered.beginRun({ sessionID: "ses_1", cwd: h.root, readOnly })
+
+test("runner edits need no snapshot, deduplicate echoes and expire per invocation", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  const first = fakeRunner(h), second = fakeRunner(h)
+  first.edit("id", [])
+  first.edit("id2", ["/elsewhere"])
+  await first.finish()
+  first.edit("late", ["src/a.js"])
+  await first.finish()
+  assert.equal(h.calls.status.length, 0)
+  second.edit("id", ["src/a.js"])
+  second.edit("id", ["src/a.js"])
+  await second.finish()
+  assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  await editWork(h)
+  assert.equal(h.calls.status.length, 1)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+})
+
+test("runner cannot publish after a move, new turn, disable or shutdown", async t => {
+  for (const mode of ["move", "new", "disable", "shutdown", "read"]) {
+    const h = await host(t)
+    h.facts.changed = ["src/a.js"]
+    const run = fakeRunner(h, mode === "read")
+    run?.edit("edit", ["src/a.js"])
+    if (mode === "move") await h.emit("session.moved")
+    if (mode === "new") await h.start()
+    if (mode === "disable") h.registered.preferenceSaved(false)
+    if (mode === "shutdown") h.registered.close()
+    await run?.finish()
+    assert.equal(h.storage.data.size, 0, mode)
+  }
+})
+
+test("runner delivery uses the same verified PR path and requires zero exit", async t => {
+  const h = await host(t)
+  h.facts.byNumber = { 7: pull }
+  const run = fakeRunner(h)
+  const action = { kind: "pr_create", created: { repo: "org/repo", number: 7 } }
+  await run.delivery("a", action, 1)
+  await run.delivery("b", action)
+  assert.equal(h.calls.status.length, 0)
+  await run.delivery("c", action, 0)
+  await run.finish()
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
 test("planless create, merge and remove in one turn requires verified creation", async t => {
   for (const url of [pull.url, pull.url.replace("org", "other"), `${pull.url}\n${pull.url}`]) {
     const h = await host(t, { cleanup: true, project: tmpdir() })
