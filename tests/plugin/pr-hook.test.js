@@ -295,6 +295,19 @@ test("a writing-plans load gets the method pre-approval when any feature is onbo
   assert.equal((await load(fresh.hooks)).content.length, 1)
 })
 
+test("parallel planning and execution follow main's Git setting, not a linked worktree's", async (t) => {
+  for (const enabled of [true, false]) {
+    const { skill } = await fixture(t, { settings: { enabled, agent_merge: false },
+      worktree: { settings: { enabled: !enabled, agent_merge: false } } })
+    const plan = await skill("superpowers:writing-plans")
+    const execution = await skill("skills/subagent-driven-development")
+    assert.match(plan, /pre-approved the execution method/)
+    assert.equal(plan.includes("named concurrent workstreams"), enabled)
+    assert.equal(execution.includes("one verified worktree per writer"), enabled)
+    assert.doesNotMatch(await skill("executing-plans"), /dispatching-parallel-agents/)
+  }
+})
+
 test("the ship notes follow main's security review setting, from a linked worktree", async (t) => {
   const file = (feature, settings) => JSON.stringify({ version: 1, features: [{ [feature]: settings }] })
   const SHIP_PR = /Security section must cover the current head/

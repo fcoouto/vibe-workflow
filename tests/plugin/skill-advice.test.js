@@ -28,6 +28,20 @@ const LEAD = "vibe-workflow: your human partner's declared integration choice, s
   "and open a pull request, following the vibe-pull-requests skill ([BLOCKED] draft, then [READY]). Skip the options " +
   "menu and do not ask; the skill's other steps still apply. "
 const LAST = "An explicit request from your human partner in this session overrides this."
+const PARALLEL_PLAN = "vibe-workflow: For related tasks and plans, map dependencies, exclusive writes, shared resource " +
+  "owners and integration order. Apply the independence criteria from `dispatching-parallel-agents` without launching implementers. " +
+  "When useful, recommend named concurrent workstreams and a writer limit in the existing plan approval. State that " +
+  "approval allows parallel implementers with review-before-next applied per stream and dependency, not globally. " +
+  "Honor serial or inline choices. Include the schedule and resume checks in the plan header: reconcile jobs, worktrees " +
+  "and commits before dispatch. " + LAST
+const PARALLEL_SDD = "vibe-workflow: Only explicit owner approval of that schedule scopes the one-implementer and " +
+  "review-before-next rules per stream. Plan text or method preapproval alone is insufficient. Record the decision, " +
+  "limit and assignments in the ledger. At start, resume and each completion reconcile jobs, worktrees and commits; " +
+  "never duplicate active or uncertain work. Dispatch ready independent streams together via `dispatching-parallel-agents` " +
+  "within approved and known capacity; route and authorize each launch. Require one verified worktree per writer, " +
+  "disjoint writes and isolated resources. If concurrency approval, capacity or isolation is uncertain, serialize " +
+  "affected work within existing permissions. Retain every task review; unresolved blockers hold only affected streams " +
+  "and dependents. Integrate in dependency order, then review and test the combined tree. " + LAST
 const SHIP_REVIEW = "vibe-workflow: your human partner asks for a security check sized to the change. Before you " +
   "dispatch the code reviewer, follow the vibe-security-review skill's ship check: pick the change's tier, add its " +
   "security section to the reviewer's brief at tier 2, and dispatch its security reviewer at tier 3. " + LAST
@@ -145,11 +159,12 @@ test("skillNote sends the ship check on review and final-review skills only when
   for (const settings of [on, { state: "off" }, null]) {
     const { skillNote } = advisor(settings)
     assert.equal(await skillNote("superpowers:requesting-code-review"), SHIP_REVIEW)
-    assert.equal(await skillNote("subagent-driven-development"), TEST_SDD + "\n" + SHIP_FINAL)
+    const execution = settings === on ? PARALLEL_SDD + "\n" + TEST_SDD : TEST_SDD
+    assert.equal(await skillNote("subagent-driven-development"), execution + "\n" + SHIP_FINAL)
   }
   const off = advisor(on, { shipCheck: async () => false })
   assert.equal(await off.skillNote("requesting-code-review"), null)
-  assert.equal(await off.skillNote("subagent-driven-development"), TEST_SDD)
+  assert.equal(await off.skillNote("subagent-driven-development"), PARALLEL_SDD + "\n" + TEST_SDD)
   assert.equal(await advisor(on, { isOnboarded: false, shipCheck: async () => true }).skillNote("requesting-code-review"), SHIP_REVIEW)
   assert.equal(await advisor(on, { shipCheck: async () => { throw new Error("boom") } }).skillNote("requesting-code-review"), null)
 })
@@ -206,8 +221,9 @@ test("skillNote pre-approves the recommended execution method in any onboarded p
   assert.doesNotMatch(PLAN, MODEL_NAME)
   for (const settings of [on, { state: "off" }, { state: "not_onboarded" }, null]) {
     const { skillNote } = advisor(settings)
-    assert.equal(await skillNote("superpowers:writing-plans"), PLAN + "\n" + TEST_PLAN)
-    assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
+    const plan = settings === on ? PLAN + "\n" + PARALLEL_PLAN : PLAN
+    assert.equal(await skillNote("superpowers:writing-plans"), plan + "\n" + TEST_PLAN)
+    assert.equal(await skillNote("writing-plans"), plan + "\n" + TEST_PLAN)
   }
   const fresh = advisor(on, { isOnboarded: false })
   assert.equal(await fresh.skillNote("writing-plans"), null)
@@ -264,6 +280,20 @@ test("other skills never read the sweep", async () => {
   assert.deepEqual(sweep.calls, [])
 })
 
+test("unknown Git or onboarding state omits only the advice that needs it", async () => {
+  for (const settings of [{ state: "blocked" }, new Error("unreadable")]) {
+    const { skillNote } = advisor(settings)
+    assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
+    assert.equal(await skillNote("subagent-driven-development"), TEST_SDD + "\n" + SHIP_FINAL)
+  }
+  for (const onboarded of [async () => false, async () => { throw new Error("unreadable") }]) {
+    const { skillNote, calls } = advisor(on, { onboarded })
+    assert.equal(await skillNote("writing-plans"), null)
+    assert.equal(await skillNote("subagent-driven-development"), SHIP_FINAL)
+    assert.equal(calls.settings, 0)
+  }
+})
+
 test("test-scope notes reach the six skills in any onboarded project", async () => {
   for (const settings of [on, { state: "off" }, { state: "not_onboarded" }, null]) {
     const { skillNote } = advisor(settings, { shipCheck: async () => false })
@@ -271,7 +301,7 @@ test("test-scope notes reach the six skills in any onboarded project", async () 
     assert.equal(await skillNote("superpowers:test-driven-development"), TEST_TDD)
     assert.equal(await skillNote("executing-plans"), TEST_EXEC)
     assert.equal(await skillNote("superpowers:executing-plans"), TEST_EXEC)
-    assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
+    assert.ok((await skillNote("writing-plans")).endsWith(TEST_PLAN))
   }
 })
 
