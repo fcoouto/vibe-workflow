@@ -2105,6 +2105,7 @@ async function titlesReadStorage(t, { own, main }) {
   const linked = join(root, "linked")
   git("worktree", "add", "-q", "--detach", linked)
   for (const [dir, enabled] of [[root, main], [linked, own]]) {
+    if (enabled === undefined) continue
     await mkdir(join(dir, ".vibe-workflow"), { recursive: true })
     await writeFile(join(dir, ".vibe-workflow", "settings.json"), JSON.stringify({ version: 1, features: [{ session_titles: { enabled } }] }))
   }
@@ -2123,6 +2124,8 @@ async function titlesReadStorage(t, { own, main }) {
 }
 
 test("session titles follow the checkout's own file, not main's", async (t) => {
+  assert.ok((await titlesReadStorage(t, { main: true })).length > 0)
+  assert.equal((await titlesReadStorage(t, {})).length, 0)
   assert.ok((await titlesReadStorage(t, { own: true, main: false })).length > 0)
   assert.equal((await titlesReadStorage(t, { own: false, main: true })).length, 0)
 })

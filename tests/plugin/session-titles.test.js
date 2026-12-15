@@ -184,7 +184,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
 
 // Two or more plugin copies, one per folder, as OpenCode runs them: one shared storage and session table, every copy
 // receives every event, and a tool hook runs only in the copy for the session's current folder.
-async function world(t, { folders = ["main", "wt"], project = "p1", projects = {}, separateSettings = false,
+async function world(t, { folders = ["main", "wt"], project = "p1", projects = {}, separateSettings = false, inherit = false,
   started = Date.now() - 60 * 60 * 1000 } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "session-world-")))
   t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -248,7 +248,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
     }
     const root = separateSettings || (projects[name] && projects[name] !== project) ? dirs[name] : dirs[folders[0]]
     const registered = await registerSessionTitles(ctx, { run, started,
-      settings: { inspect: async () => ({ root, ...(facts.inspect?.() ?? preference) }) },
+      settings: { inspect: async () => ({ root, source: inherit ? dirs.main : root, ...(facts.inspect?.(name) ?? preference) }) },
       gitWorkflow: { inspect: async () => ({ state: "on", project: dirs[folders[0]], worktree_cleanup: false }) } })
     t.after(() => registered.close())
     copies[name] = { ctx, calls, hooks, registered, push: (event) => stream.push(event) }
@@ -628,6 +628,23 @@ test("a sent replacement title is not mistaken for a user rename after off-on", 
   await w.start()
   assert.equal(w.title(), "￻▰▱▱▱▱ add cache")
   assert.equal(w.record().silenced, false)
+})
+
+test("an inherited preference change fences queued titles; local overrides stay independent", async t => {
+  for (const mode of ["inherited", "local", "switch"]) {
+    const w = await world(t, { separateSettings: true, inherit: mode !== "local" })
+    seed(w, "ses_1", "wt")
+    w.facts.changed = ["src/app.js"]
+    let release
+    w.facts.gate = new Promise(done => { release = done })
+    await w.end()
+    assert.equal(w.copies.wt.calls.gh, 1)
+    if (mode === "switch") w.facts.inspect = () => ({ source: w.dirs.wt, state: "on" })
+    else w.copies.main.registered.preferenceSaved(false)
+    release()
+    await settle()
+    assert.equal(w.copies.wt.calls.update.length, Number(mode === "local"), mode)
+  }
 })
 
 test("preference publication for a different project does not cancel a pending title", async (t) => {

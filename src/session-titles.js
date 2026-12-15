@@ -83,7 +83,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const evidence = createEvidence(), attempts = new Map(), retired = new Set()
   const where = ctx.location?.directory ?? null, storage = where ? ctx.storage : undefined
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
-  let preference = { revision: 0, copies: 0 }, leave = () => {}
+  let preference = { revision: 0, copies: 0 }, leave = () => {}, source
+  const registry = globalThis[PREFERENCES] ??= new Map()
+  const revisionOf = () => `${preference.revision}:${registry.get(source)?.revision ?? 0}:${source ?? ""}`
   const close = () => {
     controller.abort()
     evidence.clear(); attempts.clear(); retired.clear()
@@ -94,16 +96,21 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const unavailable = { registered: false, close, preferenceSaved: () => {} }
   if (typeof ctx.tool?.hook !== "function" || typeof ctx.event?.subscribe !== "function") return unavailable
   const here = where ? await realpath(where).catch(() => where) : null
-  const on = async () => !controller.signal.aborted && (await settings.inspect()).state === "on"
+  const on = async () => {
+    if (controller.signal.aborted) return false
+    const choice = await settings.inspect()
+    source = choice.source
+    return choice.state === "on"
+  }
 
   // One plugin copy runs per folder and every copy receives every session's events, so only the copy for a session's
   // current folder owns it: it alone loads, writes and saves. A move makes every copy forget the session; a job whose
   // session was forgotten after it was queued (its generation changed) publishes and writes nothing.
   const generation = (sessionID) => generations.get(sessionID) ?? 0
-  const admit = (sessionID, revision = preference.revision) => ({ generation: generation(sessionID), revision })
+  const admit = (sessionID, revision = revisionOf()) => ({ generation: generation(sessionID), revision })
   const current = (sessionID, admitted) => !controller.signal.aborted && !deleted.has(sessionID) &&
     generation(sessionID) === admitted.generation &&
-    preference.revision === admitted.revision
+    revisionOf() === admitted.revision
   const enqueue = (sessionID, job, admitted = admit(sessionID)) => {
     const grace = shellGraces.get(sessionID)
     if (grace) grace.queued++
@@ -234,6 +241,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (!storage || !live()) return
       const snapshot = JSON.stringify(entry), known = saved.has(sessionID)
       if (saved.get(sessionID) === snapshot) return
+      if (source && (!await on() || !live())) return
       if (!entry.task && !entry.creation) {
         await storage.remove(KEY + sessionID)
         if (live()) saved.delete(sessionID)
@@ -275,10 +283,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   }
 
   // A sent write can settle after a preference change. Only its exact visible title can acknowledge it later.
-  async function updateTitle(sessionID, entry, title, cells) {
+  async function updateTitle(sessionID, entry, title, cells, admitted) {
     const task = entry.task
+    if (source && (!await on() || !current(sessionID, admitted))) return false
     await ctx.session.update({ sessionID, title })
     if (sessions.get(sessionID) === entry && entry.task === task) sentTitles.set(task, { title, cells })
+    return true
   }
 
   function reconcileTitle(entry, title) {
@@ -427,7 +437,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (await owns(info) !== true || !live() || !task.fresh || sentTitles.has(task) ||
         (info.title ?? "") !== task.resetFrom) return
     const next = compose(task.slug, task.cells, pending.get(sessionID)?.size > 0)
-    if (next !== info.title) await updateTitle(sessionID, entry, next, task.cells)
+    if (next !== info.title && !await updateTitle(sessionID, entry, next, task.cells, admitted)) return
     if (!live()) return
     sentTitles.delete(task)
     task.fresh = false
@@ -582,7 +592,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (task.fresh) return
     if (!PREFIX.test(title)) { entry.silenced = true; await save(sessionID, entry, admitted); return }
     const next = compose(strip(title) || task.slug, task.cells, waiting)
-    if (next !== title) await updateTitle(sessionID, entry, next, task.cells)
+    if (next !== title && !await updateTitle(sessionID, entry, next, task.cells, admitted)) return
     if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     sentTitles.delete(task)
     entry.last = next
@@ -812,7 +822,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const cells = cellsFor({ ...facts, declared })
       if (cells <= task.cells) return
       const next = compose(strip(title) || task.slug, cells, prefix.endsWith("WAITING · "))
-      if (next !== title) await updateTitle(sessionID, entry, next, cells)
+      if (next !== title && !await updateTitle(sessionID, entry, next, cells, admitted)) return
       if (!live()) return
       sentTitles.delete(task)
       task.cells = cells
@@ -961,7 +971,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const waiting = pending.get(sessionID)?.size > 0 ||
       (ended && !busy.children && !hasShell(sessionID) && !activeShellGrace(sessionID))
     const next = compose(topic, cells, cells < 5 && waiting)
-    if (next !== title) await updateTitle(sessionID, entry, next, cells)
+    if (next !== title && !await updateTitle(sessionID, entry, next, cells, admitted)) return
     if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     sentTitles.delete(task)
     if (cells === 5) { await retire(sessionID, entry, admitted); return }
@@ -1012,9 +1022,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     } catch {}
     // Settings are saved at the checkout root, which several location copies may share.
     let preferenceRoot
-    try { if (where) preferenceRoot = (await settings.inspect()).root } catch {}
+    try { if (where) ({ root: preferenceRoot, source } = await settings.inspect()) } catch {}
     if (typeof preferenceRoot === "string" && isAbsolute(preferenceRoot)) {
-      const registry = globalThis[PREFERENCES] ??= new Map()
       if (!registry.has(preferenceRoot)) registry.set(preferenceRoot, preference)
       preference = registry.get(preferenceRoot)
       preference.copies++

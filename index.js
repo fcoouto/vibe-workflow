@@ -15,7 +15,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createProjectSettings } from "./src/project.js"
+import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
@@ -964,7 +964,7 @@ export default {
     const primary = async () => (await gitWorkflow.inspect()).project ?? null
     const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck, creativeTimOn,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
-    const titles = await registerSessionTitles(ctx, { settings: sessionTitles, gitWorkflow })
+    const titles = await registerSessionTitles(ctx, { settings: createTitleSettings(directory, sessionTitles), gitWorkflow })
     await registerOnboarding(ctx, { smart_router: { ...savingRouter, inspect: inspectRouter,
       // A preview reports the saved state as previous_enabled; false means the router was off when it was read.
       async preview(...args) {
