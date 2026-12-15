@@ -74,7 +74,9 @@ picked ones.
    The brief never contains its own folder path. Never put secrets or personal data
    in it.
 5. **Dispatch** every member in parallel:
-   - For seats with `runner: "agy_subagent"` (provider `agy-acp`), call `agy_subagent`:
+   - For seats with `runner: "agy_subagent"` (provider `agy-acp`), use Vibe Workflow's direct
+     `task` with `agent: "Vibe"` if available. Otherwise call `agy_subagent`. On either tool pass:
+     - `description`: a short public task label
      - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
      - `read_only: true`
      - `prompt`: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
