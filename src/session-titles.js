@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
 import { classify, titleAction } from "./pr-advice.js"
-import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths } from "./session-facts.js"
+import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 
 export const MARK = "\uFFFB"
@@ -22,9 +22,9 @@ export const serverStart = () => Date.now() - process.uptime() * 1000
 export const compose = (topic, cells, waiting) =>
   `${MARK}${"▰".repeat(cells)}${"▱".repeat(5 - cells)} ${waiting ? "WAITING · " : ""}${topic}`
 
-export function cellsFor({ changed, declared, pr, exists, cleanupOn, primary }) {
+export function cellsFor({ changed, declared, pr, exists, gone = !exists, cleanupOn, primary }) {
   const superseded = pr?.state === "CLOSED" && pr.title.startsWith("[SUPERSEDED]")
-  const cleaned = !cleanupOn || primary || !exists || superseded
+  const cleaned = !cleanupOn || primary || gone || superseded
   if ((pr?.state === "MERGED" || superseded) && cleaned) return 5
   const done = declared.filter((path) => changed.includes(path)).length
   if (pr || (declared.length > 0 && done === declared.length)) return 4
@@ -61,6 +61,17 @@ const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
+
+function createdPull(result) {
+  const content = result?.content
+  const output = Array.isArray(content) ? content.filter(part => part?.type === "text").map(part => part.text).join("\n")
+    : content || result?.output
+  if (typeof output !== "string" || output.length > 65536) return
+  const urls = output.match(/https?:\/\/\S+/gi)
+  if (urls?.length !== 1) return
+  const match = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(urls[0])
+  if (match && Number.isSafeInteger(+match[2])) return { repo: match[1].toLowerCase(), number: +match[2] }
+}
 
 export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = defaultRun, deadline = 3000, started = serverStart() }) {
   const sessions = new Map(), chains = new Map(), checked = new Set(), saved = new Map(), controller = new AbortController()
@@ -185,6 +196,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       !(task.resetFrom === undefined || text(task.resetFrom))) return null
     const { top, spec, plan, remembered, cells, slug, fresh } = task
     return { top, spec, plan, remembered, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
+      ...(work && validProof(task.proof) && { proof: task.proof }),
       ...(task.resetFrom != null && { resetFrom: task.resetFrom }) }
   }
 
@@ -203,7 +215,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (!record || (typeof record.project === "string" ? record.project !== project : record.location !== where)) return
       const entry = { task: restore(record.task), last: typeof record.last === "string" ? record.last : null,
         silenced: record.silenced === true, diag: diagOf(record.diag) }
-      if (!entry.task || !current(sessionID, admitted)) return
+      if (!entry.task && record.task === null && typeof record.creation?.top === "string" && isAbsolute(record.creation.top) &&
+          validProof(record.creation.proof) && record.creation.proof.createdNumber)
+        entry.creation = { top: record.creation.top, proof: record.creation.proof }
+      if ((!entry.task && !entry.creation) || !current(sessionID, admitted)) return
       keep(sessionID, entry)
       saved.set(sessionID, JSON.stringify(entry))
     } catch {}
@@ -219,13 +234,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (!storage || !live()) return
       const snapshot = JSON.stringify(entry), known = saved.has(sessionID)
       if (saved.get(sessionID) === snapshot) return
-      if (!entry.task) {
+      if (!entry.task && !entry.creation) {
         await storage.remove(KEY + sessionID)
         if (live()) saved.delete(sessionID)
         return
       }
       await storage.set(KEY + sessionID, { location: where, project, at: Date.now(), task: entry.task, last: entry.last,
-        silenced: entry.silenced, diag: entry.diag ?? null })
+        silenced: entry.silenced, diag: entry.diag ?? null, ...(entry.creation && { creation: entry.creation }) })
       if (!live()) return
       saved.set(sessionID, snapshot)
       if (known) return
@@ -475,16 +490,25 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
 
   async function recordDelivery(id, top, action, admitted) {
     const entry = sessions.get(id), task = entry?.task, batch = attempts.get(id)
-    if (entry?.silenced || retired.has(id) || (task ?? batch)?.top !== top) return
+    const target = task ?? entry?.creation ?? batch
+    if (entry?.silenced || retired.has(id) || (target && target.top !== top) || (!target && !action.created)) return
     const head = await deliveryHead({ top, run })
     if (!head || !current(id, admitted) || (action.head && action.head !== head.branch &&
         !(action.kind === "push" && action.head === "HEAD"))) return
     const { branch, repo, oid } = head
-    const old = (task ?? batch).proof
+    const old = target?.proof
     const proof = old?.repo === repo && old.branch === branch ? { ...old } : { branch, repo }
     if (action.kind === "push" && action.head) proof.pushedOid = oid
     if (action.kind === "pr_merge" && action.number) proof.mergedNumber = action.number
-    if (!task) { batch.proof = proof; return }
+    if (action.created?.repo === repo) proof.createdNumber = action.created.number
+    if (!validProof(proof)) return
+    if (!task) {
+      if (batch) batch.proof = proof
+      if (!proof.createdNumber) return
+      const pending = { creation: { top, proof }, task: null, silenced: false, last: null, diag: null }
+      keep(id, pending)
+      return save(id, pending, admitted)
+    }
     Object.assign(task, { remembered: branch, proof })
     await save(id, entry, admitted)
   }
@@ -865,8 +889,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (checked.has(sessionID) || !await on()) return
       await load(sessionID, admitted)
     }
-    const entry = sessions.get(sessionID), task = entry?.task
-    if (!task || entry.silenced || (!ended && task.fresh && !sentTitles.has(task)) || !await on()) return
+    const entry = sessions.get(sessionID)
+    let task = entry?.task
+    if (!task && !(ended && entry?.creation) || entry.silenced || (!ended && task.fresh && !sentTitles.has(task)) || !await on()) return
     if (fromChild) {
       const now = await activity(sessionID, { ended: fromChild, withSelf: true })
       if (now.children || now.self) return
@@ -874,10 +899,31 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const state = progress.get(task), version = planVersion(task)
     let diag = entry.diag, facts, proof
     const updates = {}
-    if (ended && (task.kind !== "work" || task.plan)) {
+    if (ended && (task?.kind !== "work" || task.plan || task.proof)) {
       const { state, project = null, worktree_cleanup } = await gitWorkflow.inspect()
-      facts = await readFacts({ top: task.top, plan: task.plan, remembered: task.remembered, seen: task.seen,
-        bound: task.bound, fallback: project ?? task.top, localOnly: task.kind === "work", run })
+      const target = task ?? entry.creation
+      facts = await readFacts({ top: target.top, plan: target.plan, remembered: target.remembered, seen: target.seen,
+        bound: target.bound, fallback: project ?? target.top, proof: task && task.kind !== "work" ? undefined : target.proof ?? null, run })
+      if (!task) {
+        if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry) return
+        if (!facts.pr) {
+          if (!facts.errors.some(error => ["status", "pr"].includes(error.step))) {
+            delete entry.creation
+            await save(sessionID, entry, admitted)
+            if (sessions.get(sessionID) === entry) sessions.delete(sessionID)
+          }
+          return
+        }
+        task = workEntry(target.top, {}, target.proof.branch).task
+        task.proof = target.proof
+        entry.task = task
+        delete entry.creation
+      }
+      if (task.kind === "work") {
+        if (facts.pr) updates.proof = { ...task.proof, pinnedNumber: facts.pr.number }
+        else if (facts.branch && task.proof && facts.branch !== task.proof.branch)
+          Object.assign(updates, { proof: undefined, remembered: null, seen: null })
+      }
       const clip = (value) => typeof value === "string" ? value.slice(0, 200) : null
       if (facts.head && facts.head === facts.branch) updates.remembered = facts.head
       // The branch seen here lets the PR be found once the checkout is removed or detached, even if it was never pushed
@@ -950,6 +996,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           const exits = [metadata?.exit, metadata?.exitCode, event.exitCode, event.metadata?.exit].filter(code => code !== undefined)
           const action = exits.length && exits.every(code => code === 0) && !input.background && !metadata?.shellID &&
             metadata?.status !== "running" && !input.workdir && !input.cwd && titleAction(input.command)
+          if (action?.kind === "pr_create") action.created = createdPull(event.result)
           if (action || legacy) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, action, legacy))
         }
       } catch {}

@@ -80,6 +80,25 @@ test("delivery head uses only an unambiguous canonical GitHub origin", async t =
   assert.equal(await deliveryHead({ top }), null)
 })
 
+test("strict delivery ignores a reused branch unless the exact PR or pushed head matches", async t => {
+  const { top } = setup(t)
+  const proof = { repo: "org/repo", branch: "feat/x", pushedOid: "a".repeat(40) }
+  const row = { ...pr, number: 7, headRefName: "feat/x", isCrossRepository: false,
+    url: "https://github.com/org/repo/pull/7", headRefOid: proof.pushedOid }
+  const check = async (result, extra = {}) => (await readFacts({ top, remembered: "feat/x", proof: JSON.parse(JSON.stringify({ ...proof, ...extra })),
+    run: (cmd, args, opts) => cmd === "gh" ? JSON.stringify(result) : defaultRun(cmd, args, opts) })).pr
+  for (const bad of [{ state: "MERGED" }, { state: "CLOSED" }, { headRefName: "x" }, { isCrossRepository: true },
+    { headRefOid: "b".repeat(40) }, { url: "https://github.com/other/repo/pull/7" }])
+    assert.equal(await check([{ ...row, ...bad }]), null)
+  assert.equal(await check([row, row]), null)
+  assert.equal((await check([row])).number, 7)
+  const merged = { ...row, state: "MERGED" }
+  assert.equal((await check(merged, { mergedNumber: 7 })).state, "MERGED")
+  assert.equal(await check(merged, { mergedNumber: 7, pushedOid: undefined }), null)
+  assert.equal(await check(merged, { pinnedNumber: 8 }), null)
+  assert.equal((await check(merged, { createdNumber: 7, pushedOid: undefined })).number, 7)
+})
+
 test("artifact recognizes specs and plans and derives top and slug", () => {
   assert.deepEqual(artifact("/w/a/docs/superpowers/specs/2026-11-20-session-titles-design.md"),
     { kind: "spec", top: "/w/a", slug: "session titles" })

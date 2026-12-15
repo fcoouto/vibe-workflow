@@ -27,6 +27,7 @@ test("cellsFor takes the highest fact that holds", () => {
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" } }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true }), 4)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false }), 5)
+  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false, gone: false }), 4)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, primary: true }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "[SUPERSEDED] x" }, cleanupOn: true }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "x" } }), 4)
@@ -146,6 +147,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     if (facts.fail) throw Error("run")
     if (command === "gh") {
       await facts.gate
+      if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
     if (args[0] === "status") await facts.statusGate
@@ -2259,6 +2261,64 @@ test("the tool result is never modified", async (t) => {
 const KEY = "session-titles/ses_1"
 
 const success = { result: { metadata: { exit: 0 } } }
+const pull = { state: "OPEN", number: 7, title: "change", headRefName: "feat/x", headRefOid: "a".repeat(40),
+  url: "https://github.com/org/repo/pull/7", isCrossRepository: false }
+const created = (text = pull.url) => ({ result: { metadata: { exit: 0 }, content: [{ type: "text", text }] } })
+
+test("planless create, merge and remove in one turn requires verified creation", async t => {
+  for (const url of [pull.url, pull.url.replace("org", "other"), `${pull.url}\n${pull.url}`]) {
+    const h = await host(t, { cleanup: true, project: tmpdir() })
+    h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+    await h.shell("gh pr create --draft", "ses_1", created(url))
+    assert.deepEqual(h.calls.update, [])
+    await h.shell("gh pr merge 7 --merge", "ses_1", success)
+    rmSync(h.root, { recursive: true })
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), url === pull.url ? compose("Fix login flow", 5, false) : undefined)
+    assert.equal(h.storage.data.size, 0)
+    if (url === pull.url) assert.deepEqual(h.calls.gh, [tmpdir()])
+  }
+})
+
+test("work pin survives upgrade and restart; manual removal wins over delivery", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  await editWork(h)
+  await h.shell("git push origin HEAD", "ses_1", success)
+  await h.write(PLAN)
+  h.facts.prs["feat/x"] = [{ ...pull, state: "MERGED" }]
+  await h.end()
+  assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  h.facts.prs["feat/x"] = [pull]
+  h.facts.oid = "b".repeat(40)
+  await h.end()
+  assert.equal(h.storage.data.get(KEY).task.proof.pinnedNumber, 7)
+  const next = await host(t, h)
+  next.titles.set("ses_1", "Manual")
+  next.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+  await next.end()
+  assert.equal(next.storage.data.get(KEY).silenced, true)
+  await editWork(next)
+  assert.equal(next.titles.get("ses_1"), "Manual")
+})
+
+test("creation fallback waits for cleanup, then fences late edits until another turn", async t => {
+  const h = await host(t)
+  await h.shell("gh pr create", "ses_1", created())
+  assert.equal(h.storage.data.get(KEY).task, null)
+  const next = await host(t, h)
+  next.facts.byNumber = { 7: pull }
+  await next.end()
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, true))
+  next.facts.byNumber[7] = { ...pull, state: "CLOSED", title: "[SUPERSEDED] newer" }
+  await next.end()
+  next.facts.changed = ["src/a.js"]
+  await editWork(next)
+  assert.equal(next.storage.data.size, 0)
+  await next.start()
+  await editWork(next)
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 2, false))
+})
 test("completed delivery does not mean exit zero, and push alone never starts work", async t => {
   const h = await host(t)
   const push = extra => h.shell("git push origin HEAD", "ses_1", extra)
