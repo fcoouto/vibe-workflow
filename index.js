@@ -496,7 +496,8 @@ export default {
           if (rate) args.push("--feedback")
           if (usage) args.push("--usage-refresh")
           child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"],
-            ...(agySignIn && { env: { ...process.env, PATH: cleanEnv().PATH } }) })
+            ...(agySignIn && { env: { ...cleanEnv(), XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+              VCW_TEST_HOME: process.env.VCW_TEST_HOME } }) })
         } catch { resolve(fallback()); return }
         if (!agyLimit) active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })

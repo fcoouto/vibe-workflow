@@ -380,7 +380,16 @@ test("AGY onboarding inspect requires the private grant and returns only a fixed
 
   const python = join(bin, "python3")
   await unlink(python)
-  await writeFile(python, `#!/bin/sh\nprintf '%s\\n' '{"state":"signed_in","account":"hidden"}'\n`, { mode: 0o700 })
+  const inherited = process.env.VIBE_TEST_PRIVATE
+  process.env.VIBE_TEST_PRIVATE = "not-for-the-worker"
+  t.after(() => {
+    if (inherited === undefined) delete process.env.VIBE_TEST_PRIVATE
+    else process.env.VIBE_TEST_PRIVATE = inherited
+  })
+  await writeFile(python, `#!/bin/sh
+[ -z "\${VIBE_TEST_PRIVATE+x}" ] || exit 1
+printf '%s\\n' '{"state":"signed_in","account":"hidden"}'
+`, { mode: 0o700 })
   assert.deepEqual(await call("inspect"), { client: "opencode", state: "signed_in" })
   await writeFile(python, "#!/bin/sh\nprintf '%s\\n' 'invalid output'\n")
   assert.deepEqual(await call("inspect"), { client: "opencode", state: "unknown" })
