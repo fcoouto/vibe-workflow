@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { test } from "node:test"
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -98,6 +99,23 @@ for line in sys.stdin:
         text = params["prompt"][0]["text"]
         def update(**data):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+        if "TITLE_EDIT" in text:
+            path = sessions[sid]["cwd"] + "/work.js"
+            call = {"toolCallId":"file", "kind":"edit", "locations":[{"path":path}],
+                    "rawInput":{"Path":path, "Target":"x", "Replacement":"y"}}
+            if "NO_PERMISSION" not in text:
+                decision = ask_permission(sid, call)
+                if decision.get("optionId") == "allow_once":
+                    with open(path, "a") as out:
+                        out.write("y")
+            if "NO_RESULT" not in text:
+                for _ in range(2):
+                    update(sessionUpdate="tool_call_update", toolCallId="file",
+                        status="failed" if "FAIL_EDIT" in text else "completed",
+                        **({"locations":[{"path":"other"}]} if "MISMATCH" in text else {}))
+            update(sessionUpdate="agent_message_chunk", content="result")
+            send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":"cancelled" if "CANCEL" in text else "end_turn"}})
+            continue
         if "PROBE " in text:
             tool = json.loads(text.split("PROBE ", 1)[1])
             update(sessionUpdate="agent_message_chunk", content="working")
@@ -582,12 +600,14 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
     options: { agy_acp_command: [...command, `--session-prefix=${basename(fixture.directory)}-`], state_dir: directory },
     command: { transform: async cb => cb({ add: entry => options.commands?.set(entry.name, entry) }) },
-    tool: { transform: async (fn) => fn({ get: name => tools.get(name), add: tool => tools.set(tool.name, tool) }) },
+    tool: { hook: options.titles && (async () => {}), transform: async (fn) => fn({ get: name => tools.get(name), add: tool => tools.set(tool.name, tool) }) },
+    event: options.titles && { subscribe: async function* () {} },
+    storage: options.titles?.storage,
     skill: { transform: async () => {} }, permission: { assert: permission },
     agent: options.agent,
     rpc: options.rpc,
-    session: { hook: async () => {}, get: async ({ sessionID }) => options.children?.get(sessionID) ??
-      ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions }), synthetic },
+    session: { hook: async () => {}, update: options.titles?.update, get: async ({ sessionID }) => options.children?.get(sessionID) ??
+      ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions, ...options.titles?.info }), synthetic },
   })
   t.after(unload)
   const run = async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
@@ -595,8 +615,8 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
   return Object.assign(run, { unload, tools })
 }
 
-async function directHarness(t, beforeFinish) {
-  const fixture = await fakeCommand(t)
+async function directHarness(t, beforeFinish, options = {}) {
+  const fixture = options.fixture ?? await fakeCommand(t)
   const children = new Map(), notices = [], calls = []
   const rpc = { register: async (_, handlers) => ({ events: { async emit(_, { ticket }) {
     const directory = fixture.directory
@@ -605,7 +625,7 @@ async function directHarness(t, beforeFinish) {
     await beforeFinish?.(children.size)
     await handlers.finish({ ticket, directory, receipt, ok: true })
   } } }) }
-  const run = await noticeHarness(t, n => notices.push(n), c => calls.push(c), { rpc, children, fixture })
+  const run = await noticeHarness(t, n => notices.push(n), c => calls.push(c), { rpc, children, fixture, ...options })
   const task = run.tools.get("task")
   assert.ok(task)
   const call = async (input = {}, sessionID = "parent") => {
@@ -620,6 +640,51 @@ async function directHarness(t, beforeFinish) {
   }
   return { run, task, call, children, notices, calls }
 }
+
+test("both CLI launch paths flush confirmed edits to the root without a native snapshot", { timeout: 10000 }, async t => {
+  for (const direct of [false, true]) {
+    const fixture = await fakeCommand(t), dir = fixture.directory
+    execFileSync("git", ["init", "-q", dir])
+    await mkdir(join(dir, ".vibe-workflow"))
+    await writeFile(join(dir, ".vibe-workflow/settings.json"), JSON.stringify({ version: 1, features: [{ session_titles: { enabled: true } }] }))
+    const saved = new Map(), writes = []
+    let done
+    const updated = new Promise(resolve => { done = resolve })
+    const titles = { info: { title: "Work", time: { idle: 1 } }, update: async change => { writes.push(change); done() },
+      storage: { get: async key => saved.get(key), set: async (key, value) => saved.set(key, value), scan: async () => ({ entries: [] }) } }
+    const { call, run } = await directHarness(t, null, { fixture, titles })
+    const launch = direct ? call : run
+    const answer = await launch({ prompt: "TITLE_EDIT CANCEL", read_only: false })
+    assert.equal(answer.status, "cancelled")
+    assert.equal(saved.get("session-titles/parent")?.task.cells, 2)
+    await updated
+    assert.deepEqual(writes, [{ sessionID: "parent", title: "\uFFFB▰▰▱▱▱ Work" }])
+    await run.unload()
+  }
+})
+
+test("ACP evidence requires permission and matching completion in this invocation", { timeout: 10000 }, async t => {
+  const { directory, command } = await fakeCommand(t)
+  let allowed = true
+  const runner = createAgySubagent({ command, permission: async () => allowed })
+  t.after(() => runner.close())
+  const edits = []
+  const launch = (prompt, input = {}, sink = { edit: (...args) => edits.push(args), finish() {} }) =>
+    runner.run({ prompt: `TITLE_EDIT ${prompt}`, ...input }, { directory, sessionID: "parent", beginEvidence: () => sink })
+  const first = await launch("NO_RESULT")
+  await launch("NO_PERMISSION", { session_id: first.session_id })
+  await launch("MISMATCH")
+  await launch("FAIL_EDIT")
+  await launch("", { read_only: true })
+  allowed = false
+  await launch("")
+  assert.deepEqual(edits, [])
+  allowed = true
+  await launch("")
+  assert.deepEqual(edits, [["file", [join(directory, "work.js")]]])
+  const answer = await launch("", {}, { edit() { throw Error() }, finish() { throw Error() } })
+  assert.equal(answer.reply, "result")
+})
 
 test("direct Vibe task resumes only the verified turn and emits outcomes once", async t => {
   const { task, call, children, notices, calls } = await directHarness(t)

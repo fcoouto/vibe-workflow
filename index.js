@@ -924,6 +924,7 @@ export default {
         let delivery
         try {
           const answer = await agySubagent.run(request, { signal, sessionID, directory: dir, ownerScope, assert, onDispatch,
+            beginEvidence: cwd => titles.beginRun?.({ sessionID, cwd, readOnly: role === "explore" }),
             nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined })
           if (!finish) return reject(answer)
           delivery = finish({ status: answer.status, reply: answer.reply, model: agyModels.snapshotModel(answer.model_ref) })
