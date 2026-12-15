@@ -45,6 +45,11 @@ export async function defaultRun(command, args, { cwd, timeout }) {
 
 const paths = (text) => text.split("\0").filter(Boolean)
 
+export function matchesWork(facts, candidates) {
+  return facts.exists && !facts.errors.some(({ step }) => step === "status") &&
+    (facts.dirty.some(path => candidates.has(path)) || facts.changed.some(path => candidates.has(path)))
+}
+
 // A short code for a failed read: never the message, which can carry paths or remote URLs.
 const codeOf = (error) => error?.killed ? "timeout"
   : typeof error?.code === "string" && /^[\w:]{1,40}$/.test(error.code) ? error.code
@@ -77,21 +82,33 @@ export async function readFacts({ top, plan, remembered = null, seen = null, bou
   const where = await stat(top).then((info) => ({ exists: info.isDirectory(), gone: false }),
     (error) => ({ exists: false, gone: error?.code === "ENOENT" }))
   const facts = { exists: where.exists, gone: where.gone, detached: false, branch: null, upstream: false, base: "origin/main",
-    head: null, via: null, changed: [], declared: [], pr: null, errors: [] }
+    head: null, via: null, oid: null, dirty: [], changed: [], declared: [], pr: null, errors: [] }
   const failed = (step) => (error) => { facts.errors.push({ step, code: codeOf(error) }) }
   if (facts.exists) {
     // A failed read yields no branch header, so it never reads as detached.
-    const status = paths(await git(top, "status", "--porcelain=v2", "--branch", "-z", "-uall")
-      .catch((error) => { failed("status")(error); return "" }))
+    const status = (await git(top, "status", "--porcelain=v2", "--branch", "-z", "-uall")
+      .catch((error) => { failed("status")(error); return "" })).split("\0")
+    status.pop() // Empty terminator, or an incomplete record.
     const untracked = []
     let branch = null
     for (let i = 0; i < status.length; i++) {
       const record = status[i]
-      if (record.startsWith("2 ")) i++ // A rename's old path is its own record, not a header or untracked path.
+      if (record.startsWith("2 ")) {
+        const old = status[++i] // A rename's old path is its own record, not a header or untracked path.
+        const rename = /^2 (?:\S+ ){7}([RC])\d+ (.+)$/s.exec(record)
+        if (old && rename) {
+          facts.dirty.push(rename[2])
+          if (rename[1] === "R") facts.dirty.push(old)
+        }
+      } else if (record.startsWith("1 ")) {
+        const path = /^1 (?:\S+ ){7}(.+)$/s.exec(record)?.[1]
+        if (path) facts.dirty.push(path)
+      } else if (/^# branch\.oid (?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record)) facts.oid = record.slice(13)
       else if (record.startsWith("# branch.head ")) branch = record.slice("# branch.head ".length)
       else if (record.startsWith("# branch.upstream ")) facts.upstream = true
       else if (record.startsWith("? ")) untracked.push(record.slice(2))
     }
+    facts.dirty.push(...untracked)
     facts.detached = branch === "(detached)"
     facts.branch = branch === "(detached)" ? null : branch
     facts.base = (await git(top, "rev-parse", "--abbrev-ref", "origin/HEAD").catch(() => "")).trim() || "origin/main"

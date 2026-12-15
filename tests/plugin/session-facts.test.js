@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { artifact, branchOf, commonDir, declaredPaths, defaultRun, readFacts } from "../../src/session-facts.js"
+import { artifact, branchOf, commonDir, declaredPaths, defaultRun, matchesWork, readFacts } from "../../src/session-facts.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" })
 const tmp = (t) => {
@@ -40,6 +40,36 @@ function setup(t) {
   git(main, "worktree", "add", "-q", "--detach", top)
   return { root, main, top }
 }
+
+test("work paths require positive Git evidence even without a remote", async t => {
+  const { top } = setup(t), { run, calls } = recorder()
+  commit(top, "# branch.head not-a-branch")
+  assert.ok(matchesWork(await readFacts({ top, run }), new Set(["# branch.head not-a-branch"])))
+  git(top, "remote", "remove", "origin")
+  git(top, "mv", "# branch.head not-a-branch", "new\nname")
+  writeFileSync(join(top, "README.md"), "changed")
+  writeFileSync(join(top, ".gitignore"), "ignored\n")
+  writeFileSync(join(top, "ignored"), "x")
+  writeFileSync(join(top, "a b.md"), "x")
+  const facts = await readFacts({ top, run })
+  assert.equal(facts.branch, null)
+  assert.equal(facts.oid, git(top, "rev-parse", "HEAD").trim())
+  for (const path of ["README.md", "a b.md", "# branch.head not-a-branch", "new\nname"])
+    assert.ok(matchesWork(facts, new Set([path])), path)
+  assert.equal(matchesWork(facts, new Set(["ignored", "other.md"])), false)
+  git(top, "restore", "README.md")
+  assert.equal(matchesWork(await readFacts({ top, run }), new Set(["README.md"])), false)
+  git(top, "rm", "README.md")
+  assert.ok(matchesWork(await readFacts({ top, run }), new Set(["README.md"])))
+  assert.equal(calls.length, 0)
+  for (const status of ["? x", "2 R. N... 100644 100644 100644 a b R100 x\0", null]) {
+    const bad = await readFacts({ top, run: async (_, args) => {
+      if (args[0] === "status" && status === null) throw Error()
+      return args[0] === "status" ? status : ""
+    } })
+    assert.equal(matchesWork(bad, new Set(["x"])), false)
+  }
+})
 
 test("artifact recognizes specs and plans and derives top and slug", () => {
   assert.deepEqual(artifact("/w/a/docs/superpowers/specs/2026-11-20-session-titles-design.md"),
