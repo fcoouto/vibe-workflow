@@ -107,6 +107,15 @@ exactly as written, apart from the markers and the saved choice's place.
 - When saved off, label the first choice Leave it out (Current, Default).
 - When the project already has UI (HTML, template, CSS or frontend source files outside dependency folders), add to Context: Existing screens change only when touched; ask for a one-time foundation pass (Impeccable's layout and typeset across the UI, then a DESIGN.md refresh) as project work.
 
+### 8. Antigravity CLI
+
+- Header: Antigravity CLI
+- Question: Use Antigravity CLI on this machine?
+- Context: Vibe Workflow found agy, the Antigravity command-line tool. Enabling it lets Vibe Workflow list models, check sign-in and quota, and delegate tasks through it across all projects on this machine. This question does not check sign-in or enable it.
+- Choices:
+  - Leave it off (Recommended) — Keep Antigravity CLI off in Vibe Workflow.
+  - Show enable command — See the command to run after onboarding.
+
 ## Steps
 
 Before step 1, check where the session runs: `git rev-parse --path-format=absolute --absolute-git-dir --git-common-dir`.
@@ -121,7 +130,7 @@ not a git repository, needs no move.
 1. Call `vibe_workflow_onboard` with `{"v":1,"op":"preview"}`. If blocked, explain
    the fixed reason and stop. Otherwise, before question 1, write the opening line
    with the preview's `project` and `client`:
-   **Project: <project>. Client: <client>. Up to seven short questions.** Add that the
+    **Project: <project>. Client: <client>. Up to eight short questions.** Add that the
    choices are saved in this checkout's settings file, the preview's `path`.
    Say that onboarding sets up Impeccable and Vercel React Best Practices together
    in this checkout, with native permission, and leaves their files out of Git.
@@ -166,9 +175,23 @@ not a git repository, needs no move.
    If blocked, skip question 6, leave it unsaved and report
     **Security review: not saved.** followed by the fixed reason.
     Then preview `{"v":1,"op":"preview","feature":"creative_tim_ui"}` and ask
-    question 7. A missing choice defaults off. If the preview is blocked, skip
-    question 7, preserve any saved value, and report the fixed reason. If skipped,
-    do not include it in the saves.
+     question 7. A missing choice defaults off. If the preview is blocked, skip
+     question 7, preserve any saved value, and report the fixed reason. If skipped,
+     do not include it in the saves.
+
+    Then call `vibe_workflow_onboard` with `{"v":1,"op":"preview","feature":"agy_cli"}`.
+    Ask question 8 only when `enabled` is `false` and `installed` is `true`.
+    When disabled and not installed, skip it and say: Antigravity CLI was not found on PATH.
+    On a blocked preview, say the check was unavailable and continue.
+    When enabled, skip question 8. Check sign-in once only when `onboarded` is exactly `false` and `installed` is `true`.
+    If `onboarded` is `false` and the executable is missing, say: Antigravity CLI is enabled for all projects on this machine, but agy was not found on PATH.
+    If `onboarded` is `true` or `null`, skip the sign-in check and say: Antigravity CLI will stay enabled for all projects on this machine.
+
+    Keep the answer separate from project settings. On **Show enable command**, tell
+    the user to run `/vibe-agy-cli on` once onboarding finishes, both after Nothing to change and after settings are saved.
+    Skip this handoff if onboarding was cancelled or native file-edit permission was denied.
+    Never run the command on the user's behalf. **Leave it off** needs no action.
+
 7. Keep the `previous_*` values from the previews used to ask the questions.
    If an answer changes a proposal, preview that feature again with the selected
    booleans (`enabled`, `agent_merge` and `worktree_cleanup` for git workflow;
@@ -409,9 +432,22 @@ not a git repository, needs no move.
     If setup installed either partner, report the local paths. Only the project
     settings belong in the PR. A fresh checkout can install missing skills
     from their official sources through step 10.
-   Offer to open the pull request with `vibe-pull-requests`; do not merge unasked.
-   Finish with one line: **Run onboarding again to change them.**
+    Offer to open the pull request with `vibe-pull-requests`; do not merge unasked.
+    Finish with one line: **Run onboarding again to change them.**
 
 Install only what step 10 authorizes. Do not modify unrelated settings or ask about unshipped
 capabilities. When an enabled selector returns a fallback `notice`, show it,
 then continue without a recommendation, within the client's permissions.
+
+## Antigravity CLI sign-in
+
+For the first-onboarding check in step 6 or an explicit standalone sign-in
+check, call `vibe_workflow_onboard` with `{"v":1,"op":"inspect","feature":"agy_cli"}`.
+A standalone check skips the project onboarding steps and does not ask an opt-in
+question. Report the returned state in one line:
+
+- `off`: Antigravity CLI is off in Vibe Workflow. Sign-in was not checked.
+- `not_found`: Antigravity CLI is enabled, but agy was not found on PATH.
+- `signed_in`: Antigravity CLI is enabled and signed in.
+- `signed_out`: Antigravity CLI is enabled. Sign in to Antigravity CLI to use it.
+- `unknown` or blocked: Antigravity CLI sign-in could not be verified.

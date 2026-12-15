@@ -928,6 +928,13 @@ check independently, including cached routes and queued usage reads.
 Opt-out blocks new turns and resumes, not cleanup or already dispatched
 turns. It does not erase quota pauses or govern unrelated shell processes.
 
+Project onboarding can check for an executable on absolute `PATH` entries
+before opt-in, without starting `agy` or reading sign-in. Its AGY feature is
+read-only and points users to `/vibe-agy-cli on` when they ask to enable it.
+While permission is on, a first-onboarding or requested sign-in check uses the
+same bounded usage reader and returns only a readiness state, without storing
+quota or account proof. Repeat onboarding skips the probe.
+
 **Observed live on 12 December 2026** (`agy` 1.5.30):
 
 - `agy models` prints tab-separated `<id>\t<Name>` rows covering Gemini 4 and Claude models with
