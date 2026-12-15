@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
-import { classify } from "./pr-advice.js"
-import { artifact, branchOf, commonDir, defaultRun, matchesWork, readFacts, readPlanPaths } from "./session-facts.js"
+import { classify, titleAction } from "./pr-advice.js"
+import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 
 export const MARK = "\uFFFB"
@@ -350,6 +350,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!matchesWork(facts, paths) || !current(id, admitted) || attempts.get(id) !== attempt) return
     const branch = facts.branch === facts.base.replace(/^origin\//, "") ? null : facts.branch
     const entry = workEntry(top, info, branch)
+    if (attempt.proof?.branch === branch) entry.task.proof = attempt.proof
     attempt.task = entry.task
     keep(id, entry)
     await save(id, entry, admitted)
@@ -472,14 +473,35 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return { ...result }
   }
 
+  async function recordDelivery(id, top, action, admitted) {
+    const entry = sessions.get(id), task = entry?.task, batch = attempts.get(id)
+    if (entry?.silenced || retired.has(id) || (task ?? batch)?.top !== top) return
+    const head = await deliveryHead({ top, run })
+    if (!head || !current(id, admitted) || (action.head && action.head !== head.branch &&
+        !(action.kind === "push" && action.head === "HEAD"))) return
+    const { branch, repo, oid } = head
+    const old = (task ?? batch).proof
+    const proof = old?.repo === repo && old.branch === branch ? { ...old } : { branch, repo }
+    if (action.kind === "push" && action.head) proof.pushedOid = oid
+    if (action.kind === "pr_merge" && action.number) proof.mergedNumber = action.number
+    if (!task) { batch.proof = proof; return }
+    Object.assign(task, { remembered: branch, proof })
+    await save(id, entry, admitted)
+  }
+
   // At a push, PR create or PR merge the checkout still has its branch; after cleanup only this record can find the PR.
-  async function record(sessionID, admitted) {
+  async function record(sessionID, admitted, action, legacy) {
     if (!await on()) return
     const info = await read(sessionID)
     if (info.parentID || await owns(info) !== true) return
     await load(sessionID, admitted, info)
     const entry = sessions.get(sessionID), task = entry?.task
-    if (!current(sessionID, admitted) || !task || task.kind === "work" || entry.silenced) return
+    if (!current(sessionID, admitted) || entry?.silenced) return
+    if (!task || task.kind === "work") {
+      if (action && !action.dir) return recordDelivery(sessionID, here, action, admitted)
+      return
+    }
+    if (!legacy) return
     const branch = await branchOf({ top: task.top, run })
     if (!branch || task.remembered === branch || !current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     task.remembered = branch
@@ -923,9 +945,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         } else if (event.tool === "patch") {
           const added = patchArtifacts(metadata?.files)
           if (added) await enqueue(event.sessionID, (admitted) => route(event.sessionID, added.file, admitted, added.plan))
-        } else if (SHELLS.has(event.tool) && typeof input?.command === "string" &&
-          classify(input.command).some(({ kind }) => RECORDING.has(kind))) {
-          await enqueue(event.sessionID, (admitted) => record(event.sessionID, admitted))
+        } else if (SHELLS.has(event.tool) && typeof input?.command === "string") {
+          const legacy = classify(input.command).some(({ kind }) => RECORDING.has(kind))
+          const exits = [metadata?.exit, metadata?.exitCode, event.exitCode, event.metadata?.exit].filter(code => code !== undefined)
+          const action = exits.length && exits.every(code => code === 0) && !input.background && !metadata?.shellID &&
+            metadata?.status !== "running" && !input.workdir && !input.cwd && titleAction(input.command)
+          if (action || legacy) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, action, legacy))
         }
       } catch {}
     })

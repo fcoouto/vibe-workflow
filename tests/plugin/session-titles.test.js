@@ -44,7 +44,7 @@ const realSetTimeout = setTimeout
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((done) => realSetTimeout(done, 2)) }
 const gitStatus = (facts, args) => {
   const sep = args.includes("-z") ? "\0" : "\n"
-  return [`# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
+  return [`# branch.oid ${facts.oid ?? "a".repeat(40)}`, `# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
 }
 
 function pushable(signal) {
@@ -149,6 +149,8 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
     if (args[0] === "status") await facts.statusGate
+    if (args[0] === "remote") return facts.remote ?? "git@github.com:org/repo.git\n"
+    if (args[0] === "rev-parse" && args[1] === "HEAD") return facts.oid ?? "a".repeat(40)
     if (args[0] === "status") return gitStatus(facts, args)
     if (args.includes("--git-common-dir")) {
       const common = facts.common?.[options?.cwd]
@@ -2255,6 +2257,23 @@ test("the tool result is never modified", async (t) => {
 })
 
 const KEY = "session-titles/ses_1"
+
+const success = { result: { metadata: { exit: 0 } } }
+test("completed delivery does not mean exit zero, and push alone never starts work", async t => {
+  const h = await host(t)
+  const push = extra => h.shell("git push origin HEAD", "ses_1", extra)
+  await push(success)
+  assert.equal(h.storage.data.size, 0)
+  h.facts.changed = ["src/a.js"]
+  h.facts.upstream = false
+  await editWork(h)
+  for (const extra of [{}, { ...success, exitCode: 1 }, { result: { metadata: { exit: 0, shellID: "bg" } } },
+    { result: { metadata: { exit: 1 } } }]) await push(extra)
+  assert.equal(h.storage.data.get(KEY).task.remembered, null)
+  await push(success)
+  assert.deepEqual(h.storage.data.get(KEY).task.proof, { branch: "feat/x", repo: "org/repo", pushedOid: "a".repeat(40) })
+  assert.deepEqual(h.calls.update, [])
+})
 
 async function editWork(h, path = "src/a.js", messageID = "m", extra = {}) {
   await h.write(path, "ses_1", { tool: "edit", messageID, ...extra })

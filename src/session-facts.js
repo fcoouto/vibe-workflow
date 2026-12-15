@@ -66,6 +66,20 @@ export async function branchOf({ top, run = defaultRun }) {
   } catch { return null }
 }
 
+export async function deliveryHead({ top, run = defaultRun }) {
+  try {
+    const git = (...args) => run("git", args, { cwd: top, timeout: 2000 })
+    const remote = async (...flags) => {
+      const url = (await git("remote", "get-url", ...flags, "--all", "origin")).trim()
+      return /^(?:https:\/\/github\.com\/|(?:ssh:\/\/git@github\.com\/|git@github\.com:))([\w-]+\/[\w.-]+?)(?:\.git)?$/i.exec(url)?.[1].toLowerCase()
+    }
+    const [branch, oid, repo, push] = await Promise.all([branchOf({ top, run }), git("rev-parse", "HEAD"),
+      remote(), remote("--push")])
+    if (!branch || !repo || repo !== push || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid.trim())) return null
+    return { branch, repo, oid: oid.trim() }
+  } catch { return null }
+}
+
 // The shared git folder of a checkout: equal for a main checkout and its linked worktrees; null when unreadable.
 export async function commonDir({ top, run = defaultRun }) {
   try {

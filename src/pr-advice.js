@@ -77,7 +77,7 @@ function skipSubstitution(text, i) {
 }
 
 // A word keeps `quoted` (any quoted part) and `bare` (it began unquoted) so flags are never read from quoted text.
-function simpleCommands(text) {
+function simpleCommands(text, strict = false) {
   const commands = [[]]
   const pending = []
   let word = null, i = 0
@@ -89,15 +89,18 @@ function simpleCommands(text) {
   const split = () => { flush(); if (commands.at(-1).length) commands.push([]) }
   while (i < text.length) {
     const c = text[i]
+    if (strict && (SEPARATORS.has(c) || "\n\r$`<>\\#*?[]~".includes(c))) return []
     if (c === "\\") { open(true); word.text += text[i + 1] ?? ""; i += 2 }
     else if (c === "'") {
       open(true)
       const end = text.indexOf("'", i + 1)
+      if (strict && end < 0) return []
       word.text += text.slice(i + 1, end < 0 ? text.length : end)
       i = end < 0 ? text.length : end + 1
     } else if (c === '"') {
       open(true)
       const end = skipDouble(text, i + 1)
+      if (strict && (text[end - 1] !== '"' || /[$`\\]/.test(text.slice(i, end)))) return []
       word.text += text.slice(i + 1, Math.max(i + 1, end - 1))
       i = end
     } else if (c === "`") { open(true); i = skipBackticks(text, i + 1) }
@@ -148,6 +151,44 @@ function isPreview(words) {
     else if (PREVIEW_OPTIONS.has(words[index].text)) return true
   }
   return false
+}
+
+// Unlike advice, delivery needs proof that this one literal command ran.
+export function titleAction(command) {
+  const words = simpleCommands(command, true)[0]?.map(word => word.text)
+  if (!words) return null
+  if (words[0] === "rtk") words.shift()
+  if (words[0] === "git") {
+    let dir
+    words.shift()
+    if (words[0] === "-C") {
+      words.shift()
+      dir = words.shift()
+      if (!dir) return null
+    }
+    if (words.shift() !== "push") return null
+    const args = words.filter(word => !["-u", "--set-upstream", "--force-with-lease"].includes(word))
+    if (args.length > 2 || (args.length && args[0] !== "origin") ||
+        (args.length === 2 && !/^[\w][\w./-]*$/.test(args[1]))) return null
+    return { kind: "push", ...(dir && { dir }), ...(args[1] && { head: args[1] }) }
+  }
+  const [gh, pr, verb, ...args] = words
+  if (gh !== "gh" || pr !== "pr" || !["create", "merge", "ready"].includes(verb)) return null
+  const action = { kind: `pr_${verb}` }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (verb === "create") {
+      if (["--draft", "-d", "--fill", "--fill-first"].includes(arg)) continue
+      if (!VALUE_OPTIONS.has(arg) || ["--repo", "-R"].includes(arg) || ++i >= args.length) return null
+      if (arg === "--head" || arg === "-H") {
+        if (action.head || !args[i]) return null
+        action.head = args[i]
+      }
+    } else if (verb === "merge" && ["--merge", "--rebase", "--squash", "--delete-branch", "-m", "-r", "-s", "-d"].includes(arg)) continue
+    else if (!action.number && /^[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg))) action.number = Number(arg)
+    else return null
+  }
+  return action
 }
 
 export function classify(command) {

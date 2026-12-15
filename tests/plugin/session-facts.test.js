@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { artifact, branchOf, commonDir, declaredPaths, defaultRun, matchesWork, readFacts } from "../../src/session-facts.js"
+import { artifact, branchOf, commonDir, declaredPaths, defaultRun, deliveryHead, matchesWork, readFacts } from "../../src/session-facts.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" })
 const tmp = (t) => {
@@ -69,6 +69,15 @@ test("work paths require positive Git evidence even without a remote", async t =
     } })
     assert.equal(matchesWork(bad, new Set(["x"])), false)
   }
+})
+
+test("delivery head uses only an unambiguous canonical GitHub origin", async t => {
+  const { top } = setup(t)
+  git(top, "switch", "-qc", "feat/x")
+  git(top, "remote", "set-url", "origin", "https://github.com/Org/Repo.git")
+  assert.deepEqual(await deliveryHead({ top }), { repo: "org/repo", branch: "feat/x", oid: git(top, "rev-parse", "HEAD").trim() })
+  git(top, "remote", "set-url", "--push", "origin", "git@github.com:fork/repo")
+  assert.equal(await deliveryHead({ top }), null)
 })
 
 test("artifact recognizes specs and plans and derives top and slug", () => {
