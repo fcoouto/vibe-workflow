@@ -99,7 +99,13 @@ removing old product instructions does not waive its completion gates.
 
 Before merging changes to process shutdown, signals, file locking, permissions, path
 resolution or worktrees, run the affected tests on macOS. Test only reviewed, trusted
-revisions. Never connect a personal Mac as a runner for public pull requests.
+commits, including their scripts and tests. Never connect a personal Mac as a runner
+for public pull requests.
+
+Use a clean checkout pinned to the reviewed SHA, not a moving branch. For example,
+`git -c core.hooksPath=/dev/null worktree add --detach <new-directory> <reviewed-sha>`.
+In that checkout, confirm `git rev-parse HEAD` matches the reviewed SHA and
+`git status --porcelain` prints nothing before running tests.
 
 Check the Darwin shutdown fallback with Python 3.11. Require `ok`, not `skipped`:
 newer interpreters with `os.waitid` bypass this code.
