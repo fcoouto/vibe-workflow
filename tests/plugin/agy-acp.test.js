@@ -608,10 +608,16 @@ async function directHarness(t, beforeFinish) {
   const run = await noticeHarness(t, n => notices.push(n), c => calls.push(c), { rpc, children, fixture })
   const task = run.tools.get("task")
   assert.ok(task)
-  const call = async (input = {}, sessionID = "parent") => JSON.parse((await task.execute({
-    agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high", read_only: true,
-    prompt: "private task", ...input,
-  }, { sessionID, agent: "build" })).content)
+  const call = async (input = {}, sessionID = "parent") => {
+    const result = await task.execute({
+      agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high", read_only: true,
+      prompt: "private task", ...input,
+    }, { sessionID, agent: "build" })
+    const answer = JSON.parse(result.content)
+    // Desktop renders status: "completed" as another outcome instead of a launch.
+    assert.deepEqual(result.metadata, { runner: "agy_subagent", ...(answer.sessionID && { sessionID: answer.sessionID }) })
+    return answer
+  }
   return { run, task, call, children, notices, calls }
 }
 
@@ -640,6 +646,37 @@ test("direct Vibe task resumes only the verified turn and emits outcomes once", 
   assert.doesNotMatch(JSON.stringify(notices), /private|agy-ses-/)
 })
 
+test("direct Vibe task rejects ambiguous public labels and malformed fields before approval", async t => {
+  const { call, task, calls } = await directHarness(t)
+  for (const description of ["\u202e", "A\nB", "A\u0000B", "A\u2028B", "a".repeat(101)]) {
+    await assert.rejects(call({ description }), /invalid_request/)
+  }
+  for (const input of [{ model: " " }, { sessionID: " " }, { sessionID: 1 }]) {
+    await assert.rejects(call(input), /invalid_request/)
+  }
+  await assert.rejects(task.execute(null, { sessionID: "parent" }), /invalid_request/)
+  assert.deepEqual(calls, [])
+  assert.equal((await call({ description: "例".repeat(100) })).status, "completed")
+})
+
+test("direct Vibe task keeps ACP IDs out of setup errors", async t => {
+  const fixture = await fakeCommand(t)
+  await writeFile(fixture.command[2], FAKE_ACP.replace('elif method == "session/set_config_option":',
+    `elif method == "session/set_config_option":
+        send({"jsonrpc":"2.0","id":msg_id,"error":{"code":-32603}})
+        continue`))
+  const notices = []
+  const run = await noticeHarness(t, n => notices.push(n), undefined, { fixture })
+  await assert.rejects(run.tools.get("task").execute({
+    agent: "Vibe", description: "Check", prompt: "read", model: "agy-acp/gemini-4-neon#high",
+  }, { sessionID: "parent" }), error => {
+    assert.match(error.message, /agy_acp_error/)
+    assert.doesNotMatch(error.message, /session_id|agy-ses-/)
+    return true
+  })
+  assert.deepEqual(notices, [])
+})
+
 test("direct Vibe task respects consent, launch denial and missing Desktop", async t => {
   const notices = []
   let deny = true
@@ -654,7 +691,9 @@ test("direct Vibe task respects consent, launch denial and missing Desktop", asy
   await assert.rejects(call({ session_id: "foreign" }), /invalid_request/)
   await assert.rejects(call({ model: "invalid model" }), /invalid_model/)
   assert.deepEqual(notices, [])
-  const first = JSON.parse((await call()).content)
+  const result = await call()
+  assert.deepEqual(result.metadata, { runner: "agy_subagent" })
+  const first = JSON.parse(result.content)
   assert.equal(first.sessionID, undefined)
   assert.equal(notices.length, 1)
   assert.equal((await run({ session_id: first.session_id })).status, "completed")

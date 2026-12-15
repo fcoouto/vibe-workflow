@@ -1521,8 +1521,8 @@ const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call
   "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use Vibe Workflow's direct `task` " +
-  "(agent: Vibe) if available, else `agy_subagent`. Set read_only: true on either AGY tool for reviews or exploration. " +
+  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
+  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
   "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +

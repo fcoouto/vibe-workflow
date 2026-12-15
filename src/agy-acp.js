@@ -9,6 +9,11 @@ export const PROVIDER = "agy-acp"
 export const RUNNER = "agy_subagent"
 export const disabled = () => ({ status: "error", error: "agy_disabled", hint: "/vibe-agy-cli on" })
 
+export function agyLabel(value) {
+  if (typeof value !== "string") return ""
+  return [...value.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim()].slice(0, 100).join("")
+}
+
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 const ENV_ALLOWLIST = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR"]
 const MODELS_TIMEOUT_MS = 5000
@@ -814,9 +819,7 @@ export function createAgySubagent({
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
         }, promptTimeoutMs, signal, () => {
-          const label = typeof input.description === "string"
-            ? input.description.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim() : ""
-          session.description = [...label].slice(0, 100).join("") || session.description || "Delegated task"
+          session.description = agyLabel(input.description) || session.description || "Delegated task"
           // A legacy resume may dispatch while this turn's Desktop import is pending.
           const pending = Symbol()
           if (context.nativeLaunch) session.childID = pending

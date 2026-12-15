@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
+import { agyLabel, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
 import { createProjectSettings } from "./src/project.js"
@@ -63,8 +63,8 @@ const ROUTER_NOTE =
   "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use Vibe Workflow's direct `task` " +
-  "(agent: Vibe) if available, else `agy_subagent`. Set read_only: true on either AGY tool for reviews or exploration. " +
+  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
+  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
   "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
@@ -243,9 +243,9 @@ const { prompt, model, effort, read_only, cwd, description: label } = agySubagen
 const agyTaskInput = {
   ...agySubagentInput, required: ["agent", "description", "prompt", "model"],
   properties: {
-    prompt, model, effort, read_only, cwd,
+    prompt, model: { ...model, minLength: 1 }, effort, read_only, cwd,
     agent: { type: "string", enum: ["Vibe"] },
-    description: { ...label, minLength: 1, description: "Short public task label. Never include private details." },
+    description: { ...label, minLength: 1, description: "Short public task label on one line. Use single spaces. Never include private details." },
     sessionID: { type: "string", minLength: 1, description: "Latest sessionID returned by this Vibe task. Omit for a new task." },
   },
 }
@@ -275,7 +275,7 @@ const description = "When Smart Router is on, call smart_router_select before or
   "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
   Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " For runner `agy_subagent` pass model_ref to Vibe Workflow's direct `task` (agent: Vibe) if available, else `agy_subagent`; otherwise use `subagent`."
+  " For runner `agy_subagent` use direct `task` (agent: Vibe) only if its description identifies Vibe Workflow, else `agy_subagent`; otherwise use `subagent`."
 
 export default {
   id: "vibe-workflow",
@@ -871,15 +871,20 @@ export default {
     await ctx.tool.transform(editor => {
       const executeAgy = nativeLaunch => async (request, context = {}) => {
         const reject = answer => {
-          const content = JSON.stringify(answer)
           // A direct call rejected before dispatch must not leave a successful Started row.
-          if (nativeLaunch) throw new Error(content)
-          return { content }
+          if (nativeLaunch) {
+            const { status, error, hint, model_ref, work_started, stop_reason } = answer
+            throw new Error(JSON.stringify({ status, error, hint, model_ref, work_started, stop_reason }))
+          }
+          return { content: JSON.stringify(answer) }
         }
         if (closed) return reject(reloadingAgy)
         if (!agyEnabled()) return reject(agyDisabled())
-        if (nativeLaunch && (request.agent !== "Vibe" || "session_id" in request ||
-            typeof request.model !== "string" || typeof request.description !== "string" || !request.description.trim())) {
+        // Desktop uses the raw input for the launch, so it must match the public outcome label.
+        if (nativeLaunch && (request?.agent !== "Vibe" || "session_id" in request ||
+            typeof request.model !== "string" || !request.model.trim() ||
+            !request.description || request.description !== agyLabel(request.description) ||
+            (request.sessionID !== undefined && (typeof request.sessionID !== "string" || !request.sessionID.trim())))) {
           return reject({ status: "error", error: "invalid_request" })
         }
         const { sessionID, agent, messageID, id, signal } = context
