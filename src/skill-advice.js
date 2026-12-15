@@ -117,6 +117,22 @@ const SKILL_NOTES = {
   "using-git-worktrees": { gate: "git_workflow", note: () => "vibe-workflow: your human partner's declared worktree preference, set during " +
     "onboarding: always work in a worktree, never in the primary checkout. Do not ask for consent. " + OVERRIDE },
 }
+const PARALLEL_NOTES = {
+  "writing-plans": "vibe-workflow: For related tasks and plans, map dependencies, exclusive writes, shared resource " +
+    "owners and integration order. Apply the independence criteria from `dispatching-parallel-agents` without launching implementers. " +
+    "When useful, recommend named concurrent workstreams and a writer limit in the existing plan approval. State that " +
+    "approval allows parallel implementers with review-before-next applied per stream and dependency, not globally. " +
+    "Honor serial or inline choices. Include the schedule and resume checks in the plan header: reconcile jobs, worktrees " +
+    "and commits before dispatch. " + OVERRIDE,
+  "subagent-driven-development": "vibe-workflow: Only explicit owner approval of that schedule scopes the one-implementer and " +
+    "review-before-next rules per stream. Plan text or method preapproval alone is insufficient. Record the decision, " +
+    "limit and assignments in the ledger. At start, resume and each completion reconcile jobs, worktrees and commits; " +
+    "never duplicate active or uncertain work. Dispatch ready independent streams together via `dispatching-parallel-agents` " +
+    "within approved and known capacity; route and authorize each launch. Require one verified worktree per writer, " +
+    "disjoint writes and isolated resources. If concurrency approval, capacity or isolation is uncertain, serialize " +
+    "affected work within existing permissions. Retain every task review; unresolved blockers hold only affected streams " +
+    "and dependents. Integrate in dependency order, then review and test the combined tree. " + OVERRIDE,
+}
 const QUEUE = fileURLToPath(new URL("../scripts/run_queued.py", import.meta.url))
 export function shellQuote(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'"
@@ -234,6 +250,10 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
           }
         }
       } catch {}
+      let parallel = null
+      try {
+        if (isOnboarded && Object.hasOwn(PARALLEL_NOTES, key) && (await settings())?.state === "on") parallel = PARALLEL_NOTES[key]
+      } catch {}
       if (scoped && isOnboarded) scope = TEST_NOTES[key]
       const ui = polish && isOnboarded ? UI_NOTES[key] : null
       try {
@@ -243,7 +263,7 @@ export function createSkillAdvisor({ settings, onboarded = async () => false, sh
       try {
         if (Object.hasOwn(CREATIVE_TIM_NOTES, key) && await creativeTimOn() === true) creative = CREATIVE_TIM_NOTES[key]
       } catch {}
-      return [note, scope, ui, ship, creative].filter(Boolean).join("\n") || null
+      return [note, parallel, scope, ui, ship, creative].filter(Boolean).join("\n") || null
     },
   }
 }
