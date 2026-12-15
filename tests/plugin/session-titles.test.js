@@ -2255,6 +2255,74 @@ test("the tool result is never modified", async (t) => {
 })
 
 const KEY = "session-titles/ses_1"
+
+async function editWork(h, path = "src/a.js", messageID = "m", extra = {}) {
+  await h.write(path, "ses_1", { tool: "edit", messageID, ...extra })
+  h.push({ type: "session.step.ended", location: { directory: h.root },
+    data: { sessionID: "ses_1", assistantMessageID: messageID, files: [path] } })
+  await settle()
+}
+
+test("planless root survives restart, upgrades and respects manual opt-out", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  await editWork(h)
+  assert.equal(h.calls.update.length, 0)
+  assert.equal(h.storage.data.get(KEY).task.kind, "work")
+  assert.ok(!JSON.stringify(h.storage.data.get(KEY)).includes("src/a.js"))
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(h.calls.gh.length, 0)
+  const next = await host(t, h)
+  next.titles.set("ses_1", h.titles.get("ses_1"))
+  await next.write(SPEC)
+  await next.end()
+  assert.equal(next.storage.data.get(KEY).task.spec, join(h.root, SPEC))
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  next.titles.set("ses_1", "My topic")
+  await next.end()
+  const again = await host(t, next)
+  again.titles.set("ses_1", "My topic")
+  await editWork(again)
+  await again.end()
+  assert.equal(again.calls.update.length, 0)
+  await again.write(OTHER)
+  await again.end()
+  assert.equal(again.titles.get("ses_1"), compose("add cache", 1, true))
+})
+
+test("work verification batches later matches, ignores dirty bystanders and skips repeated activation", async t => {
+  const h = await host(t)
+  h.facts.changed = ["docs/fix.md"]
+  await editWork(h)
+  await editWork(h, "tests/a", "m2")
+  await editWork(h, "docs/fix.md", "m3", { tool: "write", input: { path: join(h.root, "docs/fix.md") } })
+  assert.equal(h.calls.status.length, 1)
+  h.titles.set("ses_1", "New session - 2026-11-20T10:11:12Z")
+  await h.end()
+  assert.equal(h.calls.status.length, 2)
+  assert.equal(h.titles.get("ses_1"), compose("Development", 2, true))
+  await editWork(h)
+  assert.equal(h.calls.status.length, 2)
+  h.facts.branch = "other"
+  await h.write(PLAN)
+  assert.equal(h.storage.data.get(KEY).task.plan, null)
+})
+
+test("a confirmed patch can show two early on a stable title and upgrade in its binding turn", async t => {
+  for (const title of ["Topic", compose("Topic", 5, false)]) {
+    const h = await host(t)
+    h.titles.set("ses_1", title)
+    if (title === "Topic") h.facts.finished.push("ses_1")
+    h.facts.changed = ["config"]
+    h.facts.branch = "main"
+    await editWork(h, "config", "patch", { tool: "patch", result: { metadata: { files: [added("config")] } } })
+    assert.equal(h.titles.get("ses_1"), compose("Topic", 2, false))
+    await h.write(PLAN)
+    assert.equal(h.storage.data.get(KEY).task.plan, join(h.root, PLAN))
+    assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  }
+})
 test("a binding survives a restart through plugin storage", async (t) => {
   const storage = memoryStorage()
   const first = await host(t, { storage })

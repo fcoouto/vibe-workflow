@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
 import { classify } from "./pr-advice.js"
-import { artifact, branchOf, commonDir, defaultRun, readFacts, readPlanPaths } from "./session-facts.js"
+import { artifact, branchOf, commonDir, defaultRun, matchesWork, readFacts, readPlanPaths } from "./session-facts.js"
+import { createEvidence, workPaths } from "./session-evidence.js"
 
 export const MARK = "\uFFFB"
 export const PREFIX = /^\uFFFB?[▰▱]{5} (?:WAITING · )?/
@@ -68,11 +69,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const shellGraces = new Map(), shellRoots = new Map(), shellStarts = new Map(), taskRevisions = new WeakMap()
   let taskRevision = 0
   const progress = new WeakMap(), planVersions = new WeakMap(), sentTitles = new WeakMap()
+  const evidence = createEvidence(), attempts = new Map(), retired = new Set()
   const where = ctx.location?.directory ?? null, storage = where ? ctx.storage : undefined
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
   let preference = { revision: 0, copies: 0 }, leave = () => {}
   const close = () => {
     controller.abort()
+    evidence.clear(); attempts.clear(); retired.clear()
     for (const id of shellGraces.keys()) cancelShellGrace(id)
     leave(); sessions.clear(); checked.clear(); saved.clear(); pending.clear(); shells.clear()
     shellStarts.clear(); shellRoots.clear(); exited.clear(); deleted.clear()
@@ -101,6 +104,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return next
   }
   function forget(sessionID) {
+    evidence.forget(sessionID)
+    attempts.delete(sessionID)
     cancelShellGrace(sessionID)
     sessions.delete(sessionID)
     checked.delete(sessionID)
@@ -170,13 +175,16 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return { instance: id, exists, branch, upstream, head, pr, declared, done, errors: errors.map(({ step, code }) => ({ step, code })) }
   }
   function restore(task) {
+    const work = task?.kind === "work"
     if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 4 ||
       typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan, task.remembered].every(text) ||
-      !(task.spec || task.plan) || !(task.seen === undefined || short(task.seen)) ||
+      (!work && !(task.spec || task.plan)) || !(task.seen === undefined || short(task.seen)) ||
+      (work && (!isAbsolute(task.top) || !finite(task.bound) || task.cells < 2 ||
+        (!task.plan && task.cells === 3))) ||
       !(task.bound === undefined || task.bound === null || finite(task.bound)) ||
       !(task.resetFrom === undefined || text(task.resetFrom))) return null
     const { top, spec, plan, remembered, cells, slug, fresh } = task
-    return { top, spec, plan, remembered, cells, slug, fresh, seen: task.seen ?? null, bound: task.bound ?? null,
+    return { top, spec, plan, remembered, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
       ...(task.resetFrom != null && { resetFrom: task.resetFrom }) }
   }
 
@@ -238,6 +246,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
 
   async function retire(sessionID, entry, admitted) {
     cancelShellGrace(sessionID)
+    retired.add(sessionID)
+    if (retired.size > MAX_SESSIONS) retired.delete(retired.values().next().value)
+    evidence.forget(sessionID)
+    attempts.delete(sessionID)
     entry.task = null
     await save(sessionID, entry, admitted)
     if (sessions.get(sessionID) === entry) {
@@ -310,6 +322,40 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }, before)
   }
 
+  function workEntry(top, info, branch) {
+    const title = info.title ?? "", topic = strip(title)
+    const stable = topic && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || title.startsWith(`${MARK}▰▰▰▰▰ `))
+    const task = { kind: "work", top, spec: null, plan: null, cells: 2, fresh: true,
+      slug: topic && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
+      bound: Date.now(), ...(stable && { resetFrom: title }) }
+    return { task, last: null, silenced: false, diag: null }
+  }
+
+  async function acceptWork(id, top, paths, admitted, final = false) {
+    if (retired.has(id) || sessions.has(id) || !await on()) return
+    const info = await read(id)
+    if (info.parentID || await owns(info) !== true) return
+    await load(id, admitted, info)
+    if (!current(id, admitted) || sessions.has(id)) return
+    const batch = attempts.get(id)
+    if (batch && !final) {
+      if (batch.top !== top) batch.mixed = true
+      else for (const path of paths) if (batch.paths.size < 128) batch.paths.add(path)
+      return
+    }
+    if (!batch && attempts.size >= MAX_SESSIONS) return
+    const attempt = batch ?? { top, paths: new Set(), admitted }
+    attempts.set(id, attempt)
+    const facts = await readFacts({ top, run, localOnly: true })
+    if (!matchesWork(facts, paths) || !current(id, admitted) || attempts.get(id) !== attempt) return
+    const branch = facts.branch === facts.base.replace(/^origin\//, "") ? null : facts.branch
+    const entry = workEntry(top, info, branch)
+    attempt.task = entry.task
+    keep(id, entry)
+    await save(id, entry, admitted)
+    if (!final && entry.task.resetFrom) enqueue(id, () => firstMeter(id, entry, admitted), admitted)
+  }
+
   async function bind(sessionID, path, directory, admitted, known, plan) {
     const absolute = resolve(directory, path), found = artifact(absolute)
     if (!found) return
@@ -325,7 +371,15 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       await sameRepository(held.top, top)
     if (!current(sessionID, admitted)) return
     let entry = sessions.get(sessionID), early = false
-    if (!held || (found.kind === "spec" && held.spec !== file)) {
+    const bare = held?.kind === "work" && !held.spec && !held.plan
+    const upgrade = bare && !entry.silenced && held.top === top && (held.seen
+      ? held.seen === await branchOf({ top, run }) : attempts.get(sessionID)?.task === held)
+    if (!current(sessionID, admitted)) return
+    if (upgrade) {
+      held[found.kind] = file
+      held.slug = found.slug
+    } else if (bare && found.kind === "plan") return
+    else if (!held || (found.kind === "spec" && held.spec !== file)) {
       cancelShellGrace(sessionID)
       const title = known.title ?? ""
       const ours = title.startsWith(MARK) && PREFIX.test(title)
@@ -356,8 +410,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
     if (await owns(info) !== true || !live() || !task.fresh || sentTitles.has(task) ||
         (info.title ?? "") !== task.resetFrom) return
-    const next = compose(task.slug, 1, pending.get(sessionID)?.size > 0)
-    if (next !== info.title) await updateTitle(sessionID, entry, next, 1)
+    const next = compose(task.slug, task.cells, pending.get(sessionID)?.size > 0)
+    if (next !== info.title) await updateTitle(sessionID, entry, next, task.cells)
     if (!live()) return
     sentTitles.delete(task)
     task.fresh = false
@@ -367,7 +421,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   }
 
   // A first meter written for this task whose bookkeeping was lost (a move or restart right after the write).
-  const firstMeterOf = (task, title) => [false, true].some((waiting) => title === compose(task.slug, 1, waiting))
+  const firstMeterOf = (task, title) => [false, true].some((waiting) => title === compose(task.slug, task.cells, waiting))
 
   async function sameRepository(a, b) {
     const [left, right] = await Promise.all([commonDir({ top: a, run }), commonDir({ top: b, run })])
@@ -425,7 +479,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (info.parentID || await owns(info) !== true) return
     await load(sessionID, admitted, info)
     const entry = sessions.get(sessionID), task = entry?.task
-    if (!current(sessionID, admitted) || !task || entry.silenced) return
+    if (!current(sessionID, admitted) || !task || task.kind === "work" || entry.silenced) return
     const branch = await branchOf({ top: task.top, run })
     if (!branch || task.remembered === branch || !current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     task.remembered = branch
@@ -798,10 +852,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const state = progress.get(task), version = planVersion(task)
     let diag = entry.diag, facts, proof
     const updates = {}
-    if (ended) {
+    if (ended && (task.kind !== "work" || task.plan)) {
       const { state, project = null, worktree_cleanup } = await gitWorkflow.inspect()
       facts = await readFacts({ top: task.top, plan: task.plan, remembered: task.remembered, seen: task.seen,
-        bound: task.bound, fallback: project ?? task.top, run })
+        bound: task.bound, fallback: project ?? task.top, localOnly: task.kind === "work", run })
       const clip = (value) => typeof value === "string" ? value.slice(0, 200) : null
       if (facts.head && facts.head === facts.branch) updates.remembered = facts.head
       // The branch seen here lets the PR be found once the checkout is removed or detached, even if it was never pushed
@@ -825,7 +879,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const reset = task.fresh && typeof task.resetFrom === "string"
     const renamed = reset && title !== task.resetFrom && !firstMeterOf(task, title)
     if (renamed || (entry.last !== null && !PREFIX.test(title))) {
-      if (cells === 5) await retire(sessionID, entry, admitted)
+      if (cells === 5 && task.kind !== "work") await retire(sessionID, entry, admitted)
       else {
         Object.assign(task, updates)
         entry.diag = diag
@@ -835,7 +889,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       return
     }
     const kept = strip(title)
-    const topic = !kept || DEFAULT_TITLE.test(kept) || reset ? task.slug : kept
+    const topic = !kept || DEFAULT_TITLE.test(kept) || (reset && task.kind !== "work") ? task.slug : kept
     const waiting = pending.get(sessionID)?.size > 0 ||
       (ended && !busy.children && !hasShell(sessionID) && !activeShellGrace(sessionID))
     const next = compose(topic, cells, cells < 5 && waiting)
@@ -863,6 +917,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         const input = event.input, metadata = event.result?.metadata
         if (SHELLS.has(event.tool) && typeof metadata?.shellID === "string" && metadata.status === "running" &&
             !shells.has(metadata.shellID)) track(metadata.shellID, event.sessionID)
+        if (!sessions.has(event.sessionID) && !retired.has(event.sessionID)) evidence.after(event, where)
         if (event.tool === "write") {
           if (typeof input?.path === "string" && ARTIFACT.test(input.path)) await enqueue(event.sessionID, (admitted) => route(event.sessionID, input.path, admitted))
         } else if (event.tool === "patch") {
@@ -906,14 +961,31 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           if (typeof sessionID !== "string") continue
           if (event.type === "session.deleted") { sessionDeleted(sessionID); continue }
           if (deleted.has(sessionID)) continue
-          if (event.type === STEP) stepProgress(event, sessionID)
+          if (event.type === STEP) {
+            stepProgress(event, sessionID)
+            const paths = evidence.take(event)
+            if (paths.length) enqueue(sessionID, async admitted => {
+              const { state, root } = await settings.inspect()
+              if (state !== "on" || !current(sessionID, admitted)) return
+              const selected = await workPaths(root ?? here, here, paths)
+              if (selected.size) await acceptWork(sessionID, root ?? here, selected, admitted)
+            })
+          }
           else if (event.type === "session.moved") forget(sessionID)
           else if (TURNS.includes(event.type)) {
             if (event.type === TURNS[0]) shellTurnStarted(sessionID).catch(() => {})
             // A blocking request cannot outlive its session's own turn boundary; this also drops a missed reply.
             pending.delete(sessionID)
             resetProgress(sessionID)
-            enqueue(sessionID, (admitted) => evaluate(sessionID, event.type !== TURNS[0], null, admitted))
+            evidence.forget(sessionID)
+            enqueue(sessionID, async admitted => {
+              const ended = event.type !== TURNS[0], batch = attempts.get(sessionID)
+              if (!ended) retired.delete(sessionID)
+              if (ended && batch?.paths.size && !batch.mixed && current(sessionID, batch.admitted))
+                await acceptWork(sessionID, batch.top, batch.paths, batch.admitted, true)
+              attempts.delete(sessionID)
+              await evaluate(sessionID, ended, null, admitted)
+            })
             if (event.type !== TURNS[0] && !sessions.has(sessionID)) wakeRoot(sessionID, event.created).catch(() => {})
           }
         }
@@ -923,6 +995,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   return { registered: true, close, preferenceSaved(enabled) {
     if (typeof enabled === "boolean" && !controller.signal.aborted) {
       preference.revision++
+      evidence.clear(); attempts.clear()
       if (!enabled) for (const id of shellGraces.keys()) cancelShellGrace(id)
     }
   } }
