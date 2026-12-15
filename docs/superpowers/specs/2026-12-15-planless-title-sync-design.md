@@ -1,6 +1,6 @@
 # Title Sync without a design or plan
 
-**Status:** Draft for review. Phases 1 and 2 only.
+**Status:** Approved 2026-12-16. Phases 1 and 2 only.
 
 ## What users see
 
@@ -31,7 +31,7 @@ TDD nor the review skill. This is evidence for choosing a trigger, not a coverag
 - **Skill or worktree activity:** cheap but misses direct edits and can label read-only work.
 - **Scan the checkout at every turn end:** sees other people's changes and costs Git
   processes even in discussions. A step snapshot alone can also include a whole rebase.
-- **Proposed: match the session's actions to changed paths.** Use already delivered
+- **Chosen: match the session's actions to changed paths.** Use already delivered
   events first. Keep a narrow delivery fallback for work that leaves no edit event.
   Prefer a missed update to crediting the wrong chat.
 
