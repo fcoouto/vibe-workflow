@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path"
 import { classify, titleAction } from "./pr-advice.js"
 import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
+import { createTitleSettings } from "./project.js"
 
 export const MARK = "\uFFFB"
 export const PREFIX = /^\uFFFB?[▰▱]{5} (?:WAITING · )?/
@@ -61,6 +62,7 @@ const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
+const OWNERS = Symbol.for("vibe-workflow.session-titles.owners.v1")
 
 function createdPull(result) {
   const content = result?.content
@@ -85,17 +87,28 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
   let preference = { revision: 0, copies: 0 }, leave = () => {}, source
   const registry = globalThis[PREFERENCES] ??= new Map()
+  const owners = globalThis[OWNERS] ??= new Map()
+  const ownerKey = dir => JSON.stringify([project, dir])
+  const boundaries = new Map()
+  let sequence = 0
+  function boundary(id) {
+    boundaries.delete(id)
+    boundaries.set(id, ++sequence)
+    if (boundaries.size > MAX_PARENTS) boundaries.delete(boundaries.keys().next().value)
+  }
   const revisionOf = () => `${preference.revision}:${registry.get(source)?.revision ?? 0}:${source ?? ""}`
   const close = () => {
     controller.abort()
+    if (owners.get(ownerKey(here)) === receiver) owners.delete(ownerKey(here))
     evidence.clear(); attempts.clear(); retired.clear()
     for (const id of shellGraces.keys()) cancelShellGrace(id)
     leave(); sessions.clear(); checked.clear(); saved.clear(); pending.clear(); shells.clear()
     shellStarts.clear(); shellRoots.clear(); exited.clear(); deleted.clear()
   }
   const unavailable = { registered: false, close, preferenceSaved: () => {} }
-  if (typeof ctx.tool?.hook !== "function" || typeof ctx.event?.subscribe !== "function") return unavailable
+  const receiver = { receive, settings }
   const here = where ? await realpath(where).catch(() => where) : null
+  if (typeof ctx.tool?.hook !== "function" || typeof ctx.event?.subscribe !== "function") return unavailable
   const on = async () => {
     if (controller.signal.aborted) return false
     const choice = await settings.inspect()
@@ -107,10 +120,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   // current folder owns it: it alone loads, writes and saves. A move makes every copy forget the session; a job whose
   // session was forgotten after it was queued (its generation changed) publishes and writes nothing.
   const generation = (sessionID) => generations.get(sessionID) ?? 0
-  const admit = (sessionID, revision = revisionOf()) => ({ generation: generation(sessionID), revision })
+  const admit = (sessionID, revision = revisionOf()) => ({ generation: generation(sessionID), revision, sequence })
   const current = (sessionID, admitted) => !controller.signal.aborted && !deleted.has(sessionID) &&
     generation(sessionID) === admitted.generation &&
-    revisionOf() === admitted.revision
+    revisionOf() === admitted.revision && (!admitted.live || admitted.live())
   const enqueue = (sessionID, job, admitted = admit(sessionID)) => {
     const grace = shellGraces.get(sessionID)
     if (grace) grace.queued++
@@ -122,6 +135,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return next
   }
   function forget(sessionID) {
+    boundary(sessionID)
     evidence.forget(sessionID)
     attempts.delete(sessionID)
     cancelShellGrace(sessionID)
@@ -270,6 +284,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   async function retire(sessionID, entry, admitted) {
     cancelShellGrace(sessionID)
     retired.add(sessionID)
+    boundary(sessionID)
     if (retired.size > MAX_SESSIONS) retired.delete(retired.values().next().value)
     evidence.forget(sessionID)
     attempts.delete(sessionID)
@@ -336,6 +351,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     // makes the bind do nothing, so stale root information can never write the old folder's record.
     const before = admit(root, admitted.revision)
     const rootInfo = await read(root)
+    if (project && await owns(rootInfo) === false) return forward(sessionID, here, { path, plan }, admitted)
     if (await owns(rootInfo) !== true || !current(root, before)) return
     // The root's title is read again on its own queue: a job ahead of this one may have changed it.
     await enqueue(root, async () => {
@@ -498,6 +514,60 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     return { ...result }
   }
 
+  // Only the source hook sees a completed tool. Hand off to the copy owning the
+  // root, never to the copy that merely happens to own the working checkout.
+  async function forward(id, cwd, evidence, admitted) {
+    if (!here || !await on() || !current(id, admitted)) return
+    const info = await read(id)
+    if (await owns(info) !== true) return
+    const root = info.parentID ? await rootOf(id) : id
+    if (!root || (boundaries.get(root) ?? 0) > admitted.sequence) return
+    const rootInfo = root === id ? info : await read(root)
+    const directory = rootInfo?.location?.directory
+    if (!directory || rootInfo.parentID) return
+    const owner = await owns(rootInfo) === true ? receiver : project && owners.get(ownerKey(await realpath(directory)))
+    if (!owner) return
+    const target = cwd === here ? here : await realpath(cwd)
+    const reader = target === here ? settings : owners.get(ownerKey(target))?.settings ?? createTitleSettings(target)
+    const choice = await reader.inspect()
+    if (choice.state !== "on") return
+    const top = choice.root ?? target
+    const revision = () => [registry.get(top)?.revision, registry.get(choice.source)?.revision].join(":")
+    const initial = revision()
+    const live = () => current(id, admitted) && (boundaries.get(root) ?? 0) <= admitted.sequence && revision() === initial
+    if (!live()) return
+    const check = async () => {
+      if (!live() || !await on() || await owns(await read(id)) !== true || await rootOf(id) !== root) return false
+      if (reader !== settings) {
+        const fresh = await reader.inspect()
+        if (fresh.state !== "on" || fresh.source !== choice.source) return false
+      }
+      return live()
+    }
+    return owner.receive(root, top, target, evidence, live, check, id === root, here)
+  }
+
+  async function receive(root, top, cwd, evidence, live, check, direct, origin) {
+    const admitted = { ...admit(root), live }
+    const job = async () => {
+      if (!current(root, admitted) || !await on() || !await check()) return
+      const info = await read(root)
+      if (info.parentID || await owns(info) !== true || !current(root, admitted)) return
+      await load(root, admitted, info)
+      const task = sessions.get(root)?.task
+      if (!evidence.path && (task?.top && task.top !== top || task && task.kind !== "work")) return
+      if (evidence.paths && task) return
+      if (top !== here && !await sameRepository(here, top)) return
+      if (origin !== here && origin !== top && !await sameRepository(here, origin)) return
+      if (!current(root, admitted)) return
+      if (evidence.path) return bind(root, evidence.path, cwd, admitted, info, evidence.plan)
+      if (evidence.action) return recordDelivery(root, top, evidence.action, admitted)
+      const selected = await workPaths(top, cwd, evidence.paths)
+      if (selected.size) await acceptWork(root, top, selected, admitted)
+    }
+    return direct ? job() : enqueue(root, job, admitted)
+  }
+
   async function recordDelivery(id, top, action, admitted) {
     const entry = sessions.get(id), task = entry?.task, batch = attempts.get(id)
     const target = task ?? entry?.creation ?? batch
@@ -527,12 +597,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   async function record(sessionID, admitted, action, legacy) {
     if (!await on()) return
     const info = await read(sessionID)
-    if (info.parentID || await owns(info) !== true) return
+    if (await owns(info) !== true) return
+    if (info.parentID) return action && forward(sessionID, action.cwd, { action }, admitted)
     await load(sessionID, admitted, info)
     const entry = sessions.get(sessionID), task = entry?.task
     if (!current(sessionID, admitted) || entry?.silenced) return
     if (!task || task.kind === "work") {
-      if (action && !action.dir) return recordDelivery(sessionID, here, action, admitted)
+      if (action) return forward(sessionID, action.cwd, { action }, admitted)
       return
     }
     if (!legacy) return
@@ -1004,8 +1075,11 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         } else if (SHELLS.has(event.tool) && typeof input?.command === "string") {
           const legacy = classify(input.command).some(({ kind }) => RECORDING.has(kind))
           const exits = [metadata?.exit, metadata?.exitCode, event.exitCode, event.metadata?.exit].filter(code => code !== undefined)
+          const dir = input.workdir ?? input.cwd ?? where
           const action = exits.length && exits.every(code => code === 0) && !input.background && !metadata?.shellID &&
-            metadata?.status !== "running" && !input.workdir && !input.cwd && titleAction(input.command)
+            metadata?.status !== "running" && typeof dir === "string" && dir && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
+            titleAction(input.command)
+          if (action) action.cwd = resolve(where, dir, action.dir ?? ".")
           if (action?.kind === "pr_create") action.created = createdPull(event.result)
           if (action || legacy) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, action, legacy))
         }
@@ -1032,6 +1106,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         if (--preference.copies === 0) registry.delete(preferenceRoot)
       }
     }
+    if (project && here) owners.set(ownerKey(here), receiver)
     ;(async () => {
       try {
         for await (const event of stream) {
@@ -1045,16 +1120,14 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           if (event.type === STEP) {
             stepProgress(event, sessionID)
             const paths = evidence.take(event)
-            if (paths.length) enqueue(sessionID, async admitted => {
-              const { state, root } = await settings.inspect()
-              if (state !== "on" || !current(sessionID, admitted)) return
-              const selected = await workPaths(root ?? here, here, paths)
-              if (selected.size) await acceptWork(sessionID, root ?? here, selected, admitted)
-            })
+            if (paths.length) enqueue(sessionID, admitted => forward(sessionID, here, { paths }, admitted))
           }
           else if (event.type === "session.moved") forget(sessionID)
           else if (TURNS.includes(event.type)) {
-            if (event.type === TURNS[0]) shellTurnStarted(sessionID).catch(() => {})
+            if (event.type === TURNS[0]) {
+              boundary(sessionID)
+              shellTurnStarted(sessionID).catch(() => {})
+            }
             // A blocking request cannot outlive its session's own turn boundary; this also drops a missed reply.
             pending.delete(sessionID)
             resetProgress(sessionID)

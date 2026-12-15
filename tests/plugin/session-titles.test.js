@@ -229,6 +229,9 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       event: { subscribe: ({ signal }) => (stream = pushable(signal)) },
     }
     const run = async (command, args, { cwd } = {}) => {
+      if (args[0] === "remote") return "https://github.com/org/repo.git"
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return "a".repeat(40)
+      if (args.includes("--show-toplevel")) return cwd
       if (command === "gh") {
         calls.gh++
         await facts.gate
@@ -256,8 +259,8 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
   const push = async (event) => { for (const copy of Object.values(copies)) copy.push(event); await settle() }
   const hookIn = async (copy, event) => { for (const [hookName, handler] of copy.hooks) if (hookName === "execute.after") await handler(event) }
   const hook = (event) => hookIn(Object.values(copies).find((c) => c.ctx.location.directory === sessionOf(event.sessionID).location), event)
-  return { dirs, copies, table, facts, storage, preference, push,
-    step: (sessionID, directory, files) => push({ type: "session.step.ended", location: { directory }, data: { sessionID, files } }),
+  return { dirs, copies, table, facts, storage, preference, push, hook,
+    step: (sessionID, directory, files, assistantMessageID) => push({ type: "session.step.ended", location: { directory }, data: { sessionID, files, assistantMessageID } }),
     session: (id, folder, more = {}) => table.set(id, { location: dirs[folder], ...more }),
     write: (path, id = "ses_1") => hook({ tool: "write", status: "completed", sessionID: id, input: { path } }),
     start: (id = "ses_1") => push({ type: "session.execution.started", data: { sessionID: id } }),
@@ -2278,6 +2281,68 @@ test("the tool result is never modified", async (t) => {
 const KEY = "session-titles/ses_1"
 
 const success = { result: { metadata: { exit: 0 } } }
+async function childEdit(w, folder = "wt", id = "child_1") {
+  w.session(id, folder, { parentID: "ses_1" })
+  await w.hook({ sessionID: id, tool: "edit", messageID: id, input: { path: "x" }, status: "completed" })
+  await w.step(id, w.dirs[folder], ["x"], id)
+}
+
+test("child work and delivery belong to one root across checkouts and moves", async t => {
+  for (const folder of ["main", "wt"]) {
+    const w = await world(t, { separateSettings: true })
+    w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
+    w.facts.changed = ["x"]
+    await childEdit(w, folder)
+    assert.equal(w.record().task.top, w.dirs[folder])
+    assert.equal(w.record("child_1"), undefined)
+    await w.hook({ tool: "shell", sessionID: "child_1", status: "completed", input: { command: "git push origin HEAD" }, ...success })
+    assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
+    await w.end()
+    assert.equal(w.copies.main.calls.update.length, 1)
+    assert.equal(w.copies.wt.calls.update.length, 0)
+    await w.move("ses_1", "wt")
+    await w.start()
+    assert.equal(w.title(), compose("Fix login flow", 2, false))
+    assert.equal(w.record().task.top, w.dirs[folder])
+  }
+})
+
+test("child edits fail closed across projects, disabled copies, missing owners and delayed moves", async t => {
+  for (const mode of ["foreign", "disabled", "missing", "different", "move"]) {
+    const w = await world(t, { separateSettings: true, projects: mode === "different" ? { wt: "other" } : {} })
+    w.facts.changed = ["x"]
+    w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: mode === "foreign" ? "other" : "shared" }
+    if (mode === "disabled") w.facts.inspect = name => ({ state: name === "wt" ? "off" : "on" })
+    if (mode === "missing") w.copies.main.registered.close()
+    let release
+    if (mode === "move") w.facts.getGate = new Promise(done => { release = done })
+    await childEdit(w)
+    if (release) { await w.move("ses_1", "wt"); release(); await settle() }
+    assert.equal(w.storage.data.size, 0, mode)
+  }
+})
+
+test("explicit delivery checkout must match bound work and permit tracking", async t => {
+  const w = await world(t, { separateSettings: true })
+  w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
+  w.facts.changed = ["x"]
+  await childEdit(w)
+  const shell = input => w.hook({ tool: "shell", sessionID: "ses_1", status: "completed", input, ...success })
+  const command = "git push origin HEAD"
+  await shell({ command })
+  await shell({ command: "cd ../wt && git push origin HEAD" })
+  assert.equal(w.record().task.proof, undefined)
+  await shell({ command, workdir: w.dirs.wt })
+  assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
+  await shell({ command: "gh pr merge 7 --merge", cwd: w.dirs.wt })
+  assert.equal(w.record().task.proof.mergedNumber, 7)
+  const before = w.copies.main.calls.status.length
+  await shell({ command: "git -C ../wt push origin HEAD" })
+  assert.equal(w.copies.main.calls.status.length, before + 1)
+  w.facts.inspect = name => ({ state: name === "wt" ? "off" : "on" })
+  await shell({ command: "git -C ../wt push origin HEAD" })
+  assert.equal(w.copies.main.calls.status.length, before + 1)
+})
 const pull = { state: "OPEN", number: 7, title: "change", headRefName: "feat/x", headRefOid: "a".repeat(40),
   url: "https://github.com/org/repo/pull/7", isCrossRepository: false }
 const created = (text = pull.url) => ({ result: { metadata: { exit: 0 }, content: [{ type: "text", text }] } })
