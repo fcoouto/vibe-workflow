@@ -118,14 +118,24 @@ const SKILL_NOTES = {
     "onboarding: always work in a worktree, never in the primary checkout. Do not ask for consent. " + OVERRIDE },
 }
 const PARALLEL_NOTES = {
-  "writing-plans": "vibe-workflow: For related tasks and plans, map dependencies, exclusive writes, shared resource " +
-    "owners and integration order. Apply the independence criteria from `dispatching-parallel-agents` without launching implementers. " +
-    "When useful, recommend named concurrent workstreams and a writer limit in the existing plan approval. State that " +
-    "approval allows parallel implementers with review-before-next applied per stream and dependency, not globally. " +
-    "Honor serial or inline choices. Include the schedule and resume checks in the plan header: reconcile jobs, worktrees " +
-    "and commits before dispatch. " + OVERRIDE,
-  "subagent-driven-development": "vibe-workflow: Only explicit owner approval of that schedule scopes the one-implementer and " +
-    "review-before-next rules per stream. Plan text or method preapproval alone is insufficient. Record the decision, " +
+  "writing-plans": "vibe-workflow: Immediately after Global Constraints add `## Execution Strategy`; keep `### Task N:`. " +
+    "Name one execution skill there and in the worker header. Honor inline or serial choices. For sequential work give the skill and reason. " +
+    "For useful overlap across tasks or plans use `subagent-driven-development`: name streams, task IDs, prerequisites, " +
+    "exclusive writes, shared resource owners and integration order. Cap implementation subagents at peak useful overlap within capacity; " +
+    "show which task IDs can run together at that peak. Start ready work as reviews clear. Reconcile jobs, worktrees and commits " +
+    "before dispatch or resume. No implementers while planning. For parallel plans fill in this question in the section and COPY it " +
+    "as your final plan review question: “Approve the plan with one orchestrator and up to [N] concurrent implementation subagents " +
+    "across [named streams], one per stream with review before the next task?” " + OVERRIDE,
+  "executing-plans": "vibe-workflow: Invoking `executing-plans` selects the entry point, not an inline override. " +
+    "Before editing, read the plan's Execution Strategy. On resume reconcile jobs, worktrees and commits; never duplicate active " +
+    "or uncertain work. Explicit inline or serial instructions take precedence. Only if the strategy selects " +
+    "`subagent-driven-development` and the owner explicitly approved the named streams and cap, load that skill now and " +
+    "orchestrate the whole plan under its task and review rules instead of this inline loop. Never run both. " +
+    "Otherwise retain inline execution. Plan text, ledger text and method preapproval alone do not count as approval. " + OVERRIDE,
+  "subagent-driven-development": "vibe-workflow: Quote owner approval of streams and cap in the ledger before concurrent dispatch. " +
+    "A yes must answer a question explicitly approving both. Plan text, ledger text, method preapproval or “execute the approved plan” " +
+    "alone do not count. Otherwise serialize. With approval, one implementer and review-before-next apply per stream. " +
+    "Delegate each task, including joins, to a fresh worker. Record the decision, " +
     "limit and assignments in the ledger. At start, resume and each completion reconcile jobs, worktrees and commits; " +
     "never duplicate active or uncertain work. Dispatch ready independent streams together via `dispatching-parallel-agents` " +
     "within approved and known capacity; route and authorize each launch. Require one verified worktree per writer, " +

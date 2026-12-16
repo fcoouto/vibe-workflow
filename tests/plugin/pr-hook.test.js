@@ -300,11 +300,16 @@ test("parallel planning and execution follow main's Git setting, not a linked wo
     const { skill } = await fixture(t, { settings: { enabled, agent_merge: false },
       worktree: { settings: { enabled: !enabled, agent_merge: false } } })
     const plan = await skill("superpowers:writing-plans")
+    const entry = await skill("superpowers:executing-plans")
     const execution = await skill("skills/subagent-driven-development")
     assert.match(plan, /pre-approved the execution method/)
-    assert.equal(plan.includes("named concurrent workstreams"), enabled)
+    assert.equal(plan.includes("## Execution Strategy"), enabled)
+    assert.equal(entry.includes("subagent-driven-development"), enabled)
+    assert.equal(entry.includes("Execution Strategy"), enabled)
+    assert.match(entry, /test runs sized to the change/)
+    assert.doesNotMatch(entry, /dispatching-parallel-agents/)
     assert.equal(execution.includes("one verified worktree per writer"), enabled)
-    assert.doesNotMatch(await skill("executing-plans"), /dispatching-parallel-agents/)
+    assert.equal(execution.includes("Quote owner approval"), enabled)
   }
 })
 

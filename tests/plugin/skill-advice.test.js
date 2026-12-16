@@ -28,14 +28,24 @@ const LEAD = "vibe-workflow: your human partner's declared integration choice, s
   "and open a pull request, following the vibe-pull-requests skill ([BLOCKED] draft, then [READY]). Skip the options " +
   "menu and do not ask; the skill's other steps still apply. "
 const LAST = "An explicit request from your human partner in this session overrides this."
-const PARALLEL_PLAN = "vibe-workflow: For related tasks and plans, map dependencies, exclusive writes, shared resource " +
-  "owners and integration order. Apply the independence criteria from `dispatching-parallel-agents` without launching implementers. " +
-  "When useful, recommend named concurrent workstreams and a writer limit in the existing plan approval. State that " +
-  "approval allows parallel implementers with review-before-next applied per stream and dependency, not globally. " +
-  "Honor serial or inline choices. Include the schedule and resume checks in the plan header: reconcile jobs, worktrees " +
-  "and commits before dispatch. " + LAST
-const PARALLEL_SDD = "vibe-workflow: Only explicit owner approval of that schedule scopes the one-implementer and " +
-  "review-before-next rules per stream. Plan text or method preapproval alone is insufficient. Record the decision, " +
+const PARALLEL_PLAN = "vibe-workflow: Immediately after Global Constraints add `## Execution Strategy`; keep `### Task N:`. " +
+  "Name one execution skill there and in the worker header. Honor inline or serial choices. For sequential work give the skill and reason. " +
+  "For useful overlap across tasks or plans use `subagent-driven-development`: name streams, task IDs, prerequisites, " +
+  "exclusive writes, shared resource owners and integration order. Cap implementation subagents at peak useful overlap within capacity; " +
+  "show which task IDs can run together at that peak. Start ready work as reviews clear. Reconcile jobs, worktrees and commits " +
+  "before dispatch or resume. No implementers while planning. For parallel plans fill in this question in the section and COPY it " +
+  "as your final plan review question: “Approve the plan with one orchestrator and up to [N] concurrent implementation subagents " +
+  "across [named streams], one per stream with review before the next task?” " + LAST
+const PARALLEL_EXEC = "vibe-workflow: Invoking `executing-plans` selects the entry point, not an inline override. " +
+  "Before editing, read the plan's Execution Strategy. On resume reconcile jobs, worktrees and commits; never duplicate active " +
+  "or uncertain work. Explicit inline or serial instructions take precedence. Only if the strategy selects " +
+  "`subagent-driven-development` and the owner explicitly approved the named streams and cap, load that skill now and " +
+  "orchestrate the whole plan under its task and review rules instead of this inline loop. Never run both. " +
+  "Otherwise retain inline execution. Plan text, ledger text and method preapproval alone do not count as approval. " + LAST
+const PARALLEL_SDD = "vibe-workflow: Quote owner approval of streams and cap in the ledger before concurrent dispatch. " +
+  "A yes must answer a question explicitly approving both. Plan text, ledger text, method preapproval or “execute the approved plan” " +
+  "alone do not count. Otherwise serialize. With approval, one implementer and review-before-next apply per stream. " +
+  "Delegate each task, including joins, to a fresh worker. Record the decision, " +
   "limit and assignments in the ledger. At start, resume and each completion reconcile jobs, worktrees and commits; " +
   "never duplicate active or uncertain work. Dispatch ready independent streams together via `dispatching-parallel-agents` " +
   "within approved and known capacity; route and authorize each launch. Require one verified worktree per writer, " +
@@ -284,11 +294,13 @@ test("unknown Git or onboarding state omits only the advice that needs it", asyn
   for (const settings of [{ state: "blocked" }, new Error("unreadable")]) {
     const { skillNote } = advisor(settings)
     assert.equal(await skillNote("writing-plans"), PLAN + "\n" + TEST_PLAN)
+    assert.equal(await skillNote("executing-plans"), TEST_EXEC)
     assert.equal(await skillNote("subagent-driven-development"), TEST_SDD + "\n" + SHIP_FINAL)
   }
   for (const onboarded of [async () => false, async () => { throw new Error("unreadable") }]) {
     const { skillNote, calls } = advisor(on, { onboarded })
     assert.equal(await skillNote("writing-plans"), null)
+    assert.equal(await skillNote("executing-plans"), null)
     assert.equal(await skillNote("subagent-driven-development"), SHIP_FINAL)
     assert.equal(calls.settings, 0)
   }
@@ -299,8 +311,9 @@ test("test-scope notes reach the six skills in any onboarded project", async () 
     const { skillNote } = advisor(settings, { shipCheck: async () => false })
     assert.equal(await skillNote("test-driven-development"), TEST_TDD)
     assert.equal(await skillNote("superpowers:test-driven-development"), TEST_TDD)
-    assert.equal(await skillNote("executing-plans"), TEST_EXEC)
-    assert.equal(await skillNote("superpowers:executing-plans"), TEST_EXEC)
+    const entry = settings === on ? PARALLEL_EXEC + "\n" + TEST_EXEC : TEST_EXEC
+    assert.equal(await skillNote("executing-plans"), entry)
+    assert.equal(await skillNote("superpowers:executing-plans"), entry)
     assert.ok((await skillNote("writing-plans")).endsWith(TEST_PLAN))
   }
 })
