@@ -309,7 +309,10 @@ test("parallel planning and execution follow main's Git setting, not a linked wo
     assert.match(entry, /test runs sized to the change/)
     assert.doesNotMatch(entry, /dispatching-parallel-agents/)
     assert.equal(execution.includes("one verified worktree per writer"), enabled)
-    assert.equal(execution.includes("Quote owner approval"), enabled)
+    for (const note of [entry, execution]) {
+      assert.equal(note.includes("in a user message for this plan"), enabled)
+      assert.equal(note.includes("“execute the approved plan” alone do not count"), enabled)
+    }
   }
 })
 
