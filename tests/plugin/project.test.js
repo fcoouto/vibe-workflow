@@ -503,6 +503,25 @@ async function linkedFixture(t, mainValue) {
 }
 const git3 = { git_workflow: { enabled: true, agent_merge: true, worktree_cleanup: false } }
 
+test("Title Sync inherits only missing settings, without writing or relying on invalid main settings", async t => {
+  const { createTitleSettings } = await import("../../src/project.js")
+  const titles = enabled => ({ version: 1, features: [{ session_titles: { enabled } }] })
+  const f = await linkedFixture(t, titles(true))
+  const settings = createTitleSettings(f.linked)
+  const { root, state, source } = await settings.inspect()
+  assert.deepEqual([root, state, source], [f.linked, "on", f.root])
+  await assert.rejects(stat(f.own), { code: "ENOENT" })
+  await f.write("{")
+  assert.equal((await settings.inspect()).state, "blocked")
+  await f.writeOwn(titles(false))
+  assert.equal((await settings.inspect()).state, "off")
+  await f.writeOwn(titles(true))
+  assert.equal((await settings.inspect()).source, f.linked)
+  await f.write(titles(true))
+  await writeFile(f.own, "{")
+  assert.equal((await settings.inspect()).state, "blocked")
+})
+
 test("worktree mode saves only the worktree file", async (t) => {
   const { saving, own, path, mainBytes } = await linkedFixture(t, { version: 1, features: [git3] })
   const before = await mainBytes()

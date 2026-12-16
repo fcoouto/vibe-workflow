@@ -561,10 +561,33 @@ The design is `docs/superpowers/specs/2026-11-23-onboarding-in-worktree-design.m
 tests only (fixture repositories with a linked worktree): the `worktree` option of
 `createProjectSettings` saves at the session's checkout root, previews from main's file overlaid
 with that root's own, and snapshots both files; git workflow reads stay at main; session titles read
-the checkout's own file. Not observed: the procedure's worktree check, `worktree_create` and
+the checkout's own choice and inherit from main only if missing. Not observed: the procedure's worktree check, `worktree_create` and
 `session.move` in a real session, and a real session started in the primary checkout. Nothing in code
 stops a primary-checkout session from saving in main; only the procedure does. The wiring of
 `sessionTitles` in `index.js` is pinned by a test that reads storage after a completed spec write.
+
+## Title Sync without a plan
+
+An eligible `edit`, `write` or structured patch result must match the same session,
+assistant message, directory and step file. A matching local status or merge-base
+change starts the root at two cells. A turn gets one early check and one retry on
+later matches. The plugin does not poll, scan chat history or check GitHub for a
+planless edit alone. `session-titles.test.js` counts status, PR and title calls.
+Only the root owner saves the binding. Moving a session invalidates pending evidence.
+
+An exact creation result or a unique open PR matching an explicit push to the
+same GitHub origin can pin delivery. Branch names alone cannot. Compound commands,
+unknown exits, ambiguous remotes and forks do not qualify. Only a pinned or otherwise
+verified PR and the existing cleanup rules can finish the meter.
+
+Both CLI entry points use `beginRun` for one validated invocation. A runner can
+report completed edits or structured delivery with exit zero. The ACP adapter
+handles edits only: an allowed `session/request_permission` supplies an unambiguous
+path, and a `tool_call` or `tool_call_update` must report `completed` for the same
+`toolCallId`. A changed path invalidates the match. The adapter flushes before
+release, without waiting for a host snapshot. Missing IDs or paths, text summaries
+and shell updates do not count. The tests use a fake transport and a second fake
+runner. Live ACP payload coverage and structured shell exits remain unverified.
 
 ## Smart Router automatic selection: what is known
 

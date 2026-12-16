@@ -1,6 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { classify, createAdvisor } from "../../src/pr-advice.js"
+import { classify, createAdvisor, titleAction } from "../../src/pr-advice.js"
+
+test("title actions accept a single foreground command only", () => {
+  for (const command of ["false && gh pr merge 3 || true", "gh pr create &", "gh pr create; true",
+    "git push -n origin HEAD", "rtk git push origin HEAD:other", "git push --all", "git push origin $(branch)",
+    "gh pr ready 3 --undo", "gh pr create -R remote", "gh pr create '--dry-run'", "gh pr merge --auto",
+    "gh pr merge 2 3", "GH_REPO=x gh pr create", "gh pr create --help", "gh pr create >log", "git -C $dir push"])
+    assert.equal(titleAction(command), null, command)
+  assert.deepEqual(titleAction("gh pr ready 3"), { kind: "pr_ready", number: 3 })
+  assert.equal(titleAction("rtk gh pr create -t 'A & B' --body-file note --draft").kind, "pr_create")
+  assert.deepEqual(titleAction("git -C '../tree x' push -u origin HEAD"), { kind: "push", dir: "../tree x", head: "HEAD" })
+})
 
 const on = { state: "on", agent_merge: false }
 const SHIP_PR = "vibe-workflow: before this pull request is reviewed or merged, its Security section must cover the " +

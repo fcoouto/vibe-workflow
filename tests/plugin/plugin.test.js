@@ -244,7 +244,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
     "src/agent-sessions.js", "src/agent-desktop.cjs", "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -2105,6 +2105,7 @@ async function titlesReadStorage(t, { own, main }) {
   const linked = join(root, "linked")
   git("worktree", "add", "-q", "--detach", linked)
   for (const [dir, enabled] of [[root, main], [linked, own]]) {
+    if (enabled === undefined) continue
     await mkdir(join(dir, ".vibe-workflow"), { recursive: true })
     await writeFile(join(dir, ".vibe-workflow", "settings.json"), JSON.stringify({ version: 1, features: [{ session_titles: { enabled } }] }))
   }
@@ -2123,6 +2124,8 @@ async function titlesReadStorage(t, { own, main }) {
 }
 
 test("session titles follow the checkout's own file, not main's", async (t) => {
+  assert.ok((await titlesReadStorage(t, { main: true })).length > 0)
+  assert.equal((await titlesReadStorage(t, {})).length, 0)
   assert.ok((await titlesReadStorage(t, { own: true, main: false })).length > 0)
   assert.equal((await titlesReadStorage(t, { own: false, main: true })).length, 0)
 })

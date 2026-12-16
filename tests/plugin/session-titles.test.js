@@ -27,6 +27,7 @@ test("cellsFor takes the highest fact that holds", () => {
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" } }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true }), 4)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false }), 5)
+  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false, gone: false }), 4)
   assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, primary: true }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "[SUPERSEDED] x" }, cleanupOn: true }), 5)
   assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "x" } }), 4)
@@ -44,7 +45,7 @@ const realSetTimeout = setTimeout
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((done) => realSetTimeout(done, 2)) }
 const gitStatus = (facts, args) => {
   const sep = args.includes("-z") ? "\0" : "\n"
-  return [`# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
+  return [`# branch.oid ${facts.oid ?? "a".repeat(40)}`, `# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
 }
 
 function pushable(signal) {
@@ -146,9 +147,12 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     if (facts.fail) throw Error("run")
     if (command === "gh") {
       await facts.gate
+      if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
     if (args[0] === "status") await facts.statusGate
+    if (args[0] === "remote") return facts.remote ?? "git@github.com:org/repo.git\n"
+    if (args[0] === "rev-parse" && args[1] === "HEAD") return facts.oid ?? "a".repeat(40)
     if (args[0] === "status") return gitStatus(facts, args)
     if (args.includes("--git-common-dir")) {
       const common = facts.common?.[options?.cwd]
@@ -180,7 +184,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
 
 // Two or more plugin copies, one per folder, as OpenCode runs them: one shared storage and session table, every copy
 // receives every event, and a tool hook runs only in the copy for the session's current folder.
-async function world(t, { folders = ["main", "wt"], project = "p1", projects = {}, separateSettings = false,
+async function world(t, { folders = ["main", "wt"], project = "p1", projects = {}, separateSettings = false, inherit = false,
   started = Date.now() - 60 * 60 * 1000 } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "session-world-")))
   t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -225,6 +229,9 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       event: { subscribe: ({ signal }) => (stream = pushable(signal)) },
     }
     const run = async (command, args, { cwd } = {}) => {
+      if (args[0] === "remote") return "https://github.com/org/repo.git"
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return "a".repeat(40)
+      if (args.includes("--show-toplevel")) return cwd
       if (command === "gh") {
         calls.gh++
         await facts.gate
@@ -244,7 +251,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
     }
     const root = separateSettings || (projects[name] && projects[name] !== project) ? dirs[name] : dirs[folders[0]]
     const registered = await registerSessionTitles(ctx, { run, started,
-      settings: { inspect: async () => ({ root, ...(facts.inspect?.() ?? preference) }) },
+      settings: { inspect: async () => ({ root, source: inherit ? dirs.main : root, ...(facts.inspect?.(name) ?? preference) }) },
       gitWorkflow: { inspect: async () => ({ state: "on", project: dirs[folders[0]], worktree_cleanup: false }) } })
     t.after(() => registered.close())
     copies[name] = { ctx, calls, hooks, registered, push: (event) => stream.push(event) }
@@ -252,8 +259,8 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
   const push = async (event) => { for (const copy of Object.values(copies)) copy.push(event); await settle() }
   const hookIn = async (copy, event) => { for (const [hookName, handler] of copy.hooks) if (hookName === "execute.after") await handler(event) }
   const hook = (event) => hookIn(Object.values(copies).find((c) => c.ctx.location.directory === sessionOf(event.sessionID).location), event)
-  return { dirs, copies, table, facts, storage, preference, push,
-    step: (sessionID, directory, files) => push({ type: "session.step.ended", location: { directory }, data: { sessionID, files } }),
+  return { dirs, copies, table, facts, storage, preference, push, hook,
+    step: (sessionID, directory, files, assistantMessageID) => push({ type: "session.step.ended", location: { directory }, data: { sessionID, files, assistantMessageID } }),
     session: (id, folder, more = {}) => table.set(id, { location: dirs[folder], ...more }),
     write: (path, id = "ses_1") => hook({ tool: "write", status: "completed", sessionID: id, input: { path } }),
     start: (id = "ses_1") => push({ type: "session.execution.started", data: { sessionID: id } }),
@@ -624,6 +631,23 @@ test("a sent replacement title is not mistaken for a user rename after off-on", 
   await w.start()
   assert.equal(w.title(), "￻▰▱▱▱▱ add cache")
   assert.equal(w.record().silenced, false)
+})
+
+test("an inherited preference change fences queued titles; local overrides stay independent", async t => {
+  for (const mode of ["inherited", "local", "switch"]) {
+    const w = await world(t, { separateSettings: true, inherit: mode !== "local" })
+    seed(w, "ses_1", "wt")
+    w.facts.changed = ["src/app.js"]
+    let release
+    w.facts.gate = new Promise(done => { release = done })
+    await w.end()
+    assert.equal(w.copies.wt.calls.gh, 1)
+    if (mode === "switch") w.facts.inspect = () => ({ source: w.dirs.wt, state: "on" })
+    else w.copies.main.registered.preferenceSaved(false)
+    release()
+    await settle()
+    assert.equal(w.copies.wt.calls.update.length, Number(mode === "local"), mode)
+  }
 })
 
 test("preference publication for a different project does not cancel a pending title", async (t) => {
@@ -2255,6 +2279,293 @@ test("the tool result is never modified", async (t) => {
 })
 
 const KEY = "session-titles/ses_1"
+
+const success = { result: { metadata: { exit: 0 } } }
+async function childEdit(w, folder = "wt", id = "child_1") {
+  w.session(id, folder, { parentID: "ses_1" })
+  await w.hook({ sessionID: id, tool: "edit", messageID: id, input: { path: "x" }, status: "completed" })
+  await w.step(id, w.dirs[folder], ["x"], id)
+}
+
+test("child work and delivery belong to one root across checkouts and moves", async t => {
+  for (const folder of ["main", "wt"]) {
+    const w = await world(t, { separateSettings: true })
+    w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
+    w.facts.changed = ["x"]
+    await childEdit(w, folder)
+    assert.equal(w.record().task.top, w.dirs[folder])
+    assert.equal(w.record("child_1"), undefined)
+    await w.hook({ tool: "shell", sessionID: "child_1", status: "completed", input: { command: "git push origin HEAD" }, ...success })
+    assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
+    await w.end()
+    assert.equal(w.copies.main.calls.update.length, 1)
+    assert.equal(w.copies.wt.calls.update.length, 0)
+    await w.move("ses_1", "wt")
+    await w.start()
+    assert.equal(w.title(), compose("Fix login flow", 2, false))
+    assert.equal(w.record().task.top, w.dirs[folder])
+  }
+})
+
+test("child edits fail closed across projects, disabled copies, missing owners and delayed moves", async t => {
+  for (const mode of ["foreign", "disabled", "missing", "different", "move"]) {
+    const w = await world(t, { separateSettings: true, projects: mode === "different" ? { wt: "other" } : {} })
+    w.facts.changed = ["x"]
+    w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: mode === "foreign" ? "other" : "shared" }
+    if (mode === "disabled") w.facts.inspect = name => ({ state: name === "wt" ? "off" : "on" })
+    if (mode === "missing") w.copies.main.registered.close()
+    let release
+    if (mode === "move") w.facts.getGate = new Promise(done => { release = done })
+    await childEdit(w)
+    if (release) { await w.move("ses_1", "wt"); release(); await settle() }
+    assert.equal(w.storage.data.size, 0, mode)
+  }
+})
+
+test("explicit delivery checkout must match bound work and permit tracking", async t => {
+  const w = await world(t, { separateSettings: true })
+  w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
+  w.facts.changed = ["x"]
+  await childEdit(w)
+  const shell = input => w.hook({ tool: "shell", sessionID: "ses_1", status: "completed", input, ...success })
+  const command = "git push origin HEAD"
+  await shell({ command })
+  await shell({ command: "cd ../wt && git push origin HEAD" })
+  assert.equal(w.record().task.proof, undefined)
+  await shell({ command, workdir: w.dirs.wt })
+  assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
+  await shell({ command: "gh pr merge 7 --merge", cwd: w.dirs.wt })
+  assert.equal(w.record().task.proof.mergedNumber, 7)
+  const before = w.copies.main.calls.status.length
+  await shell({ command: "git -C ../wt push origin HEAD" })
+  assert.equal(w.copies.main.calls.status.length, before + 1)
+  w.facts.inspect = name => ({ state: name === "wt" ? "off" : "on" })
+  await shell({ command: "git -C ../wt push origin HEAD" })
+  assert.equal(w.copies.main.calls.status.length, before + 1)
+})
+const pull = { state: "OPEN", number: 7, title: "change", headRefName: "feat/x", headRefOid: "a".repeat(40),
+  url: "https://github.com/org/repo/pull/7", isCrossRepository: false }
+const created = (text = pull.url) => ({ result: { metadata: { exit: 0 }, content: [{ type: "text", text }] } })
+
+const fakeRunner = (h, readOnly = false) => h.registered.beginRun({ sessionID: "ses_1", cwd: h.root, readOnly })
+
+test("runner edits need no snapshot, deduplicate echoes and expire per invocation", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  const first = fakeRunner(h), second = fakeRunner(h)
+  first.edit("id", [])
+  first.edit("id2", ["/elsewhere"])
+  await first.finish()
+  first.edit("late", ["src/a.js"])
+  await first.finish()
+  assert.equal(h.calls.status.length, 0)
+  second.edit("id", ["src/a.js"])
+  second.edit("id", ["src/a.js"])
+  await second.finish()
+  assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  await editWork(h)
+  assert.equal(h.calls.status.length, 1)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+})
+
+test("a stale child step cannot restart a retired meter in a new root turn", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  const late = h.registered.beginRun({ sessionID: "child_1", cwd: h.root, readOnly: false })
+  late.edit("e", ["src/a.js"])
+  await h.write("src/a.js", "child_1", { messageID: "late" })
+  await h.shell("gh pr create", "ses_1", created())
+  h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+  await h.end()
+  await h.start()
+  await late.finish()
+  h.push({ type: "session.step.ended", location: { directory: h.root },
+    data: { sessionID: "child_1", assistantMessageID: "late", files: ["src/a.js"] } })
+  await settle()
+  assert.equal(h.storage.data.size, 0)
+})
+
+test("blank work titles use a fallback until the first matching artifact supplies a topic", async t => {
+  for (const [title, expected] of [["  \n ", "fix auth"], ["Development", "Development"]]) {
+    const h = await host(t)
+    h.titles.set("ses_1", title)
+    h.facts.changed = ["src/a.js"]
+    await editWork(h)
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), compose("Development", 2, true))
+    await h.write(SPEC)
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), compose(expected, 2, true))
+  }
+})
+
+test("runner cannot publish after a move, new turn, disable or shutdown", async t => {
+  for (const mode of ["move", "new", "disable", "shutdown", "read"]) {
+    const h = await host(t)
+    h.facts.changed = ["src/a.js"]
+    const run = fakeRunner(h, mode === "read")
+    run?.edit("edit", ["src/a.js"])
+    if (mode === "move") await h.emit("session.moved")
+    if (mode === "new") await h.start()
+    if (mode === "disable") h.registered.preferenceSaved(false)
+    if (mode === "shutdown") h.registered.close()
+    await run?.finish()
+    assert.equal(h.storage.data.size, 0, mode)
+  }
+})
+
+test("runner delivery uses the same verified PR path and requires zero exit", async t => {
+  const h = await host(t)
+  h.facts.byNumber = { 7: pull }
+  const run = fakeRunner(h)
+  const action = { kind: "pr_create", created: { repo: "org/repo", number: 7 } }
+  await run.delivery("a", action, 1)
+  await run.delivery("b", action)
+  assert.equal(h.calls.status.length, 0)
+  await run.delivery("c", action, 0)
+  await run.finish()
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("planless create, merge and remove in one turn requires verified creation", async t => {
+  for (const url of [pull.url, pull.url.replace("org", "other"), `${pull.url}\n${pull.url}`]) {
+    const h = await host(t, { cleanup: true, project: tmpdir() })
+    h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+    await h.shell("gh pr create --draft", "ses_1", created(url))
+    assert.deepEqual(h.calls.update, [])
+    await h.shell("gh pr merge 7 --merge", "ses_1", success)
+    rmSync(h.root, { recursive: true })
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), url === pull.url ? compose("Fix login flow", 5, false) : undefined)
+    assert.equal(h.storage.data.size, 0)
+    if (url === pull.url) assert.deepEqual(h.calls.gh, [tmpdir()])
+  }
+})
+
+test("work pin survives upgrade and restart; manual removal wins over delivery", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  await editWork(h)
+  await h.shell("git push origin HEAD", "ses_1", success)
+  await h.write(PLAN)
+  h.facts.prs["feat/x"] = [{ ...pull, state: "MERGED" }]
+  await h.end()
+  assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  h.facts.prs["feat/x"] = [pull]
+  h.facts.oid = "b".repeat(40)
+  await h.end()
+  assert.equal(h.storage.data.get(KEY).task.proof.pinnedNumber, 7)
+  const next = await host(t, h)
+  next.titles.set("ses_1", "Manual")
+  next.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+  await next.end()
+  assert.equal(next.storage.data.get(KEY).silenced, true)
+  await editWork(next)
+  assert.equal(next.titles.get("ses_1"), "Manual")
+})
+
+test("creation fallback waits for cleanup, then fences late edits until another turn", async t => {
+  const h = await host(t)
+  await h.shell("gh pr create", "ses_1", created())
+  assert.equal(h.storage.data.get(KEY).task, null)
+  const next = await host(t, h)
+  next.facts.byNumber = { 7: pull }
+  await next.end()
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, true))
+  next.facts.byNumber[7] = { ...pull, state: "CLOSED", title: "[SUPERSEDED] newer" }
+  await next.end()
+  next.facts.changed = ["src/a.js"]
+  await editWork(next)
+  assert.equal(next.storage.data.size, 0)
+  await next.start()
+  await editWork(next)
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 2, false))
+})
+test("completed delivery does not mean exit zero, and push alone never starts work", async t => {
+  const h = await host(t)
+  const push = extra => h.shell("git push origin HEAD", "ses_1", extra)
+  await push(success)
+  assert.equal(h.storage.data.size, 0)
+  h.facts.changed = ["src/a.js"]
+  h.facts.upstream = false
+  await editWork(h)
+  for (const extra of [{}, { ...success, exitCode: 1 }, { result: { metadata: { exit: 0, shellID: "bg" } } },
+    { result: { metadata: { exit: 1 } } }]) await push(extra)
+  assert.equal(h.storage.data.get(KEY).task.remembered, null)
+  await push(success)
+  assert.deepEqual(h.storage.data.get(KEY).task.proof, { branch: "feat/x", repo: "org/repo", pushedOid: "a".repeat(40) })
+  assert.deepEqual(h.calls.update, [])
+})
+
+async function editWork(h, path = "src/a.js", messageID = "m", extra = {}) {
+  await h.write(path, "ses_1", { tool: "edit", messageID, ...extra })
+  h.push({ type: "session.step.ended", location: { directory: h.root },
+    data: { sessionID: "ses_1", assistantMessageID: messageID, files: [path] } })
+  await settle()
+}
+
+test("planless root survives restart, upgrades and respects manual opt-out", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  await editWork(h)
+  assert.equal(h.calls.update.length, 0)
+  assert.equal(h.storage.data.get(KEY).task.kind, "work")
+  assert.ok(!JSON.stringify(h.storage.data.get(KEY)).includes("src/a.js"))
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(h.calls.gh.length, 0)
+  const next = await host(t, h)
+  next.titles.set("ses_1", h.titles.get("ses_1"))
+  await next.write(SPEC)
+  await next.end()
+  assert.equal(next.storage.data.get(KEY).task.spec, join(h.root, SPEC))
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  next.titles.set("ses_1", "My topic")
+  await next.end()
+  const again = await host(t, next)
+  again.titles.set("ses_1", "My topic")
+  await editWork(again)
+  await again.end()
+  assert.equal(again.calls.update.length, 0)
+  await again.write(OTHER)
+  await again.end()
+  assert.equal(again.titles.get("ses_1"), compose("add cache", 1, true))
+})
+
+test("work verification batches later matches, ignores dirty bystanders and skips repeated activation", async t => {
+  const h = await host(t)
+  h.facts.changed = ["docs/fix.md"]
+  await editWork(h)
+  await editWork(h, "tests/a", "m2")
+  await editWork(h, "docs/fix.md", "m3", { tool: "write", input: { path: join(h.root, "docs/fix.md") } })
+  assert.equal(h.calls.status.length, 1)
+  h.titles.set("ses_1", "New session - 2026-11-20T10:11:12Z")
+  await h.end()
+  assert.equal(h.calls.status.length, 2)
+  assert.equal(h.titles.get("ses_1"), compose("Development", 2, true))
+  await editWork(h)
+  assert.equal(h.calls.status.length, 2)
+  h.facts.branch = "other"
+  await h.write(PLAN)
+  assert.equal(h.storage.data.get(KEY).task.plan, null)
+})
+
+test("a confirmed patch can show two early on a stable title and upgrade in its binding turn", async t => {
+  for (const title of ["Topic", compose("Topic", 5, false)]) {
+    const h = await host(t)
+    h.titles.set("ses_1", title)
+    if (title === "Topic") h.facts.finished.push("ses_1")
+    h.facts.changed = ["config"]
+    h.facts.branch = "main"
+    await editWork(h, "config", "patch", { tool: "patch", result: { metadata: { files: [added("config")] } } })
+    assert.equal(h.titles.get("ses_1"), compose("Topic", 2, false))
+    await h.write(PLAN)
+    assert.equal(h.storage.data.get(KEY).task.plan, join(h.root, PLAN))
+    assert.equal(h.storage.data.get(KEY).task.cells, 2)
+  }
+})
 test("a binding survives a restart through plugin storage", async (t) => {
   const storage = memoryStorage()
   const first = await host(t, { storage })

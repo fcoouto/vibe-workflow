@@ -437,6 +437,37 @@ async function waitForClose(closing, signal) {
   finally { signal.removeEventListener("abort", cancel) }
 }
 
+// An approval identifies the operation, never its outcome. Keep paths only for
+// this prompt; load/resume can reuse an earlier toolCallId.
+function editEvidence(sink) {
+  const pending = new Map()
+  return {
+    permission(call, allowed) {
+      const id = call?.toolCallId
+      if (!validString(id)) return
+      if (!allowed || pending.has(id)) { pending.delete(id); return }
+      if (pending.size >= 128 || operationOf(call) !== "edit") return
+      const paths = toolPaths(call, "edit")
+      if (paths?.length && paths.every(path => path === paths[0])) pending.set(id, paths[0])
+    },
+    update(call) {
+      const id = call.toolCallId, path = pending.get(id)
+      if (!path) return
+      const paths = toolPaths(call, "edit")
+      if ((call.kind && operationOf(call) !== "edit") || (call.name && TOOL_NAMES.get(call.name) !== "edit") ||
+          !paths || paths.some(item => item !== path) ||
+          call.status === "failed") {
+        pending.delete(id)
+        return
+      }
+      if (call.status !== "completed") return
+      pending.delete(id)
+      sink.edit(id, [path])
+    },
+    finish: () => sink.finish(),
+  }
+}
+
 function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission }) {
   let child = null
   let ready = null
@@ -527,13 +558,15 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
         }
         if (proc !== child) return
         // Never fall back to allow_always so per-call checks cannot be bypassed later in the session.
-        const optionId = selectOption(params?.options, allowed && listeners.get(sessionId) === turn
+        const authorized = allowed && listeners.get(sessionId) === turn
+        const optionId = selectOption(params?.options, authorized
           ? ["allow_once"] : ["reject_once", "reject_always"])
         writeMessage({
           jsonrpc: "2.0",
           id,
           result: optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } },
         })
+        try { turn?.evidence?.permission(params.toolCall, authorized && Boolean(optionId)) } catch {}
       } catch {
         try { writeMessage({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } }) } catch {}
       }
@@ -806,6 +839,9 @@ export function createAgySubagent({
       turn = worker.listen(sessionId, { ...context, cwd, sessionID: parent }, (update) => {
         // AGY can end a turn right after a denied command, leaving only a progress message.
         const kind = update?.sessionUpdate ?? update?.type
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          try { turn.evidence?.update(update) } catch {}
+        }
         if (readOnly && (kind === "tool_call" || kind === "tool_call_update") && update.status === "failed") {
           turn.hasAnswer = false
         }
@@ -819,6 +855,12 @@ export function createAgySubagent({
           sessionId,
           prompt: [{ type: "text", text: effectivePrompt }],
         }, promptTimeoutMs, signal, () => {
+          if (!readOnly) {
+            try {
+              const sink = context.beginEvidence?.(cwd)
+              if (sink) turn.evidence = editEvidence(sink)
+            } catch {}
+          }
           session.description = agyLabel(input.description) || session.description || "Delegated task"
           // A legacy resume may dispatch while this turn's Desktop import is pending.
           const pending = Symbol()
@@ -848,6 +890,7 @@ export function createAgySubagent({
         }
       } finally {
         turn.unlisten()
+        try { await turn.evidence?.finish() } catch {}
       }
     } catch (error) {
       if (signal?.aborted) {

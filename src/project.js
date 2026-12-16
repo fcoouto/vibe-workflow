@@ -164,6 +164,18 @@ function numbersRoundTrip(raw) {
   return true
 }
 
+export function createTitleSettings(directory, local = createProjectSettings(directory, "session_titles")) {
+  const primary = createProjectSettings(directory, "session_titles", { atProject: true })
+  return {
+    async inspect() {
+      const own = await local.inspect()
+      if (own.state !== "not_onboarded" || own.root === own.project) return { ...own, source: own.root }
+      const main = await primary.inspect()
+      return { ...main, source: main.root, root: own.root }
+    },
+  }
+}
+
 // `worktree` saves at the session's checkout root and previews from main's file overlaid with that root's own.
 export function createProjectSettings(directory, feature = "smart_router", { atProject = false, worktree = false } = {}) {
   if (!Object.hasOwn(FEATURES, feature)) throw new Error("unsupported feature")
