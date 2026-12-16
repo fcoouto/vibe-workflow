@@ -386,12 +386,14 @@ test("AGY onboarding inspect requires the private grant and returns only a fixed
     if (inherited === undefined) delete process.env.VIBE_TEST_PRIVATE
     else process.env.VIBE_TEST_PRIVATE = inherited
   })
-  await writeFile(python, `#!/bin/sh
+  // Like the real worker, read through EOF before replying so the parent's write cannot race our exit.
+  const worker = `#!/bin/sh
+[ "$(/bin/cat)" = '{}' ] || exit 1
 [ -z "\${VIBE_TEST_PRIVATE+x}" ] || exit 1
-printf '%s\\n' '{"state":"signed_in","account":"hidden"}'
-`, { mode: 0o700 })
+`
+  await writeFile(python, `${worker}printf '%s\\n' '{"state":"signed_in","account":"hidden"}'\n`, { mode: 0o700 })
   assert.deepEqual(await call("inspect"), { client: "opencode", state: "signed_in" })
-  await writeFile(python, "#!/bin/sh\nprintf '%s\\n' 'invalid output'\n")
+  await writeFile(python, `${worker}printf '%s\\n' 'invalid output'\n`)
   assert.deepEqual(await call("inspect"), { client: "opencode", state: "unknown" })
   assert.equal(await readFile(grant, "utf8"), "true\n")
 })
