@@ -120,10 +120,12 @@ for line in sys.stdin:
         if "PROBE " in text:
             tool = json.loads(text.split("PROBE ", 1)[1])
             update(sessionUpdate="agent_message_chunk", content="working")
-            decision = ask_permission(sid, tool)
+            for request in tool if isinstance(tool, list) else [tool]:
+                decision = ask_permission(sid, request)
             if decision.get("optionId") == "allow_once":
                 update(sessionUpdate="agent_message_chunk", content="allow_once")
-            send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":"end_turn"}})
+            stop = "max_tokens" if "INTERRUPT_PROBE " in text else "end_turn"
+            send({"jsonrpc":"2.0","id":msg_id,"result":{"stopReason":stop}})
             continue
         if "PARTIAL" in text:
             update(sessionUpdate="agent_message_chunk", content="draft")
@@ -264,6 +266,55 @@ async function permissionProbe(t, decide, options = {}) {
   }
   return { probe, calls }
 }
+
+test("read ENOTDIR explains only the reported refusal", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const { directory } = fixture
+  await writeFile(join(directory, "private-marker"), "")
+  const { probe, calls } = await permissionProbe(t, () => { throw new Error("denied") }, { fixture })
+  const read = Path => ({ kind: "read", rawInput: { Path } })
+  const blocked = read("private-marker/child")
+  const denied = read("private-marker")
+  const expected = { error: "agy_permission_invalid", operation: "read", reason: "path_component_not_directory" }
+  const result = await probe(blocked, true)
+  assert.equal(calls.length, 0)
+  assert.doesNotMatch(JSON.stringify(result), /private-marker|ENOTDIR/)
+  assert.deepEqual(hostChecks(blocked, directory, directory), expected)
+  for (const failure of [result, await probe([blocked, denied])]) {
+    assert.equal(failure.status, "error")
+    assert.equal(failure.error, expected.error)
+    assert.equal(failure.operation, expected.operation)
+    assert.equal(failure.reason, expected.reason)
+  }
+  for (const [tool, error] of [
+    [read(""), "agy_permission_invalid"],
+    [{ ...blocked, kind: "edit" }, "agy_permission_invalid"],
+    [[denied, blocked], "agy_permission_denied"],
+  ]) {
+    const failure = await probe(tool)
+    assert.equal(failure.error, error)
+    assert.ok(!("reason" in failure))
+  }
+})
+
+test("read ENOTDIR does not override final replies, interruptions or changed approvals", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const parent = join(fixture.directory, "parent")
+  await mkdir(parent)
+  const run = await noticeHarness(t, undefined, async request => {
+    if (request.resources[0] !== "parent/child") return
+    await rm(parent, { recursive: true })
+    await writeFile(parent, "")
+  }, { fixture })
+  const read = { kind: "read", rawInput: { Path: "parent/child" } }
+  const changed = await run({ prompt: `PROBE ${JSON.stringify(read)}` })
+  assert.equal(changed.error, "agy_permission_changed")
+  const interrupted = await run({ prompt: `INTERRUPT_PROBE ${JSON.stringify(read)}` })
+  assert.equal(interrupted.error, "agy_incomplete_reply")
+  const recovered = await run({ prompt: `PROBE ${JSON.stringify([read, { kind: "read", rawInput: { Path: "parent" } }])}` })
+  assert.equal(recovered.status, "completed")
+  for (const result of [changed, interrupted, recovered]) assert.ok(!("reason" in result))
+})
 
 test("batch edits are single file decisions even when AGY sends multiple replacements", { timeout: 10000 }, async t => {
   let deny = false

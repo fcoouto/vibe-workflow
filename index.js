@@ -840,7 +840,7 @@ export default {
         const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
         const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
         const decision = inspect()
-        if (decision.error) return decision.error
+        if (decision.error) return decision.reason ?? decision.error
         for (const check of decision.checks) {
           if (!active()) return false
           await assert(check)

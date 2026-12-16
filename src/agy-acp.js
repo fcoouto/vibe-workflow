@@ -313,6 +313,8 @@ function externalScope(directory) {
   }
 }
 
+const NOT_DIRECTORY = "path_component_not_directory"
+
 export function hostChecks(toolCall, directory, cwd, worktree) {
   const operation = operationOf(toolCall)
   const invalid = { operation, error: "agy_permission_invalid" }
@@ -388,7 +390,10 @@ export function hostChecks(toolCall, directory, cwd, worktree) {
         if (!search && !shell) resources.add(internal ? relative(local ?? directory, target) || "." : target)
       }
     }
-  } catch { return invalid }
+  } catch (error) {
+    if (operation === "read" && error.code === "ENOTDIR") invalid.reason = NOT_DIRECTORY
+    return invalid
+  }
   if (operation === "move" && resources.size < 2) return invalid
   const checks = []
   if (external.size) checks.push({ action: "external_directory", resources: [...external].map(dir => join(dir, "*")),
@@ -878,7 +883,8 @@ export function createAgySubagent({
         const cancelled = stopReason === "cancelled" || stopReason === "timeout"
         if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn")) {
           const error = stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
-          return { status: "error", error, session_id: sessionId, model_ref: modelRef, stop_reason: stopReason,
+          return { status: "error", session_id: sessionId, model_ref: modelRef, stop_reason: stopReason,
+            ...(error === NOT_DIRECTORY ? { error: "agy_permission_invalid", reason: error } : { error }),
             ...(error === turn.permissionError && { operation: turn.operation }) }
         }
         return {
