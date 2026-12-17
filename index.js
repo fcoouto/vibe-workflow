@@ -262,6 +262,13 @@ const BACKGROUND_NOTE = "The subagent is working in the background. You will rec
 const CONTINUE_PROMPT = "OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."
 const REPEAT_PROMPT = "Your final answer was not delivered. Repeat your final answer exactly. Do no other work."
 // The directory a run works in: a requested one as its real path (the launch already checked it), else the session's.
+// The permission source a recovered request is asked with: the tool type and only the string identifiers the launch saved.
+function savedSource(saved) {
+  if (!saved || typeof saved !== "object") return undefined
+  const source = { type: "tool" }
+  for (const key of ["messageID", "id"]) if (typeof saved[key] === "string") source[key] = saved[key]
+  return source
+}
 function launchCwd(request, dir) {
   if (typeof request?.cwd !== "string" || !request.cwd) return dir
   try { return realpathSync(request.cwd) } catch { return dir }
@@ -1258,6 +1265,7 @@ export default {
     // or its final answer repeats, under the record's own role and permission source.
     async function recoverRun(record, entry) {
       const { sessionId, parent } = record
+      const label = record.label === undefined ? undefined : agyLabel(record.label)
       let session = null
       try { session = await ctx.session.get({ sessionID: parent }) } catch {}
       // A cancel or a deleted parent already removed the record. A closing plugin hands an unstarted record back to its
@@ -1268,7 +1276,7 @@ export default {
         session.location?.workspaceID ?? null]) : null
       if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
       latestRun.set(sessionId, record.deliveryID)
-      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label: record.label, modelRef: record.modelRef }
+      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label, modelRef: record.modelRef }
       if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
       // The launch refused without a permission service; a recovered turn refuses the same way, with no AGY traffic.
       if (typeof ctx.permission?.assert !== "function") return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
@@ -1289,11 +1297,11 @@ export default {
       const delivering = record.state === "delivering"
       const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
         model: record.modelRef ?? undefined, read_only: record.readOnly, cwd: sameDirectory ? undefined : record.cwd,
-        description: record.label },
+        description: label },
       { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
         // The saved source is the launch's; it gets the type the launch asserted with, and the role the launch's read-only mode gave.
         assert: check => ctx.permission.assert({ sessionID: parent, agent: record.readOnly === true ? "explore" : "general",
-          source: record.source ? { ...record.source, type: "tool" } : undefined, ...check }),
+          source: savedSource(record.source), ...check }),
         // Every recovery needs the turn's history: a repeat on an empty session would invent an answer.
         requireHistory: true, planMode: delivering,
         onStarted: ({ worker }) => {

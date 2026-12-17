@@ -1,13 +1,14 @@
 // Durable records of running AGY turns, so a restarted OpenCode can find and continue orphaned runs.
 import { execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
 import { agyLabel } from "./agy-acp.js"
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 const ANSWER_KEYS = ["status", "error", "hint", "operation", "model_ref", "work_started", "stop_reason"]
 const RECORD_FILE = /^[0-9a-f]{32}\.json$/
+const DELIVERY_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/
 const CLAIM_FILE = /^([0-9a-f]{32}\.json)\.claim-(\d+)-[0-9A-Za-z]+$/
 const BACKGROUND_RUNS = Symbol.for("vibe-workflow.agy-background-runs.v1")
 
@@ -111,17 +112,35 @@ function pidGone(pid) {
   }
 }
 
+const text = (value) => typeof value === "string" && value.length > 0
+
+// Every field a launch or recovery writes, with the type each must have. A record that breaks any rule is not a run.
+function validRecord(record) {
+  return record?.v === 1 &&
+    Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
+    (record.state === "running" || record.state === "delivering") &&
+    text(record.parent) && text(record.ownerScope) && text(record.sessionId) && text(record.location) &&
+    typeof record.cwd === "string" && isAbsolute(record.cwd) &&
+    typeof record.readOnly === "boolean" &&
+    typeof record.deliveryID === "string" && DELIVERY_ID.test(record.deliveryID) &&
+    (record.modelRef === null || typeof record.modelRef === "string") &&
+    (record.label === undefined || typeof record.label === "string") &&
+    (record.worker === undefined || record.worker === null ||
+      (typeof record.worker === "object" && !Array.isArray(record.worker)))
+}
+
 function readRecord(file) {
+  let fd
   try {
-    // A symlink is never a record: only a regular file a plugin wrote counts.
-    if (!lstatSync(file).isFile()) return null
-    const record = JSON.parse(readFileSync(file, "utf8"))
-    const valid = record?.v === 1 &&
-      Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
-      typeof record.location === "string" && typeof record.sessionId === "string"
-    return valid ? record : null
+    // O_NOFOLLOW refuses a symlink, and fstat checks the descriptor that was opened, so no path is read twice.
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    if (!fstatSync(fd).isFile()) return null
+    const record = JSON.parse(readFileSync(fd, "utf8"))
+    return validRecord(record) ? record : null
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
   }
 }
 

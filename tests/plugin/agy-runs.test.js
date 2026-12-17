@@ -33,7 +33,7 @@ function record(overrides = {}) {
     modelRef: "agy-acp/m",
     label: "Review",
     nativeLaunch: false,
-    deliveryID: "d1",
+    deliveryID: messageID(),
     source: { messageID: "msg_x", id: "x" },
     worker: null,
     ...overrides,
@@ -251,6 +251,31 @@ test("a released claim returns the record to its dead owner, so the next start c
   assert.equal(runs.release(claimed.sessionId), true)
   const next = await createAgyRuns({ dir, identity: () => "other" }).orphans("/repo")
   assert.deepEqual(next.map(r => r.sessionId), ["ses_1"])
+})
+
+test("a record with any invalid field is ignored by list and orphans, and kept on disk", { timeout: 10000 }, async (t) => {
+  const invalid = [
+    { state: "done" }, { state: undefined }, { parent: "" }, { parent: undefined }, { ownerScope: 1 }, { sessionId: "" },
+    { location: null }, { cwd: "relative/dir" }, { cwd: undefined }, { readOnly: "yes" }, { readOnly: undefined },
+    { deliveryID: "d1" }, { deliveryID: undefined }, { deliveryID: "msg_0123456789ab" + "0".repeat(14) + "x" },
+    { deliveryID: "msg_0123456789AB" + "0".repeat(14) }, { modelRef: 5 }, { modelRef: undefined }, { label: 7 },
+    { worker: "pid" }, { worker: 4242 },
+  ]
+  for (const overrides of invalid) {
+    const dir = await tempDir(t)
+    createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record(overrides))
+    const runs = createAgyRuns({ dir, identity: () => "me" })
+    assert.deepEqual(runs.list(), [], JSON.stringify(overrides))
+    assert.deepEqual(await runs.orphans("/repo"), [], JSON.stringify(overrides))
+    assert.equal(readdirSync(dir).length, 1, JSON.stringify(overrides))
+  }
+})
+
+test("a record with the optional fields absent or null is still valid", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, identity: () => "me" }).save(record({ modelRef: null, label: undefined, worker: null }))
+  createAgyRuns({ dir, identity: () => "me" }).save(record({ sessionId: "ses_2", state: "delivering", deliveryID: messageID(), worker: undefined }))
+  assert.deepEqual(createAgyRuns({ dir }).list().map(r => r.sessionId).sort(), ["ses_1", "ses_2"])
 })
 
 test("a record file that is a symlink is never read as a record", { timeout: 10000 }, async (t) => {

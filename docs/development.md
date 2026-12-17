@@ -1179,7 +1179,9 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   or `"delivering"`), `location`, `parent`, `ownerScope` (`[projectID, directory, workspaceID]`),
   `cwd`, `readOnly`, `role`, `sessionId`, `modelRef`, `label`, `nativeLaunch`, `deliveryID`,
   `source` (`{ type: "tool", messageID, id }`), and `worker` (`{ pid, start }`). No prompts,
-  replies or credentials are written to disk.
+  replies or credentials are written to disk. A file is read only when every field has the type a launch
+  writes (`state` is `running` or `delivering`, `cwd` is absolute, `deliveryID` is a `msg_` upstream ID,
+  `label` and `worker` are optional); any other file is ignored by `list` and `orphans` and left on disk.
 - **States `running` and `delivering`.** Runs start as `running`. Only a `completed` outcome
   marks the record `delivering` before calling `ctx.session.synthetic`. An error outcome whose
   delivery fails stays `running` so the next start continues the turn. A `delivering` record whose
@@ -1210,8 +1212,9 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   (`"Your final answer was not delivered. Repeat your final answer exactly. Do no other work."`).
   Read-only records keep AGY's read-only prefix before either prompt. Recovered runs update the
   record's `worker` on `onStarted`, ask `ctx.permission.assert` with the `explore` role for read-only
-  records and `general` otherwise, and with the saved `source` (`{ ...record.source, type: "tool" }`),
-  and get no Desktop transcript offer (prompts are not stored).
+  records and `general` otherwise, and with the saved `source` reduced to `{ type: "tool", messageID, id }`
+  (only the string `messageID` and `id` are kept), and get no Desktop transcript offer (prompts are not stored).
+  The saved label is cleaned with `agyLabel` before it reaches the delivery.
 - **Cancellation and `session.deleted`.** `agy_subagent { session_id, cancel: true }` from the
   launching parent aborts an active background run that this process runs, in any plugin instance
   in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
