@@ -421,6 +421,10 @@ export default {
     // link one when it completes afterwards.
     // Turns this process launched and has not finished, by AGY session ID, and the durable record of every running turn.
     const background = new Map()
+    // Launches still in setup, before a session ID exists; a deleted parent cancels them as well.
+    const launching = new Set()
+    // The delivery ID of each session's newest turn. Only that turn owns the session's durable record and reminder.
+    const latestRun = new Map()
     const runs = createAgyRuns({ dir: join(state, "agy-runs") })
     // The open picks a run's model may be linked to, oldest first, as the rating reminder reads them.
     const candidatesFor = (sessionID, ref) => ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
@@ -447,6 +451,7 @@ export default {
     }
     // A deleted parent's running turns are cancelled and its records removed: nothing is delivered to it.
     const forgetRuns = (sessionID) => {
+      for (const launch of launching) if (launch.parent === sessionID) launch.controller.abort()
       for (const [sessionId, entry] of background) {
         if (entry.parent !== sessionID) continue
         background.delete(sessionId)
@@ -962,6 +967,8 @@ export default {
         if (!agyEnabled()) return reject(agyDisabled())
         await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
         if (closed) return reject(reloadingAgy)
+        // The parent can be deleted while the permission is being asked; then nothing starts.
+        if (agentSessions.isForgotten(sessionID)) return reject({ status: "error", error: "invalid_session" })
         const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
         let label, resumed, link, startedAt
         const onDispatch = (isResumed, dispatchLabel, linkChild) => {
@@ -981,11 +988,13 @@ export default {
         let begin
         const begun = new Promise(resolve => { begin = resolve })
         agyCalls++
+        const launch = { parent: sessionID, controller }
+        launching.add(launch)
         const ended = agySubagent.run(request, { signal: controller.signal, sessionID, directory: dir, ownerScope, assert, onDispatch,
           onStarted: info => begin({ info }), nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined,
           beginEvidence: cwd => titles.beginRun?.({ sessionID, cwd, readOnly: role === "explore" }) })
           .then(answer => ({ answer }), error => ({ error }))
-        const first = await Promise.race([begun, ended])
+        const first = await Promise.race([begun, ended]).finally(() => launching.delete(launch))
         if (!first.info) {
           // Failed before the prompt was sent, or cancelled first: nothing runs in the background.
           unlinkLaunch()
@@ -997,29 +1006,43 @@ export default {
         unlinkLaunch()
         const entry = { controller, parent: sessionID, cancelled: false }
         background.set(sessionId, entry)
-        try {
-          runs.save({ created: startedAt, state: "running", location: ctx.location.directory, parent: sessionID, ownerScope,
-            cwd: launchCwd(request, dir), readOnly: role === "explore", role, sessionId, modelRef, label, nativeLaunch,
-            deliveryID, source: { messageID, id }, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } })
-        } catch {}
-        const ref = typeof modelRef === "string" ? modelRef.split("#")[0] : null
-        reminder.dispatched(sessionID, ref, `agy:${sessionId}`, candidatesFor(sessionID, ref), resumed)
+        // The parent was deleted during setup: the turn is cancelled, and it records and reminds nothing.
+        const deleted = agentSessions.isForgotten(sessionID)
+        if (deleted) {
+          entry.cancelled = true
+          controller.abort()
+        } else {
+          latestRun.set(sessionId, deliveryID)
+          try {
+            runs.save({ created: startedAt, state: "running", location: ctx.location.directory, parent: sessionID, ownerScope,
+              cwd: launchCwd(request, dir), readOnly: role === "explore", role, sessionId, modelRef, label, nativeLaunch,
+              deliveryID, source: { messageID, id }, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } })
+          } catch {}
+          const ref = typeof modelRef === "string" ? modelRef.split("#")[0] : null
+          reminder.dispatched(sessionID, ref, `agy:${sessionId}`, candidatesFor(sessionID, ref), resumed)
+        }
         // Delivery and cleanup run after the launch has returned; a cancelled run delivers nothing.
+        // A later turn on the same session may replace the record and reminder; only the newest turn owns them.
+        const owns = () => latestRun.get(sessionId) === deliveryID
         const complete = async ({ answer, error }) => {
           try {
             if (background.get(sessionId) === entry) background.delete(sessionId)
             if (entry.cancelled) return
             const result = answer ?? (error && { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef })
-            try { runs.mark(sessionId, "delivering") } catch {}
+            if (owns()) try { runs.mark(sessionId, "delivering") } catch {}
             const delivered = await agentSessions.deliver({ parent: { ...session, id: sessionID }, label, deliveryID, sessionId,
               answer: result, model: agyModels.snapshotModel(result.model_ref),
               offer: { role, prompt: request.prompt, started: startedAt, link: nativeLaunch ? link : undefined } })
-            if (!delivered) return
+            if (!delivered || !owns()) return
             runs.remove(sessionId)
             reminder.finished(`agy:${sessionId}`)
-          } catch {} finally { releaseAgyCall() }
+          } catch {} finally {
+            if (owns()) latestRun.delete(sessionId)
+            releaseAgyCall()
+          }
         }
         void ended.then(complete)
+        if (deleted) return reject({ status: "cancelled", session_id: sessionId, model_ref: modelRef })
         const launched = { status: "started", session_id: sessionId, model_ref: modelRef, note: BACKGROUND_NOTE }
         return nativeLaunch ? { content: JSON.stringify(launched), metadata: { runner: AGY_RUNNER } }
           : { content: JSON.stringify(launched) }
@@ -1031,7 +1054,8 @@ export default {
         description: "Vibe Workflow's direct task for runner `agy_subagent` only. Use agent Vibe and the selected AGY model. " +
           "Set read_only: true for reviews, exploration and Council. Resume with the latest sessionID and same read_only and cwd. " +
           "If only session_id was returned, resume with agy_subagent instead. " +
-          "The call returns at once; the result arrives later as a <background-result kind=\"subagent\"> message.",
+          "The call returns at once; the result arrives later as a <background-result kind=\"subagent\"> message. " +
+          "Cancel it with agy_subagent { session_id, cancel: true }.",
       })
     })
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),

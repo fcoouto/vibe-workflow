@@ -104,7 +104,8 @@ export async function createAgentSessions(ctx) {
     if (!registration || pending.size >= 64 || forgotten.has(parent.id) || !parent.projectID || parent.location.workspaceID || ctx.location.workspaceID ||
         !result.model?.id ||
         !result.model.providerID || !result.reply || parent.location.directory !== ctx.location.directory) return
-    if (!(await bridged()) || !registration || pending.size >= 64) return
+    // A parent deleted while the bridge was being read gets no import either.
+    if (!(await bridged()) || !registration || pending.size >= 64 || forgotten.has(parent.id)) return
     const data = snapshot(turn, result, started)
     const ticket = randomUUID()
     return new Promise(resolve => {
@@ -144,6 +145,8 @@ export async function createAgentSessions(ctx) {
         if (childID) metadata.childID = childID
         try { turn.link?.(childID) } catch {}
       }
+      // A parent deleted during the handoff gets nothing; the result is done, so the caller can release it.
+      if (forgotten.has(parent.id)) return true
       if (typeof ctx.session?.synthetic !== "function") return false
       try {
         await ctx.session.synthetic({ sessionID: parent.id, id: deliveryID, description: label,
@@ -153,6 +156,9 @@ export async function createAgentSessions(ctx) {
       } catch (error) {
         return conflict(error)
       }
+    },
+    isForgotten(sessionID) {
+      return forgotten.has(sessionID)
     },
     forget(sessionID) {
       forgotten.add(sessionID)

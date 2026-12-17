@@ -216,8 +216,9 @@ test("timeout and cleanup release tickets, even when import finishes late", boun
     hold.resolve()
     await flush()
     assert.equal(children.size, 1)
-    assert.equal(notices.length, 1)
-    assert.equal(notices[0].metadata.childID, undefined)
+    // A parent deleted during the handoff gets no result at all; otherwise the plain result is sent with no child.
+    assert.equal(notices.length, action === "forget" ? 0 : 1)
+    if (action !== "forget") assert.equal(notices[0].metadata.childID, undefined)
   }
 })
 
@@ -314,3 +315,20 @@ test("deliver never throws when the host has no synthetic message", bounded, asy
 async function deliverPlain(sessions) {
   return sessions.deliver({ parent, label: "Review", deliveryID: messageID(), sessionId: "agy-3", answer: result })
 }
+
+test("a parent deleted while its transcript is offered gets no result and no child", bounded, async t => {
+  const h = await harness(t, { plugins: async () => { h.sessions.forget(parent.id); return [] } })
+  assert.equal(await deliver(h.sessions), true)
+  assert.equal(h.imports.length, 0)
+  assert.equal(h.events.length, 0)
+  assert.deepEqual(h.notices, [])
+})
+
+test("a parent deleted before its result is delivered gets no synthetic message", bounded, async () => {
+  const notices = []
+  const sessions = await bare(async n => { notices.push(n) })
+  sessions.forget(parent.id)
+  assert.equal(await deliverPlain(sessions), true)
+  assert.deepEqual(notices, [])
+  await sessions.close()
+})

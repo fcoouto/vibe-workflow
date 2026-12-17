@@ -1243,6 +1243,20 @@ async function holdAgyClose(fixture, script = FAKE_ACP) {
   return release
 }
 
+// Holds the fake's session/new until the test writes the returned file, so a launch can be cut off during its setup.
+async function holdAgyNew(fixture) {
+  const release = join(fixture.directory, "new-ready")
+  const script = await readFile(fixture.command[2], "utf8")
+  await writeFile(fixture.command[2], script.replace('    elif method == "session/new":\n',
+    `    elif method == "session/new":
+        from pathlib import Path
+        import time
+        while not Path(${JSON.stringify(release)}).exists():
+            time.sleep(.01)
+`))
+  return release
+}
+
 test("AGY hot update drains the old tool call and keeps its outcome", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const release = await holdAgyClose(fixture)
@@ -2074,6 +2088,15 @@ function eventStream() {
 
 const runsDir = fixture => join(fixture.directory, "agy-runs")
 const subagentDeliveries = run => run.synthetics.filter(n => n.metadata?.source === "subagent")
+// The worker process a running turn was started on, read while its record exists.
+const workerPid = async (fixture, sessionId) =>
+  createAgyRuns({ dir: runsDir(fixture) }).list().find(record => record.sessionId === sessionId).worker.pid
+// Resolves once the process has exited; a live process keeps the check waiting.
+async function untilGone(pid) {
+  await untilAgy(() => {
+    try { process.kill(pid, 0); return false } catch (error) { return error.code === "ESRCH" }
+  })
+}
 
 test("AGY launches answer started at once and deliver one background result", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
@@ -2122,6 +2145,7 @@ test("task answers started with its runner, and an invalid model throws before a
   const started = JSON.parse(launched.content)
   assert.equal(started.status, "started")
   assert.equal(started.sessionID, undefined)
+  assert.match(run.tools.get("task").description, /agy_subagent \{ session_id, cancel: true \}/)
   await writeFile(marker, "")
   assert.equal((await untilResult(run.synthetics, started.session_id)).reply, "waited")
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
@@ -2155,6 +2179,7 @@ test("cancel stops only the launching parent's run and answers cancelled once", 
   const cancel = async (input, sessionID) => JSON.parse((await tool.execute({ cancel: true, ...input },
     { sessionID, agent: "build" })).content)
   const started = await launch("parent")
+  const workers = [await workerPid(fixture, started.session_id)]
   assert.deepEqual(await cancel({ session_id: started.session_id }, "other"), { status: "error", error: "invalid_session" })
   assert.deepEqual(await cancel({}, "parent"), { status: "error", error: "invalid_session" })
   assert.deepEqual(await cancel({ session_id: "agy-ses-unknown" }, "parent"), { status: "error", error: "invalid_session" })
@@ -2168,9 +2193,14 @@ test("cancel stops only the launching parent's run and answers cancelled once", 
 
   // The run another parent could not cancel is still running and completes normally.
   const second = await launch("parent")
+  workers.push(await workerPid(fixture, second.session_id))
   assert.equal((await cancel({ session_id: second.session_id }, "other")).error, "invalid_session")
   await writeFile(marker, "")
   assert.equal((await untilResult(run.synthetics, second.session_id)).reply, "waited")
+
+  // Unload drains the finished calls and closes the workers: every recorded worker exits.
+  await run.unload()
+  for (const pid of workers) await untilGone(pid)
 })
 
 test("deleting the parent cancels its running turn and removes its stored turns, with no delivery and no rejection", { timeout: 10000 }, async t => {
@@ -2184,6 +2214,7 @@ test("deleting the parent cancels its running turn and removes its stored turns,
   const marker = join(fixture.directory, "deleted-go")
   const started = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
     { sessionID: "parent", agent: "build" })).content)
+  const worker = await workerPid(fixture, started.session_id)
   createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent: "parent", sessionId: "agy-ses-stored",
     state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
     modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_stored", source: { messageID: "m", id: "c" }, worker: null })
@@ -2194,13 +2225,103 @@ test("deleting the parent cancels its running turn and removes its stored turns,
   events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
   assert.deepEqual(elsewhere.list().map(record => record.sessionId), ["agy-ses-other"])
-  await writeFile(marker, "")
   // The cancelled worker exits its turn: the close is the last step of the run.
   await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.match(await readFile(fixture.log, "utf8"), new RegExp(`"cancelled": "${started.session_id}"`))
   assert.deepEqual(subagentDeliveries(run), [])
   assert.deepEqual(unhandled, [])
+  // Unload drains the cancelled call and closes its worker.
+  await run.unload()
+  await untilGone(worker)
+})
+
+test("a parent deleted while its launch is still setting up cancels the launch, with no prompt and no result", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const release = await holdAgyNew(fixture)
+  const events = eventStream()
+  const run = await noticeHarness(t, undefined, undefined, { fixture, events })
+  const launching = run.tools.get("agy_subagent").execute({ prompt: "private" }, { sessionID: "parent", agent: "build" })
+  try {
+    await untilAgy(async () => (await readFile(fixture.log, "utf8").catch(() => "")).includes('"method": "session/new"'))
+    events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
+    await new Promise(resolve => setTimeout(resolve, 20))
+  } finally {
+    // The held setup must end before the plugin unloads, or its call never drains.
+    await writeFile(release, "")
+  }
+  assert.equal(JSON.parse((await launching).content).status, "cancelled")
+  assert.doesNotMatch(await readFile(fixture.log, "utf8"), /"method": "session\/prompt"/)
+  assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list(), [])
+  assert.deepEqual(subagentDeliveries(run), [])
+})
+
+test("a parent deleted at the launch's permission check starts no run", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const events = eventStream()
+  const reached = Promise.withResolvers(), release = Promise.withResolvers()
+  const run = await noticeHarness(t, undefined, async check => {
+    if (check.action !== "subagent") return
+    reached.resolve()
+    await release.promise
+  }, { fixture, events })
+  const launching = run.tools.get("agy_subagent").execute({ prompt: "private" }, { sessionID: "parent", agent: "build" })
+  try {
+    await reached.promise
+    events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
+    await new Promise(resolve => setTimeout(resolve, 20))
+  } finally {
+    release.resolve()
+  }
+  assert.deepEqual(JSON.parse((await launching).content), { status: "error", error: "invalid_session" })
+  assert.doesNotMatch(await readFile(fixture.log, "utf8").catch(() => ""), /"method": "session\/new"/)
+  assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list(), [])
+  assert.deepEqual(subagentDeliveries(run), [])
+})
+
+test("a resume that starts while the first result is held keeps its own record", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const hold = Promise.withResolvers()
+  let held = false
+  const run = await noticeHarness(t, async notice => {
+    if (notice.metadata?.source === "subagent" && !held) {
+      held = true
+      await hold.promise
+    }
+  }, undefined, { fixture })
+  const tool = run.tools.get("agy_subagent")
+  const marker = join(fixture.directory, "overlap-go")
+  let second, from = 0
+  try {
+    const first = JSON.parse((await tool.execute({ prompt: "private first" }, { sessionID: "parent", agent: "build" })).content)
+    assert.equal(first.status, "started")
+    await untilAgy(() => held)
+    const [file] = await readdir(runsDir(fixture))
+    const firstDelivery = JSON.parse(await readFile(join(runsDir(fixture), file), "utf8")).deliveryID
+    // The first turn has finished and its result is being admitted; a resume starts on the same AGY session.
+    from = run.synthetics.length
+    second = JSON.parse((await tool.execute({ session_id: first.session_id, prompt: `WAIT_FILE ${marker}` },
+      { sessionID: "parent", agent: "build" })).content)
+    assert.equal(second.status, "started")
+    assert.equal(second.session_id, first.session_id)
+    const [again] = await readdir(runsDir(fixture))
+    const resumed = JSON.parse(await readFile(join(runsDir(fixture), again), "utf8"))
+    assert.equal(resumed.state, "running")
+    assert.notEqual(resumed.deliveryID, firstDelivery)
+    // Admitting the first result must not remove the resumed run's record or its reminder.
+    hold.resolve()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(record => [record.sessionId, record.deliveryID]),
+      [[second.session_id, resumed.deliveryID]])
+    await writeFile(marker, "")
+    assert.equal((await untilResult(run.synthetics, second.session_id, from)).reply, "waited")
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  } finally {
+    // Both gates end here, and the resumed run finishes before the test returns, so a failure cannot leave a worker open.
+    hold.resolve()
+    await writeFile(marker, "")
+    if (second) await untilResult(run.synthetics, second.session_id, from).catch(() => {})
+  }
 })
 
 test("a stored turn this process does not run is cancelled and removed, with AGY off and at the depth limit", { timeout: 10000 }, async t => {
