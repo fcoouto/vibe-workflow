@@ -2875,6 +2875,45 @@ test("a plugin instance's cancel reaches a turn another instance in this process
   }
 })
 
+test("an old instance's delivery never removes a newer turn's record of the same session in this process", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const marker = join(fixture.directory, "latest-run")
+  // The first instance holds its own delivery until the second instance's turn is running.
+  const gate = Promise.withResolvers()
+  let hold = true
+  const first = await noticeHarness(t, async notice => {
+    if (hold && notice.metadata?.source === "subagent") { hold = false; await gate.promise }
+  }, undefined, { fixture })
+  const second = await noticeHarness(t, undefined, undefined, { fixture })
+  let started
+  try {
+    started = JSON.parse((await first.tools.get("agy_subagent").execute({ prompt: "Write one" },
+      { sessionID: "parent", agent: "build" })).content)
+    // The first turn has finished and its delivery is held; the session is no longer busy, so the second instance resumes it.
+    await untilResult(first.synthetics, started.session_id)
+    const resumed = JSON.parse((await second.tools.get("agy_subagent").execute({ session_id: started.session_id,
+      prompt: `WAIT_FILE ${marker}` }, { sessionID: "parent", agent: "build" })).content)
+    assert.equal(resumed.status, "started")
+    const [running] = createAgyRuns({ dir: runsDir(fixture) }).list()
+    assert.equal(running.sessionId, started.session_id)
+    gate.resolve()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // The first delivery finished and left the newer turn's record alone.
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(record => record.deliveryID), [running.deliveryID])
+  } finally {
+    gate.resolve()
+    // Releases the second turn and waits for its delivery: `releaseWait` would return at the first turn's close, and cleanup
+    // would then remove the marker under a worker that has not polled it yet.
+    if (started) {
+      await writeFile(marker, "").catch(() => {})
+      await untilResult(second.synthetics, started.session_id).catch(() => {})
+    }
+  }
+  // The second turn delivers its own result, and only then is its record removed.
+  assert.equal((await untilResult(second.synthetics, started.session_id)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
 test("closing while a claimed record waits leaves the rest for the next start, which continues them", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const marker = join(fixture.directory, "close-wait")

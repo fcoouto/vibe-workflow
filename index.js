@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity, sameProcess, sharedBackgroundRuns } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity, sameProcess, sharedBackgroundRuns, sharedLatestRuns } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -434,7 +434,8 @@ export default {
     // Launches still in setup, before a session ID exists; a deleted parent cancels them as well.
     const launching = new Set()
     // The delivery ID of each session's newest turn. Only that turn owns the session's durable record and reminder.
-    const latestRun = new Map()
+    // Shared per process, so a reloaded instance's older turn never owns a newer turn's record.
+    const latestRun = sharedLatestRuns()
     const runs = createAgyRuns({ dir: join(state, "agy-runs") })
     // The open picks a run's model may be linked to, oldest first, as the rating reminder reads them.
     const candidatesFor = (sessionID, ref) => ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]

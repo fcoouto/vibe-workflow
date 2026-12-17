@@ -11,6 +11,7 @@ const RECORD_FILE = /^[0-9a-f]{32}\.json$/
 const DELIVERY_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/
 const CLAIM_FILE = /^([0-9a-f]{32}\.json)\.claim-(\d+)-[0-9A-Za-z]+$/
 const BACKGROUND_RUNS = Symbol.for("vibe-workflow.agy-background-runs.v1")
+const LATEST_RUNS = Symbol.for("vibe-workflow.agy-latest-runs.v1")
 
 let lastNow = -1
 let counter = 0
@@ -19,6 +20,12 @@ let counter = 0
 // instance reaches the turn wherever it was launched. Each entry carries its own `drop`, which removes its record.
 export function sharedBackgroundRuns() {
   return globalThis[BACKGROUND_RUNS] ??= new Map()
+}
+
+// The delivery ID of each AGY session's newest turn, shared by every plugin instance in the process: after a same-process
+// reload, an older instance must not treat a newer turn's record as its own.
+export function sharedLatestRuns() {
+  return globalThis[LATEST_RUNS] ??= new Map()
 }
 
 function randomBase62(length) {
