@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { contract, snapshotMarker } from "./agent-desktop.cjs"
+import { answerBody, renderResult } from "./agy-runs.js"
 
 const id = prefix => prefix + randomUUID().replaceAll("-", "")
 
@@ -28,10 +29,15 @@ function snapshot({ parent, role, label, prompt }, { reply, model }, started) {
 
 // The plugin id in index.js. A renamed copy finds no entry and keeps the handoff.
 const PLUGIN_ID = "vibe-workflow"
+const MAX_FORGOTTEN = 256
+// OpenCode reports an admitted-already synthetic by its error name, tag or message.
+const conflict = error => error?.name === "SyntheticConflictError" || error?._tag === "SyntheticConflictError" ||
+  String(error?.message ?? "").includes("SyntheticConflict")
 
 export async function createAgentSessions(ctx) {
-  const active = new Set()
   const pending = new Map()
+  // Parents deleted since their launch; their transcripts are never offered.
+  const forgotten = new Set()
   let registration
   // Whether OpenCode loaded this plugin's Desktop bundle. OpenCode 2.6.0 skips legacy .cjs GUI bundles, so no window
   // can claim a ticket and the handoff would only wait out its deadline. Unknown keeps the handoff. Read once.
@@ -85,13 +91,21 @@ export async function createAgentSessions(ctx) {
     })
   } catch {}
 
+  // A notice never blocks or fails the run it describes.
+  async function notice(parent, text, description) {
+    try {
+      await ctx.session.synthetic?.({ sessionID: parent.id, resume: false, text, description }, { signal: AbortSignal.timeout(3000) })
+    } catch {}
+  }
+
   async function offer(turn, result, started) {
     const { parent } = turn
     // The public import API only accepts a directory, not a workspace ID.
-    if (!registration || pending.size >= 64 || !parent.projectID || parent.location.workspaceID || ctx.location.workspaceID ||
+    if (!registration || pending.size >= 64 || forgotten.has(parent.id) || !parent.projectID || parent.location.workspaceID || ctx.location.workspaceID ||
         !result.model?.id ||
         !result.model.providerID || !result.reply || parent.location.directory !== ctx.location.directory) return
-    if (!(await bridged()) || !registration || pending.size >= 64) return
+    // A parent deleted while the bridge was being read gets no import either.
+    if (!(await bridged()) || !registration || pending.size >= 64 || forgotten.has(parent.id)) return
     const data = snapshot(turn, result, started)
     const ticket = randomUUID()
     return new Promise(resolve => {
@@ -107,43 +121,51 @@ export async function createAgentSessions(ctx) {
   }
 
   return {
+    // Sends the Started or Updated notice for a launch the caller will not wait on. The result follows in `deliver`.
     start(turn) {
-      const started = Date.now()
-      const { parent, label, resumed } = turn
-      const dispatch = { parentID: parent.id }
-      active.add(dispatch)
-      async function notice(text, description, metadata) {
-        try {
-          await ctx.session.synthetic?.({ sessionID: parent.id, resume: false, text, description, metadata },
-            { signal: AbortSignal.timeout(3000) })
-        } catch {}
-      }
-      const action = resumed ? "Updated" : "Started"
-      const sent = turn.nativeLaunch ? undefined : notice(`${action} Vibe Agent`, `${action} Vibe Agent · ${label}`)
-      return async result => {
-        const state = ["completed", "cancelled"].includes(result.status) ? result.status : "error"
-        // OpenCode treats every subagent notice as an outcome, even without a state.
-        const metadata = { source: "subagent", agent: "Vibe", state }
-        if (active.delete(dispatch) && state === "completed") {
+      if (turn.nativeLaunch) return
+      const action = turn.resumed ? "Updated" : "Started"
+      void notice(turn.parent, `${action} Vibe Agent`, `${action} Vibe Agent · ${turn.label}`)
+    },
+    // Admits one background result for a finished run. Resolves true when the host admitted it, or already had it;
+    // false when the host refused it, so the caller keeps its record for the next start. `offer` carries the turn of a
+    // native launch: its completed transcript is handed to Desktop, and `link` receives the child Desktop verified (or
+    // undefined), so `task` can resume it.
+    async deliver({ parent, label, deliveryID, sessionId, answer, model, offer: turn, cancelled }) {
+      const state = ["completed", "cancelled"].includes(answer.status) ? answer.status : "error"
+      const metadata = { source: "subagent", agent: "Vibe", state }
+      if (turn) {
+        let childID
+        if (state === "completed") {
           try {
-            const offered = offer(turn, result, started)
-            const childID = offered && await offered
-            if (childID) metadata.childID = childID
+            childID = await offer({ parent, role: turn.role, label, prompt: turn.prompt },
+              { reply: answer.reply, model }, turn.started)
           } catch {}
         }
-        await sent
-        const delivery = notice(`Vibe task ${state}`, label, metadata)
-        // The direct tool needs the verified child, but never waits for the notice.
-        if (turn.nativeLaunch) return { childID: metadata.childID, delivery }
-        await delivery
+        if (childID) metadata.childID = childID
+        try { turn.link?.(childID) } catch {}
+      }
+      // A parent deleted, or a turn cancelled, during the handoff gets nothing; the result is done, so the caller can release it.
+      if (forgotten.has(parent.id) || cancelled?.()) return true
+      if (typeof ctx.session?.synthetic !== "function") return false
+      try {
+        await ctx.session.synthetic({ sessionID: parent.id, id: deliveryID, description: label,
+          text: renderResult({ state, label, sessionId, body: answerBody(answer) }), metadata },
+        { signal: AbortSignal.timeout(3000) })
+        return true
+      } catch (error) {
+        return conflict(error)
       }
     },
+    isForgotten(sessionID) {
+      return forgotten.has(sessionID)
+    },
     forget(sessionID) {
-      for (const dispatch of active) if (dispatch.parentID === sessionID) active.delete(dispatch)
+      forgotten.add(sessionID)
+      if (forgotten.size > MAX_FORGOTTEN) forgotten.delete(forgotten.values().next().value)
       for (const entry of pending.values()) if (entry.info.parentID === sessionID) entry.settle()
     },
     close() {
-      active.clear()
       for (const entry of pending.values()) entry.settle()
       try { void registration?.dispose?.().catch(() => {}) } catch {}
       registration = undefined

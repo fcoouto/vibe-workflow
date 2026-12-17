@@ -55,6 +55,7 @@
     "src/rating-reminder.js",
     "src/routes.js",
     "src/agy-acp.js",
+    "src/agy-runs.js",
     "src/agy-consent.js",
     "src/agent-sessions.js",
     "src/agent-desktop.cjs",

@@ -1058,7 +1058,7 @@ quota or account proof. Repeat onboarding skips the probe.
   A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the
   group pause write attempt before reporting the quota failure. Missing balances suspend billing
   without clearing the previous binding's pauses. Explicit sign-out ends that binding.
-  A quota error after observed work returns `agy_quota_interrupted` with `work_started: true`;
+  A quota error after observed work delivers `agy_quota_interrupted` with `work_started: true`;
   never replay it as a failed launch.
 - Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
   Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
@@ -1105,20 +1105,28 @@ quota or account proof. Repeat onboarding skips the probe.
   unknown tool kinds, unknown shell or file input fields (which could name another path),
   dangling links, and malformed input. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
-- Each turn closes its ACP session to release the worker. Loading its history requires the same
-  OpenCode parent, project/location/workspace, working directory and mode.
-  An abort or prompt timeout sends `session/cancel` and
-  retires the session ID. Both return `status: "cancelled"`. The `stop_reason` is `"timeout"`
-  for the 120-minute prompt deadline or a caller's `TimeoutError`, and `"cancelled"` for a
-  manual abort. For live validation, let the plugin own the prompt deadline. Use `--prompt`
-  or `run_model` without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`.
-  Only nonblank `end_turn` replies count as completed and qualify for a rating.
-  The bridge adds no output size limit. Refused or cut-off turns return `agy_incomplete_reply`.
-  With no final text after a refusal, `end_turn` reports the first failure and a safe `operation`
-  label: `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
-  `agy_permission_unavailable` or `agy_permission_denied`
-  (OpenCode rejected the check). Without a refusal, an empty reply returns `agy_no_final_reply`.
-  Approval waits count toward the deadline.
+- Both `agy_subagent` and Vibe's direct `task` (`agent: "Vibe"`) start the turn in the background
+  and return `{ status: "started", session_id, model_ref, note }` once `session/prompt` is sent
+  (`task` also returns `metadata: { runner: "agy_subagent" }`). Setup errors, permission
+  refusals, and launch-signal aborts before the prompt is sent still come back from the tool call
+  (`task` throws; `agy_subagent` returns JSON). Once started, the tool's abort signal no longer
+  cancels the turn; the outcome arrives later as one `<background-result kind="subagent">`
+  message in the parent session. Each turn closes its ACP session to release the worker. Loading
+  its history requires the same OpenCode parent, project/location/workspace, working directory
+  and mode. A pre-prompt abort, the 120-minute prompt deadline, or
+  `agy_subagent { session_id, cancel: true }` sends `session/cancel` and retires the session ID.
+  A pre-prompt abort returns `status: "cancelled"` with `stop_reason` `"timeout"` (for a caller's
+  `TimeoutError`) or `"cancelled"`. The 120-minute prompt deadline delivers `state="cancelled"`
+  with `stop_reason: "timeout"`. Calling `agy_subagent { session_id, cancel: true }` from the
+  parent returns `{ status: "cancelled", session_id }` and delivers no `<background-result>`.
+  For live validation, let the plugin own the prompt deadline. Use `--prompt` or `run_model`
+  without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`. Only nonblank `end_turn`
+  replies count as `completed` and qualify for a rating. The bridge adds no output size limit.
+  Refused or cut-off turns deliver `agy_incomplete_reply`. With no final text after a refusal,
+  `end_turn` delivers the first failure and a safe `operation` label:
+  `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
+  `agy_permission_unavailable` or `agy_permission_denied` (OpenCode rejected the check). Without a
+  refusal, an empty reply delivers `agy_no_final_reply`. Approval waits count toward the deadline.
 
 ### Package updates
 
@@ -1156,6 +1164,100 @@ worker loaded the same AGY ID and recalled a code supplied only to the initial
 turn. Wrong parent, directory and mode sent no load or prompt. The coordinating
 model was a local fixture; all three AGY turns were real. The live test did not
 open a Desktop transcript; tests cover both linked and plain notices.
+
+### Process restarts
+
+Background runs survive an OpenCode restart through on-disk run records (`src/agy-runs.js`).
+
+- **Background launch and delivery.** Once `session/prompt` is sent, `executeAgy` writes a run
+  record and returns `{ status: "started", session_id, model_ref, note }` at once (`task` also
+  returns `metadata: { runner: "agy_subagent" }`). When the turn finishes, `settleRun` calls
+  `ctx.session.synthetic` on the parent with the run's pre-generated `deliveryID`, `description`,
+  `metadata: { source: "subagent", agent: "Vibe", state }`, and `resume` left enabled so OpenCode
+  wakes the parent and replays the wake after a crash. The text is one
+  `<background-result kind="subagent" state="<state>" description="<label>">` block containing
+  `AGY session_id: <id>` and the reply or JSON error summary. It never carries a `sessionID`
+  attribute or `metadata.childID` for an AGY session ID (Desktop promotes those to clickable
+  OpenCode child sessions). `SyntheticConflictError` counts as already delivered.
+- **Run records.** Records live under `<state>/agy-runs/<sha256(sessionId).slice(0, 32)>.json`
+  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). Each file
+  holds `v` (`1`), `owner` (`{ pid, start }` from `ps -o lstart=`), `created`, `state` (`"running"`
+  or `"delivering"`), `location`, `parent`, `ownerScope` (`[projectID, directory, workspaceID]`),
+  `cwd`, `readOnly`, `role`, `sessionId`, `modelRef`, `label`, `nativeLaunch`, `deliveryID`,
+  `source` (`{ type: "tool", messageID, id }`), and `worker` (`{ pid, start }`). No prompts,
+  replies or credentials are written to disk.
+- **States `running` and `delivering`.** Runs start as `running`. Only a `completed` outcome
+  marks the record `delivering` before calling `ctx.session.synthetic`. An error outcome whose
+  delivery fails stays `running` so the next start continues the turn. A `delivering` record whose
+  delivery fails stays on disk so the next start repeats only the delivery. Once delivery succeeds
+  or hits `SyntheticConflictError`, the record is removed.
+- **Claiming per location.** Recovery is deferred one macrotask (`setImmediate`) after setup; an
+  immediate unload leaves records untouched. Each plugin instance scans `<state>/agy-runs/` and
+  claims only records matching its `ctx.location.directory` whose owner process is provably gone
+  (`ESRCH`, or a live PID whose `ps -o lstart=` differs from `owner.start`; an unknown start or
+  failed `ps` while the PID lives counts as alive). Claiming uses an atomic rename to a claim
+  file (dead claimants' stale claim files are also recoverable). The owned copy replaces the claim
+  first, then the claim is renamed to the record, so no crash leaves a claim beside its record.
+  Claimed runs enter memory immediately so cancel or `session.deleted` reaches them while queued,
+  and are recovered one at a time. A plugin that closes while a claimed run is still unstarted
+  returns that record to its dead owner (`release`), so the next start claims it. Before running,
+  recovery verifies the parent session and `ownerScope` via `ctx.session.get` (removing mismatched
+  records), checks `agyEnabled()` (delivering `agy_disabled` if off), checks the permission service
+  (delivering `agy_permission_unavailable` if absent, as a launch does), and registers the session via
+  `adopt` so another owner in the same process is left untouched. A record whose `cwd` is the
+  session's own directory resumes under that directory as given, not its real path. It sends `SIGTERM` to `-worker.pid` only when `sameProcess` confirms
+  both PID and start identity match; otherwise it leaves the process alone.
+- **Recovery prompts and history.** Recovery always sets `requireHistory: true` on `session/load`
+  for both `running` and `delivering` records. If `session/load` fails with an ACP error or
+  replays no non-slash `user_message_chunk`, no prompt is sent and the parent receives
+  `<background-result>` with `state="error"` and `agy_restart_lost`. Otherwise `running` records send `CONTINUE_PROMPT`
+  (`"OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."`),
+  and `delivering` records load in plan mode (`planMode: true`) and send `REPEAT_PROMPT`
+  (`"Your final answer was not delivered. Repeat your final answer exactly. Do no other work."`).
+  Read-only records keep AGY's read-only prefix before either prompt. Recovered runs update the
+  record's `worker` on `onStarted`, ask `ctx.permission.assert` with the `explore` role for read-only
+  records and `general` otherwise, and with the saved `source` (`{ ...record.source, type: "tool" }`),
+  and get no Desktop transcript offer (prompts are not stored).
+- **Cancellation and `session.deleted`.** `agy_subagent { session_id, cancel: true }` from the
+  launching parent aborts an active background run that this process runs, in any plugin instance
+  in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
+  deletes an on-disk record for that parent, returns `{ status: "cancelled", session_id }`, and
+  delivers no `<background-result>`. `session.deleted` aborts in-setup launches and background runs
+  for that parent, deletes its on-disk records, and delivers nothing. Full server shutdown leaves
+  unfinished records on disk for the next start.
+- **Not covered.** OpenCode's native `cancel` tool and job list do not see AGY runs. Recovered
+  runs have no Desktop transcript link. If AGY loses its session history, recovery delivers
+  `agy_restart_lost` and cannot continue or repeat the turn.
+
+Observed live on 17 December 2026: OpenCode 2.6.1 (the CLI Desktop bundles), AGY 1.6.0.
+A private `opencode serve` loaded the packaged plugin from a throwaway clone, with isolated config
+and state. A local fixture model called `agy_subagent` once, through Code Mode's `execute`; the AGY
+turn (read-only, `gemini-4-hydrogen`) was real. Four seconds after the run record appeared, the
+server got SIGTERM. It exited with the record still on disk, and the AGY worker still running in
+its own process group. After the server started again, the plugin claimed the record and stopped
+the old worker (PID and start matched). It then loaded the AGY session and continued the turn. The
+parent got one `<background-result kind="subagent" state="completed">` and woke once; there was one
+launch and one Started notice, and the record folder ended empty. On AGY 1.6.0, `session/load`
+replays history before its response, so no replayed chunk reaches the reply. Told to continue, the
+model restated its partial list and started over; AGY's safety filter then cut the second pass, and
+that text came back as the answer.
+
+### Process restarts: live checks (17 December 2026)
+
+Two checks the background-run design depends on, on OpenCode 2.6.1 (the CLI Desktop
+bundles) and AGY 1.5.32:
+
+- **A permission request on an idle session.** A private `opencode serve` with
+  a throwaway local plugin called `ctx.permission.assert` (`read`, rules set to ask) on a
+  session that never ran a turn. `GET /api/session/<id>/permission` listed the request, and
+  `assert` resolved only after `POST …/reply` with `once`. No model call. Desktop's permission
+  dock draws from the pending queue and does not check whether the session is running
+  (`session-view/src/dock/mod.rs`, v2.6.1).
+- **History of a killed turn.** `agy acp --stdio --process-per-session --sandbox`: a
+  plan-mode prompt was sent, and the worker's process group got SIGKILL at the first
+  `agent_message_chunk`. A new worker's `session/load` replayed `user_message_chunk` with
+  the prompt, the partial `agent_message_chunk` and an `agent_thought_chunk`. Setting the mode
+  also replays as a user chunk (`/plan`), so a history check must ignore such slash markers.
 
 **Not verified:**
 
