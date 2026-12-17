@@ -150,7 +150,23 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
   // The claim each record this instance took, by AGY session ID, with the owner the claim replaced: `release` restores it.
   const claims = new Map()
 
+  // The folder is trusted only as a real directory this user owns, with no group or other access. A missing folder is
+  // trusted: the first write creates it with mode 0700.
+  function trusted() {
+    let stat
+    try {
+      stat = lstatSync(dir)
+    } catch (error) {
+      return error?.code === "ENOENT"
+    }
+    return stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0
+  }
+  function requireTrusted() {
+    if (!trusted()) throw new Error("the AGY run records folder is not private to this user")
+  }
+
   function writeAtomic(file, data) {
+    requireTrusted()
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const temp = `${file}.tmp-${pid}-${randomBase62(8)}`
     try {
@@ -177,6 +193,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
     },
 
     mark(sessionId, state) {
+      requireTrusted()
       const file = fileFor(sessionId)
       const record = readRecord(file)
       if (!record) return false
@@ -185,10 +202,11 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
     },
 
     remove(sessionId) {
-      try { unlinkSync(fileFor(sessionId)) } catch {}
+      try { if (trusted()) unlinkSync(fileFor(sessionId)) } catch {}
     },
 
     list() {
+      if (!trusted()) return []
       let names
       try { names = readdirSync(dir) } catch { return [] }
       return names.filter((name) => RECORD_FILE.test(name)).map((name) => readRecord(join(dir, name))).filter(Boolean)
@@ -196,6 +214,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
 
     async orphans(location) {
       const found = []
+      if (!trusted()) return found
       let names
       try { names = readdirSync(dir) } catch { return found }
       for (const name of names) {
@@ -238,6 +257,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
       const previous = claims.get(sessionId)
       if (!previous) return false
       claims.delete(sessionId)
+      requireTrusted()
       const file = fileFor(sessionId)
       const record = readRecord(file)
       if (!record || record.owner?.pid !== pid) return false

@@ -1174,7 +1174,9 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   attribute or `metadata.childID` for an AGY session ID (Desktop promotes those to clickable
   OpenCode child sessions). `SyntheticConflictError` counts as already delivered.
 - **Run records.** Records live under `<state>/agy-runs/<sha256(sessionId).slice(0, 32)>.json`
-  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). Each file
+  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). A folder that is
+  a symlink, not owned by this user, or open to group or others is not trusted: `list` and `orphans`
+  return nothing and writes throw (a `remove` does nothing). Each file
   holds `v` (`1`), `owner` (`{ pid, start }` from `ps -o lstart=`), `created`, `state` (`"running"`
   or `"delivering"`), `location`, `parent`, `ownerScope` (`[projectID, directory, workspaceID]`),
   `cwd`, `readOnly`, `role`, `sessionId`, `modelRef`, `label`, `nativeLaunch`, `deliveryID`,

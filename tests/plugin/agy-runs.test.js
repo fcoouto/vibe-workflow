@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -277,6 +277,39 @@ test("a record with the optional fields absent or null is still valid", { timeou
   createAgyRuns({ dir, identity: () => "me" }).save(record({ sessionId: "ses_2", state: "delivering", deliveryID: messageID(), worker: undefined }))
   assert.deepEqual(createAgyRuns({ dir }).list().map(r => r.sessionId).sort(), ["ses_1", "ses_2"])
 })
+
+test("a records folder that is a symlink is never read or written through", { timeout: 10000 }, async (t) => {
+  const elsewhere = await tempDir(t)
+  createAgyRuns({ dir: elsewhere, pid: deadPid(), identity: () => "dead" }).save(record())
+  const [target] = readdirSync(elsewhere)
+  const dir = join(await tempDir(t), "runs")
+  symlinkSync(elsewhere, dir)
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  assert.deepEqual(runs.list(), [])
+  assert.deepEqual(await runs.orphans("/repo"), [])
+  assert.throws(() => runs.save(record({ sessionId: "ses_2" })))
+  assert.throws(() => runs.mark("ses_1", "delivering"))
+  runs.remove("ses_1")
+  assert.deepEqual(readdirSync(elsewhere), [target])
+})
+
+test("a records folder open to other users is not trusted: reads see nothing and writes throw", { timeout: 10000 }, async (t) => {
+  const dir = join(await tempDir(t), "runs")
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record())
+  chmodSync(dir, 0o755)
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  assert.deepEqual(runs.list(), [])
+  assert.deepEqual(await runs.orphans("/repo"), [])
+  assert.throws(() => runs.save(record({ sessionId: "ses_2" })))
+  assert.throws(() => runs.mark("ses_1", "delivering"))
+  runs.remove("ses_1")
+  assert.equal(readdirSync(dir).length, 1)
+  chmodSync(dir, 0o700)
+  assert.equal(createAgyRuns({ dir, identity: () => "me" }).list().length, 1)
+})
+
+// A folder owned by another user is refused the same way; creating one needs a second account, so the owner check
+// (`stat.uid === process.getuid()`) is covered by reading the code, not by a test here.
 
 test("a record file that is a symlink is never read as a record", { timeout: 10000 }, async (t) => {
   const dir = await tempDir(t)
