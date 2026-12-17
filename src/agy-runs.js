@@ -53,7 +53,9 @@ export function ownerIdentity(pid) {
   }
 }
 
-// True unless the owner is provably gone: a missing PID, or a PID now held by a different process.
+// True unless the owner is provably gone: an exited PID (ESRCH), or a live PID whose start identity
+// is known and differs from the recorded one. A record saved without a known start (`start` null)
+// is never taken over while its PID lives. Other kill errors (EPERM) and unknown identity count as alive.
 export function ownerAlive(owner, identity = ownerIdentity) {
   try {
     try {
@@ -61,6 +63,7 @@ export function ownerAlive(owner, identity = ownerIdentity) {
     } catch (error) {
       return error?.code !== "ESRCH"
     }
+    if (owner.start == null) return true
     const now = identity(owner.pid)
     return now == null || now === owner.start
   } catch {

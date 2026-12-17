@@ -103,6 +103,14 @@ test("ownerAlive: an unknown identity (ps failed) is alive", { timeout: 10000 },
   assert.equal(ownerAlive({ pid: process.pid, start: "x" }, () => null), true)
 })
 
+test("ownerAlive: a live PID with an unknown saved start is alive", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: process.pid, start: null }, () => "anything"), true)
+})
+
+test("ownerAlive: an exited PID with an unknown saved start is dead", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: deadPid(), start: null }, () => "anything"), false)
+})
+
 test("ownerAlive: EPERM from kill means alive", { timeout: 10000 }, (t) => {
   t.mock.method(process, "kill", () => {
     const error = new Error("EPERM")
@@ -127,6 +135,14 @@ test("orphans skips a record owned by a live owner", { timeout: 10000 }, async (
   const dir = await tempDir(t)
   createAgyRuns({ dir, identity: () => "live" }).save(record())
   assert.deepEqual(await createAgyRuns({ dir, identity: () => "live" }).orphans("/repo"), [])
+})
+
+test("orphans skips a record whose owner start was unknown when saved", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, identity: () => null }).save(record())
+  const runs = createAgyRuns({ dir, identity: () => "anything" })
+  assert.deepEqual(runs.list()[0].owner, { pid: process.pid, start: null })
+  assert.deepEqual(await runs.orphans("/repo"), [])
 })
 
 test("orphans skips a record of another location", { timeout: 10000 }, async (t) => {
