@@ -1188,7 +1188,9 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   marks the record `delivering` before calling `ctx.session.synthetic`. An error outcome whose
   delivery fails stays `running` so the next start continues the turn. A `delivering` record whose
   delivery fails stays on disk so the next start repeats only the delivery. Once delivery succeeds
-  or hits `SyntheticConflictError`, the record is removed.
+  or hits `SyntheticConflictError`, the record is removed. Only the session's newest turn removes it.
+  That turn is tracked per process (shared by every plugin instance in the process, like the running-turn
+  map), so an older instance reloaded in the same process never removes a newer turn's record.
 - **Claiming per location.** Recovery is deferred one macrotask (`setImmediate`) after setup; an
   immediate unload leaves records untouched. Each plugin instance scans `<state>/agy-runs/` and
   claims only records matching its `ctx.location.directory` whose owner process is provably gone
