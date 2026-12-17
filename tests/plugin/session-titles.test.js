@@ -2588,20 +2588,19 @@ test("a binding survives a restart through plugin storage", async (t) => {
 })
 
 test("a record and title from the marked version move to circles at the next turn end", async (t) => {
-  for (const legacy of ["\uFFFB▰▱▱▱▱ WAITING · Fix login flow"]) {
-    const storage = memoryStorage()
-    const first = await host(t, { storage })
-    await first.write(SPEC)
-    await first.end()
-    first.registered.close()
-    storage.data.get(KEY).last = legacy
-    const second = await host(t, { storage, root: first.root })
-    second.titles.set("ses_1", legacy)
-    second.facts.changed = ["src/login.js"]
-    await second.end()
-    assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true), legacy)
-    assert.equal(storage.data.get(KEY).silenced, false, legacy)
-  }
+  const legacy = "\uFFFB▰▱▱▱▱ WAITING · Fix login flow"
+  const storage = memoryStorage()
+  const first = await host(t, { storage })
+  await first.write(SPEC)
+  await first.end()
+  first.registered.close()
+  storage.data.get(KEY).last = legacy
+  const second = await host(t, { storage, root: first.root })
+  second.titles.set("ses_1", legacy)
+  second.facts.changed = ["src/login.js"]
+  await second.end()
+  assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(storage.data.get(KEY).silenced, false)
 })
 
 test("an early first meter whose save was lost is not read as a rename after a restart", async (t) => {
