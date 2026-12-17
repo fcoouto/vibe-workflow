@@ -166,7 +166,9 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
     } catch (error) {
       return error?.code === "ENOENT"
     }
-    return stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0
+    // Without `getuid` (not POSIX), only the symlink and mode checks apply.
+    const owned = typeof process.getuid !== "function" || stat.uid === process.getuid()
+    return stat.isDirectory() && owned && (stat.mode & 0o077) === 0
   }
   function requireTrusted() {
     if (!trusted()) throw new Error("the AGY run records folder is not private to this user")
@@ -175,6 +177,8 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
   function writeAtomic(file, data) {
     requireTrusted()
     mkdirSync(dir, { recursive: true, mode: 0o700 })
+    // Checked again after the create: a symlink or a permissive folder that appeared in the race window is refused.
+    requireTrusted()
     const temp = `${file}.tmp-${pid}-${randomBase62(8)}`
     try {
       // `wx` never reuses a temp file another writer owns.
@@ -253,7 +257,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
           try { renameSync(claim, source) } catch {}
           continue
         }
-        claims.set(owned.sessionId, claimed.owner)
+        claims.set(owned.sessionId, { owner: claimed.owner, deliveryID: claimed.deliveryID })
         found.push(owned)
       }
       return found
@@ -261,14 +265,15 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
 
     // Gives back a record this instance claimed but never started: its owner returns to the dead one, so a later start claims it.
     release(sessionId) {
-      const previous = claims.get(sessionId)
-      if (!previous) return false
+      const claim = claims.get(sessionId)
+      if (!claim) return false
       claims.delete(sessionId)
       requireTrusted()
       const file = fileFor(sessionId)
       const record = readRecord(file)
-      if (!record || record.owner?.pid !== pid) return false
-      writeAtomic(file, { ...record, owner: previous })
+      // Only the claimed record itself goes back: another turn of this process may have saved its own under the session.
+      if (!record || record.owner?.pid !== pid || record.deliveryID !== claim.deliveryID) return false
+      writeAtomic(file, { ...record, owner: claim.owner })
       return true
     },
   }

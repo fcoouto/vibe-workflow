@@ -311,6 +311,35 @@ test("a records folder open to other users is not trusted: reads see nothing and
 // A folder owned by another user is refused the same way; creating one needs a second account, so the owner check
 // (`stat.uid === process.getuid()`) is covered by reading the code, not by a test here.
 
+test("release leaves a record another turn of this process saved under the same session", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record({ deliveryID: messageID() }))
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  const [claimed] = await runs.orphans("/repo")
+  // A live turn of this same process saves its own record under the session before the claim is released.
+  const live = record({ deliveryID: messageID(), state: "delivering" })
+  createAgyRuns({ dir, identity: () => "me" }).save(live)
+  assert.equal(runs.release(claimed.sessionId), false)
+  const [kept] = runs.list()
+  assert.equal(kept.deliveryID, live.deliveryID)
+  assert.equal(kept.owner.pid, process.pid)
+})
+
+test("the folder check still runs when the process has no getuid", { timeout: 10000 }, async (t) => {
+  const dir = join(await tempDir(t), "runs")
+  createAgyRuns({ dir, identity: () => "me" }).save(record())
+  const getuid = process.getuid
+  process.getuid = undefined
+  try {
+    assert.equal(createAgyRuns({ dir, identity: () => "me" }).list().length, 1)
+    chmodSync(dir, 0o755)
+    assert.deepEqual(createAgyRuns({ dir, identity: () => "me" }).list(), [])
+    chmodSync(dir, 0o700)
+  } finally {
+    process.getuid = getuid
+  }
+})
+
 test("a record file that is a symlink is never read as a record", { timeout: 10000 }, async (t) => {
   const dir = await tempDir(t)
   const elsewhere = await tempDir(t)

@@ -1273,24 +1273,29 @@ export default {
       // dead owner, so the next start claims it.
       if (entry.cancelled) return
       if (closed) return void runs.release(sessionId)
+      // A launch or resume registered its own run for this session while the lookup ran: that run keeps its entry and record.
+      if (background.get(sessionId) !== entry) return
       const scope = session ? JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
         session.location?.workspaceID ?? null]) : null
       if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
-      latestRun.set(sessionId, record.deliveryID)
+      // A newer turn of this process owns the session's record and reminder: this recovery leaves them and gives its claim back.
+      if (latestRun.has(sessionId)) return void runs.release(sessionId)
       const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label, modelRef: record.modelRef }
-      if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
+      // Nothing else owns the session here (checked above, with no await since), so this recovery owns its delivery.
+      if (!agyEnabled()) { latestRun.set(sessionId, record.deliveryID); return settleRun(run, { answer: agyDisabled() }) }
       // The launch refused without a permission service; a recovered turn refuses the same way, with no AGY traffic.
-      if (typeof ctx.permission?.assert !== "function") return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
+      if (typeof ctx.permission?.assert !== "function") {
+        latestRun.set(sessionId, record.deliveryID)
+        return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
+      }
       // A launch without its own cwd ran in the session's directory as given, so it resumes under that same path.
       const sameDirectory = record.cwd === session.location.directory
       let cwd = record.cwd
       try { cwd = realpathSync(record.cwd) } catch {}
       // Registers the session first: a session another owner in this process holds is left to that owner, untouched.
       if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd: sameDirectory ? record.cwd : cwd,
-        readOnly: record.readOnly === true })) {
-        latestRun.delete(sessionId)
-        return
-      }
+        readOnly: record.readOnly === true })) return
+      latestRun.set(sessionId, record.deliveryID)
       // Only a worker provably the recorded process is stopped; an unknown or reused PID never is.
       if (sameProcess(record.worker)) {
         try { process.kill(-record.worker.pid, "SIGTERM") } catch {}

@@ -2914,6 +2914,56 @@ test("an old instance's delivery never removes a newer turn's record of the same
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
 })
 
+test("a recovery that reaches its session while a live turn runs it leaves that turn's entry and record alone", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const first = await noticeHarness(t, undefined, undefined, { fixture })
+  // The session is known to this process: a first turn completes and its delivery finishes, so the session is idle.
+  const done = await first({ prompt: "Write the first report" }, { sessionID: "parent", agent: "build" })
+  assert.equal(done.status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  const record = storedRecord(fixture, { sessionId: done.session_id })
+  await writeHistory(fixture, record.sessionId, ["Write the first report"])
+  await storeOrphan(fixture, record)
+  // Instance B claims the record and registers its run, then waits at its parent lookup until the live turn has started.
+  const lookup = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let gateNext = false
+  try {
+    const children = { get: async id => {
+      if (id !== "parent") return undefined
+      await lookup.promise
+      return { id, projectID: "test", location: { directory: fixture.directory } }
+    } }
+    const recovering = await noticeHarness(t, undefined, undefined, { fixture, children })
+    await untilAgy(() => createAgyRuns({ dir: runsDir(fixture) }).list().some(r => r.sessionId === record.sessionId &&
+      r.owner.pid === process.pid))
+    // Instance A resumes the same session; its delivery is held until released below.
+    const live = await noticeHarness(t, async notice => {
+      if (gateNext && notice.metadata?.source === "subagent") { gateNext = false; await gate.promise }
+    }, undefined, { fixture })
+    gateNext = true
+    const started = JSON.parse((await live.tools.get("agy_subagent").execute({ session_id: record.sessionId, prompt: "Write one" },
+      { sessionID: "parent", agent: "build" })).content)
+    assert.equal(started.status, "started", JSON.stringify(started))
+    assert.equal((await untilResult(live.synthetics, record.sessionId)).status, "completed")
+    const [running] = createAgyRuns({ dir: runsDir(fixture) }).list()
+    assert.equal(running.sessionId, record.sessionId)
+    // The recovery reaches its session now: the live turn's entry and record stand, and the recovery delivers nothing.
+    lookup.resolve()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(r => r.deliveryID), [running.deliveryID])
+    assert.deepEqual(subagentDeliveries(recovering), [])
+    // Releasing the held delivery: the live turn removes its record and delivers once.
+    gate.resolve()
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+    assert.deepEqual(subagentDeliveries(live).map(n => n.id), [running.deliveryID])
+    assert.deepEqual(subagentDeliveries(recovering), [])
+  } finally {
+    gate.resolve()
+    lookup.resolve()
+  }
+})
+
 test("closing while a claimed record waits leaves the rest for the next start, which continues them", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const marker = join(fixture.directory, "close-wait")
