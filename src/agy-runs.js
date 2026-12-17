@@ -54,7 +54,9 @@ export function ownerIdentity(pid) {
   // Only a positive integer names a process; anything else has no start identity.
   if (!Number.isInteger(pid) || pid <= 0) return null
   try {
+    // A fixed locale and time zone, so every OpenCode process reads the same start for the same process.
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" },
       encoding: "utf8",
       timeout: 2000,
       stdio: ["ignore", "pipe", "ignore"],

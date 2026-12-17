@@ -242,3 +242,21 @@ test("a record file that is a symlink is never read as a record", { timeout: 100
   symlinkSync(join(elsewhere, target), join(dir, target))
   assert.deepEqual(createAgyRuns({ dir }).list(), [])
 })
+
+test("ownerIdentity reads the same start for a process under any locale or time zone", { timeout: 10000 }, () => {
+  const saved = { TZ: process.env.TZ, LC_ALL: process.env.LC_ALL }
+  try {
+    delete process.env.TZ
+    delete process.env.LC_ALL
+    const plain = ownerIdentity(process.pid)
+    assert.ok(plain)
+    process.env.TZ = plain.includes("UTC") ? "Asia/Tokyo" : "Pacific/Kiritimati"
+    process.env.LC_ALL = "pt_BR.UTF-8"
+    assert.equal(ownerIdentity(process.pid), plain)
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
