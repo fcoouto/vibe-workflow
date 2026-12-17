@@ -350,10 +350,17 @@ branch whose pull request #346 was already merged on GitHub, the turn end showed
 
 Changed for OpenCode Desktop 2.6.0 (17 December 2026): the desktop moved from
 Electron to its native Rune renderer, and its default UI font, Inter, has no
-`▰`, `▱` or U+FFFB glyph. The meter is now `•` and `◦` (both in Inter), with no
-marker, as the user chose. Titles written by earlier versions (`U+FFFB` plus
-`▰▱`) still count as the plugin's meter, so their sessions switch to the dots
-at the next write. The evidence above predates this change.
+`▰`, `▱` or U+FFFB glyph. A first fix used Inter's `•` and `◦`; the user found
+them too small, and Inter has no filled/empty pair between those and `●○`.
+Rendered test titles in the desktop then settled the meter: U+26AB and U+26AA
+(medium black and white circle), each followed by U+FE0E so macOS draws text,
+not color emoji. Inter lacks them; macOS supplies them (Apple Symbols has the
+pair at one size and centre, between Inter's two circle sizes). Pairs from
+different places were misaligned (`⦁` with `⚬`), and `▰▱` from the macOS
+fallback looked too large. There is still no U+FFFB marker. Titles written
+before the dots (`U+FFFB` plus `▰▱`) still count as the plugin's meter, so their
+sessions switch at the next write; the short-lived dot titles are not
+recognised, as the user chose. The evidence above predates this change.
 
 Not observed:
 
