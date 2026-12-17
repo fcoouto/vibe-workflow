@@ -1149,6 +1149,23 @@ turn. Wrong parent, directory and mode sent no load or prompt. The coordinating
 model was a local fixture; all three AGY turns were real. The live test did not
 open a Desktop transcript; tests cover both linked and plain notices.
 
+### Process restarts: live checks (17 December 2026)
+
+Two checks the background-run design depends on, on OpenCode 2.6.1 (the CLI Desktop
+bundles) and AGY 1.5.32:
+
+- **A permission request on an idle session.** A private `opencode serve` with
+  a throwaway local plugin called `ctx.permission.assert` (`read`, rules set to ask) on a
+  session that never ran a turn. `GET /api/session/<id>/permission` listed the request, and
+  `assert` resolved only after `POST …/reply` with `once`. No model call. Desktop's permission
+  dock draws from the pending queue and does not check whether the session is running
+  (`session-view/src/dock/mod.rs`, v2.6.1).
+- **History of a killed turn.** `agy acp --stdio --process-per-session --sandbox`: a
+  plan-mode prompt was sent, and the worker's process group got SIGKILL at the first
+  `agent_message_chunk`. A new worker's `session/load` replayed `user_message_chunk` with
+  the prompt, the partial `agent_message_chunk` and an `agent_thought_chunk`. Setting the mode
+  also replays as a user chunk (`/plan`), so a history check must ignore such slash markers.
+
 **Not verified:**
 
 - A real quota exhaustion or a change of signed-in account during a session. The account key
