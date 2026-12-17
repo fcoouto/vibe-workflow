@@ -921,7 +921,9 @@ export default {
           return reject({ status: "error", error: "invalid_session" })
         }
         let deep
-        try { deep = await depthReached(ctx, session) } catch { return reject({ status: "error", error: "invalid_session" }) }
+        try { deep = await depthReached(ctx, session) } catch {
+          return reject(closed ? reloadingAgy : { status: "error", error: "invalid_session" })
+        }
         if (deep) return reject({ status: "error", error: "agy_depth_limit" })
         if (closed) return reject(reloadingAgy)
         const role = request.read_only === true ? "explore" : "general"
