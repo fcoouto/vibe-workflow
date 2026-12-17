@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerIdentity, sameProcess } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -930,7 +930,8 @@ export default {
         if (background.get(sessionId) === entry) background.delete(sessionId)
         if (entry.cancelled) return
         const result = answer ?? (error && { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef })
-        if (owns()) try { runs.mark(sessionId, "delivering") } catch {}
+        // Only a finished answer is marked: an error stays running, so a failed delivery continues the turn next start.
+        if (owns() && result?.status === "completed") try { runs.mark(sessionId, "delivering") } catch {}
         const delivered = await agentSessions.deliver({ parent: { ...session, id: parent }, label, deliveryID, sessionId,
           answer: result, model: agyModels.snapshotModel(result.model_ref), offer })
         if (!delivered || !owns()) return
@@ -1039,7 +1040,7 @@ export default {
           try {
             runs.save({ created: startedAt, state: "running", location: ctx.location.directory, parent: sessionID, ownerScope,
               cwd: launchCwd(request, dir), readOnly: role === "explore", role, sessionId, modelRef, label, nativeLaunch,
-              deliveryID, source: { messageID, id }, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } })
+              deliveryID, source, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } })
           } catch {}
           const ref = typeof modelRef === "string" ? modelRef.split("#")[0] : null
           reminder.dispatched(sessionID, ref, `agy:${sessionId}`, candidatesFor(sessionID, ref), resumed)
@@ -1211,6 +1212,9 @@ export default {
     // Continues the turns an earlier process left running, one claimed record at a time, after setup. A claimed record
     // is registered at once, so a cancel or a deleted parent reaches it while it waits its turn.
     async function recoverRuns() {
+      // Yields once, so the synchronous folder reads and owner checks run after setup has returned.
+      await Promise.resolve()
+      if (closed) return
       const waiting = []
       for (const record of await runs.orphans(directory)) {
         if (background.has(record.sessionId)) continue
@@ -1241,25 +1245,32 @@ export default {
       try { session = await ctx.session.get({ sessionID: parent }) } catch {}
       // A cancel or a deleted parent already removed the record; a closing plugin leaves it for the next start.
       if (entry.cancelled || closed) return
-      const scope = session && JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
-        session.location?.workspaceID ?? null])
-      if (scope !== record.ownerScope) return runs.remove(sessionId)
+      const scope = session ? JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
+        session.location?.workspaceID ?? null]) : null
+      if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
       latestRun.set(sessionId, record.deliveryID)
       const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label: record.label, modelRef: record.modelRef }
       if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
-      if (record.worker && ownerAlive(record.worker)) {
-        try { process.kill(-record.worker.pid, "SIGTERM") } catch {}
-      }
       let cwd = record.cwd
       try { cwd = realpathSync(record.cwd) } catch {}
-      agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd, readOnly: record.readOnly === true })
+      // Registers the session first: a session another owner in this process holds is left to that owner, untouched.
+      if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd, readOnly: record.readOnly === true })) {
+        latestRun.delete(sessionId)
+        return
+      }
+      // Only a worker provably the recorded process is stopped; an unknown or reused PID never is.
+      if (sameProcess(record.worker)) {
+        try { process.kill(-record.worker.pid, "SIGTERM") } catch {}
+      }
       const delivering = record.state === "delivering"
       const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
         model: record.modelRef, read_only: record.readOnly, cwd: record.cwd, description: record.label },
       { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
-        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.role, source: record.source, ...check }),
-        // A repeat only delivers an answer the turn already finished, so it runs in plan mode, without history.
-        requireHistory: !delivering, planMode: delivering,
+        // The saved source is the launch's; it gets the type the launch asserted with.
+        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.role,
+          source: record.source ? { ...record.source, type: "tool" } : undefined, ...check }),
+        // Every recovery needs the turn's history: a repeat on an empty session would invent an answer.
+        requireHistory: true, planMode: delivering,
         onStarted: ({ worker }) => {
           if (entry.cancelled) return
           try { runs.save({ ...record, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } }) } catch {}

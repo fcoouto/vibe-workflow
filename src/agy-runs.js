@@ -57,6 +57,8 @@ export function ownerIdentity(pid) {
 // is known and differs from the recorded one. A record saved without a known start (`start` null)
 // is never taken over while its PID lives. Other kill errors (EPERM) and unknown identity count as alive.
 export function ownerAlive(owner, identity = ownerIdentity) {
+  // A PID that names no process (missing, zero, negative, fractional) is gone, never a live owner.
+  if (!Number.isInteger(owner?.pid) || owner.pid <= 0) return false
   try {
     try {
       process.kill(owner.pid, 0)
@@ -68,6 +70,18 @@ export function ownerAlive(owner, identity = ownerIdentity) {
     return now == null || now === owner.start
   } catch {
     return true
+  }
+}
+
+// True only when `worker` provably is the process a record named: a PID other than this process's, and the recorded
+// start identity equal to the live one. Anything unknown is not the same process, so it is never signalled.
+export function sameProcess(worker, identity = ownerIdentity) {
+  const pid = worker?.pid
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || typeof worker.start !== "string") return false
+  try {
+    return identity(pid) === worker.start
+  } catch {
+    return false
   }
 }
 

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { answerBody, createAgyRuns, messageID, ownerAlive, renderResult } from "../../src/agy-runs.js"
+import { answerBody, createAgyRuns, messageID, ownerAlive, renderResult, sameProcess } from "../../src/agy-runs.js"
 
 async function tempDir(t) {
   const dir = await mkdtemp(join(tmpdir(), "agy-runs-"))
@@ -109,6 +109,27 @@ test("ownerAlive: a live PID with an unknown saved start is alive", { timeout: 1
 
 test("ownerAlive: an exited PID with an unknown saved start is dead", { timeout: 10000 }, () => {
   assert.equal(ownerAlive({ pid: deadPid(), start: null }, () => "anything"), false)
+})
+
+test("ownerAlive: a PID that names no process is never alive", { timeout: 10000 }, () => {
+  for (const pid of [null, undefined, 0, -1, 1.5, "42"]) {
+    assert.equal(ownerAlive({ pid, start: "x" }, () => "x"), false, String(pid))
+  }
+})
+
+test("sameProcess: only a worker whose PID and start identity both match is the same process", { timeout: 10000 }, () => {
+  assert.equal(sameProcess({ pid: 4242, start: "s" }, () => "s"), true)
+  for (const pid of [null, undefined, 0, 1, -4242, 1.5, "4242"]) {
+    assert.equal(sameProcess({ pid, start: "s" }, () => "s"), false, String(pid))
+  }
+  // This process is never signalled, even when its own identity matches.
+  assert.equal(sameProcess({ pid: process.pid, start: "s" }, () => "s"), false)
+  assert.equal(sameProcess({ pid: 4242, start: null }, () => null), false)
+  assert.equal(sameProcess({ pid: 4242, start: undefined }, () => "s"), false)
+  // A reused PID has another start; an unknown identity (ps failed) is not provably the same process.
+  assert.equal(sameProcess({ pid: 4242, start: "s" }, () => "other"), false)
+  assert.equal(sameProcess({ pid: 4242, start: "s" }, () => null), false)
+  assert.equal(sameProcess(null, () => "s"), false)
 })
 
 test("ownerAlive: EPERM from kill means alive", { timeout: 10000 }, (t) => {
