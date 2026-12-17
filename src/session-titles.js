@@ -467,8 +467,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     await save(sessionID, entry, admitted)
   }
 
-  // A first meter written for this task whose bookkeeping was lost (a move or restart right after the write).
-  const firstMeterOf = (task, title) => [false, true].some((waiting) => title === compose(task.slug, task.cells, waiting))
+  // A first meter written for this task whose bookkeeping was lost (a move or restart right after the write),
+  // also in the marked `▰▱` form an earlier version wrote before an upgrade restart.
+  const firstMeterOf = (task, title) => [false, true].some((waiting) => {
+    const meter = compose(task.slug, task.cells, waiting)
+    return title === meter || title === `\uFFFB${meter.slice(0, 5).replaceAll("•", "▰").replaceAll("◦", "▱")}${meter.slice(5)}`
+  })
 
   async function sameRepository(a, b) {
     const [left, right] = await Promise.all([commonDir({ top: a, run }), commonDir({ top: b, run })])

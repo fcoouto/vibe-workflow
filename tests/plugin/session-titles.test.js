@@ -2587,7 +2587,28 @@ test("a binding survives a restart through plugin storage", async (t) => {
   assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
 })
 
+test("a record and title from the marked version move to dots at the next turn end", async (t) => {
+  const storage = memoryStorage()
+  const first = await host(t, { storage })
+  await first.write(SPEC)
+  await first.end()
+  first.registered.close()
+  const legacy = "\uFFFB▰▱▱▱▱ WAITING · Fix login flow"
+  storage.data.get(KEY).last = legacy
+  const second = await host(t, { storage, root: first.root })
+  second.titles.set("ses_1", legacy)
+  second.facts.changed = ["src/login.js"]
+  await second.end()
+  assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(storage.data.get(KEY).silenced, false)
+})
+
 test("an early first meter whose save was lost is not read as a rename after a restart", async (t) => {
+  // The second title is what the previous, marked version wrote before an upgrade restart.
+  for (const early of ["•◦◦◦◦ add cache", "\uFFFB▰▱▱▱▱ add cache"]) await earlyLost(t, early)
+})
+
+async function earlyLost(t, early) {
   const storage = memoryStorage()
   const first = await host(t, { storage })
   await first.write(SPEC)
@@ -2604,11 +2625,11 @@ test("an early first meter whose save was lost is not read as a rename after a r
   assert.equal(storage.data.get(KEY).task.fresh, true)
   first.registered.close()
   const second = await host(t, { storage, root: first.root })
-  second.titles.set("ses_1", "•◦◦◦◦ add cache")
+  second.titles.set("ses_1", early)
   await second.end()
-  assert.equal(second.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
-  assert.equal(storage.data.get(KEY).silenced, false)
-})
+  assert.equal(second.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache", early)
+  assert.equal(storage.data.get(KEY).silenced, false, early)
+}
 
 test("a finished meter without a stored task, old marked or new, takes a replacement's meter at once", async (t) => {
   for (const title of ["￻▰▰▰▰▰ Fix login flow", "••••• Fix login flow"]) {
@@ -2622,12 +2643,14 @@ test("a finished meter without a stored task, old marked or new, takes a replace
 })
 
 test("a live meter without a stored task is not reset to one cell before the turn end", async (t) => {
-  const h = await host(t)
-  h.titles.set("ses_1", "•••◦◦ Fix login flow")
-  h.facts.active = ["ses_1"]
-  await h.write(SPEC)
-  await settle()
-  assert.deepEqual(h.calls.update, [])
+  for (const title of ["•••◦◦ Fix login flow", "\uFFFB▰▰▰▱▱ Fix login flow"]) {
+    const h = await host(t)
+    h.titles.set("ses_1", title)
+    h.facts.active = ["ses_1"]
+    await h.write(SPEC)
+    await settle()
+    assert.deepEqual(h.calls.update, [], title)
+  }
 })
 
 test("a child's replacement spec uses the root title current on the root's queue", async (t) => {
