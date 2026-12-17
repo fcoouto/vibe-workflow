@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { test } from "node:test"
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import plugin from "../../index.js"
+import { createAgyRuns, messageID, renderResult } from "../../src/agy-runs.js"
 import {
   createAgyModels,
   createAgySubagent,
@@ -604,11 +605,12 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     let denyLaunch = false
     let editDecision = () => {}
     let location = { directory }
-    const tools = new Map()
+    const tools = new Map(), synthetics = []
     const cleanup = await plugin.setup({
       location: { directory }, options: { agy_acp_command: command, state_dir: directory },
       tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool) }) },
-      skill: { transform: async () => {} }, session: { hook: async () => {}, get: async () => ({ location }) },
+      skill: { transform: async () => {} }, session: { hook: async () => {}, get: async () => ({ location }),
+        synthetic: async (notice) => { synthetics.push(notice) } },
       permission: available ? { assert: async (request) => {
         calls.push(request)
         if (denyLaunch && request.resources.includes("general")) throw new Error("launch denied")
@@ -617,8 +619,11 @@ test("plugin checks launches as the caller and forwarded requests as the native 
       } } : undefined,
     })
     t.after(cleanup)
-    const run = async (input = {}) => JSON.parse((await tools.get("agy_subagent").execute(
-      { prompt: "CHECK_PERMS", ...input }, context)).content)
+    const run = async (input = {}) => {
+      const from = synthetics.length
+      const answer = JSON.parse((await tools.get("agy_subagent").execute({ prompt: "CHECK_PERMS", ...input }, context)).content)
+      return answer.status === "started" ? untilResult(synthetics, answer.session_id, from) : answer
+    }
     const approved = await run({ prompt: "EDIT_FIRST" })
     if (!available) {
       assert.equal(approved.error, "agy_permission_unavailable")
@@ -686,7 +691,7 @@ test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, 
   // root ← child ← grandchild: native OpenCode 2.6.0 refuses a subagent from the grandchild at the default depth 2.
   const sessions = { root: {}, child: { parentID: "root" }, grandchild: { parentID: "child" }, orphan: { parentID: "gone" } }
   const calls = []
-  const tools = new Map()
+  const tools = new Map(), synthetics = []
   const cleanup = await plugin.setup({
     location: { directory },
     options: { agy_acp_command: [...command, `--session-prefix=${basename(directory)}-`], state_dir: directory },
@@ -695,15 +700,17 @@ test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, 
     session: { hook: async () => {}, get: async ({ sessionID }) => {
       if (!sessions[sessionID]) throw new Error(`Session not found: ${sessionID}`)
       return { ...sessions[sessionID], location: { directory } }
-    } },
+    }, synthetic: async (notice) => { synthetics.push(notice) } },
     permission: { assert: async (request) => { calls.push(request) } },
   })
   t.after(cleanup)
   const run = async (sessionID, name = "agy_subagent") => {
+    const from = synthetics.length
     try {
-      return JSON.parse((await tools.get(name).execute({ agent: "Vibe", description: "Depth check", model: "agy-acp/demo#high",
+      const answer = JSON.parse((await tools.get(name).execute({ agent: "Vibe", description: "Depth check", model: "agy-acp/demo#high",
         ...(name === "agy_subagent" && { agent: undefined }), prompt: "EDIT_FIRST" },
       { sessionID, agent: "general", messageID: "msg", id: "call" })).content)
+      return answer.status === "started" ? await untilResult(synthetics, answer.session_id, from) : answer
     } catch (error) { return JSON.parse(error.message) }
   }
   const first = await run("child"); assert.equal(first.reply, "allow_once", JSON.stringify(first))
@@ -764,23 +771,30 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     t.after(() => { delete process.env.VCW_TEST_HOME })
   }
   const tools = options.tools ?? new Map()
+  const synthetics = []
   const unload = await plugin.setup({
     location: { directory: options.mismatch ? "/" : directory, project: { directory: options.worktree } },
     options: { agy_acp_command: [...command, `--session-prefix=${basename(fixture.directory)}-`], state_dir: directory },
     command: { transform: async cb => cb({ add: entry => options.commands?.set(entry.name, entry) }) },
     tool: { hook: options.titles && (async () => {}), transform: async (fn) => fn({ get: name => tools.get(name), add: tool => tools.set(tool.name, tool) }) },
-    event: options.titles && { subscribe: async function* () {} },
+    event: options.events ?? (options.titles && { subscribe: async function* () {} }),
     storage: options.titles?.storage,
     skill: { transform: async () => {} }, permission: { assert: permission },
     agent: options.agent,
     rpc: options.rpc,
     session: { hook: async () => {}, update: options.titles?.update, get: async ({ sessionID }) => options.children?.get(sessionID) ??
-      ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions, ...options.titles?.info }), synthetic },
+      ({ id: sessionID, projectID: "test", location: { directory }, permissions: options.permissions, ...options.titles?.info }),
+    synthetic: async (notice, ...rest) => { synthetics.push(notice); return synthetic?.(notice, ...rest) } },
   })
   t.after(unload)
-  const run = async (input, context = {}) => JSON.parse((await tools.get("agy_subagent").execute(
-    { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
-  return Object.assign(run, { unload, tools })
+  // A launch returns at once; the answer the caller reads is the background result that follows it.
+  const run = async (input, context = {}) => {
+    const from = synthetics.length
+    const answer = JSON.parse((await tools.get("agy_subagent").execute(
+      { prompt: "private prompt", ...input }, { sessionID: "parent", agent: "build", ...context })).content)
+    return answer.status === "started" ? untilResult(synthetics, answer.session_id, from) : answer
+  }
+  return Object.assign(run, { unload, tools, synthetics })
 }
 
 async function directHarness(t, beforeFinish, options = {}) {
@@ -797,14 +811,15 @@ async function directHarness(t, beforeFinish, options = {}) {
   const task = run.tools.get("task")
   assert.ok(task)
   const call = async (input = {}, sessionID = "parent") => {
+    const from = run.synthetics.length
     const result = await task.execute({
       agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high", read_only: true,
       prompt: "private task", ...input,
     }, { sessionID, agent: "build" })
+    // Desktop renders status: "completed" as another outcome instead of a launch. The child comes from the delivery.
+    assert.deepEqual(result.metadata, { runner: "agy_subagent" })
     const answer = JSON.parse(result.content)
-    // Desktop renders status: "completed" as another outcome instead of a launch.
-    assert.deepEqual(result.metadata, { runner: "agy_subagent", ...(answer.sessionID && { sessionID: answer.sessionID }) })
-    return answer
+    return answer.status === "started" ? untilResult(run.synthetics, answer.session_id, from) : answer
   }
   return { run, task, call, children, notices, calls }
 }
@@ -863,21 +878,22 @@ test("direct Vibe task resumes only the verified turn and emits outcomes once", 
   const [first, second] = await Promise.all([call(), call()])
   assert.match(first.reply, /high\/plan/)
   assert.deepEqual(calls[0].resources, ["explore", "agy_subagent"])
-  assert.notEqual(first.sessionID, second.sessionID)
-  assert.ok(children.has(first.sessionID))
-  const resume = { sessionID: first.sessionID }
+  assert.notEqual(first.childID, second.childID)
+  assert.ok(children.has(first.childID))
+  const resume = { sessionID: first.childID }
   await assert.rejects(call(resume, "other"), /invalid_session/)
   await assert.rejects(call({ ...resume, read_only: false }), /invalid_session/)
   await assert.rejects(call({ sessionID: first.session_id }), /invalid_session/)
   const updated = await call(resume)
   assert.equal(updated.session_id, first.session_id)
-  assert.notEqual(updated.sessionID, first.sessionID)
-  assert.equal(notices.at(-1).metadata.childID, updated.sessionID)
+  assert.notEqual(updated.childID, first.childID)
+  assert.equal(notices.at(-1).metadata.childID, updated.childID)
   await assert.rejects(call(resume), /invalid_session/)
   await call({ prompt: "NO_TEXT" })
   await call({ prompt: "PARTIAL cancelled" })
   assert.deepEqual(notices.map(n => n.metadata?.state), ["completed", "completed", "completed", "error", "cancelled"])
-  assert.doesNotMatch(JSON.stringify(notices), /private|agy-ses-/)
+  // The delivery names its AGY session in its text, by design; the notice metadata never names one.
+  assert.doesNotMatch(JSON.stringify(notices.map(({ text, ...rest }) => rest)), /private|agy-ses-/)
 })
 
 test("direct Vibe task rejects ambiguous public labels and malformed fields before approval", async t => {
@@ -929,6 +945,7 @@ test("direct Vibe task respects consent, launch denial and missing Desktop", asy
   assert.deepEqual(result.metadata, { runner: "agy_subagent" })
   const first = JSON.parse(result.content)
   assert.equal(first.sessionID, undefined)
+  await untilResult(run.synthetics, first.session_id)
   assert.equal(notices.length, 1)
   assert.equal((await run({ session_id: first.session_id })).status, "completed")
   await rm(grant)
@@ -951,18 +968,24 @@ test("direct Vibe task returns even if outcome delivery stalls", { timeout: 5000
   const answer = await run.tools.get("task").execute({
     agent: "Vibe", description: "Check", prompt: "read", model: "agy-acp/gemini-4-neon#high",
   }, { sessionID: "parent" })
-  assert.equal(JSON.parse(answer.content).status, "completed")
+  assert.equal(JSON.parse(answer.content).status, "started")
 })
 
 test("a late Vibe snapshot cannot resume a newer legacy turn", { timeout: 5000 }, async t => {
   const pending = Promise.withResolvers()
-  const { call, run, children } = await directHarness(t, count => count === 2 && pending.promise)
+  const { call, run, children, task } = await directHarness(t, count => count === 2 && pending.promise)
   const first = await call()
-  const delayed = call({ sessionID: first.sessionID })
+  const launched = JSON.parse((await task.execute({ agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high",
+    read_only: true, prompt: "private task", sessionID: first.childID }, { sessionID: "parent", agent: "build" })).content)
+  assert.equal(launched.status, "started")
   await untilAgy(() => children.size === 2)
   assert.equal((await run({ session_id: first.session_id, read_only: true })).status, "completed")
+  // The middle resume's own delivery is behind this point; the late turn's comes after the handoff resolves.
+  const afterMiddle = run.synthetics.length
   pending.resolve()
-  assert.equal((await delayed).sessionID, undefined)
+  const delayed = await untilResult(run.synthetics, launched.session_id, afterMiddle)
+  // The late child is verified and named in its delivery, but the newer turn never links it.
+  assert.match(delayed.childID, /^ses_/)
   await assert.rejects(call({ sessionID: [...children.keys()][1] }), /invalid_session/)
 })
 
@@ -1107,8 +1130,11 @@ test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => 
   await run({ prompt: "UNRELATED_ERROR" })
   assert.equal(notices[9].description, "Delegated task")
   assert.equal(notices[9].metadata.state, "error")
-  assert.ok(notices.every(n => n.sessionID === "parent" && n.resume === false))
-  assert.doesNotMatch(JSON.stringify(notices), /agy-ses-|private detail|private prompt|allow_once|Part 1|draft|Foreign/)
+  assert.ok(notices.every(n => n.sessionID === "parent"))
+  // Start notices say resume: false; the background result is the only synthetic without a resume key.
+  assert.deepEqual(notices.map(n => "resume" in n ? n.resume : "absent"), notices.map((_, i) => i % 2 ? "absent" : false))
+  // Delivery text carries the reply by design; the notice metadata and labels never carry a session, prompt or reply.
+  assert.doesNotMatch(JSON.stringify(notices.map(({ text, ...rest }) => rest)), /agy-ses-|private detail|private prompt|allow_once|Part 1|draft|Foreign/)
 })
 
 test("AGY returns before import; each successful Vibe turn links its own original prompt and reply", { timeout: 10000 }, async t => {
@@ -1121,13 +1147,18 @@ test("AGY returns before import; each successful Vibe turn links its own origina
   } }
   const run = await noticeHarness(t, n => notices.push(n), undefined, { fixture, children, rpc })
   const input = { prompt: "private task", read_only: true, model: "agy-acp/gemini-4-neon#high", description: "Review" }
-  const first = await run(input)
-  assert.equal(first.status, "completed")
-  assert.equal(tickets.length, 1)
+  // The launch answers at once; the transcript is offered only once the turn has finished.
+  // Both launches share one AGY session, so each delivery is found after the one before it.
+  const first = JSON.parse((await run.tools.get("agy_subagent").execute(input, { sessionID: "parent", agent: "build" })).content)
+  assert.equal(first.status, "started")
+  await untilAgy(() => tickets.length === 1)
   assert.equal(notices.length, 1)
   const follow = { session_id: first.session_id, read_only: true, prompt: "private follow-up", model: "claude-opus-5-5-low" }
-  const second = await run(follow)
-  for (const [i, request, result, providerID, variant] of [
+  const second = JSON.parse((await run.tools.get("agy_subagent").execute(follow, { sessionID: "parent", agent: "build" })).content)
+  assert.equal(second.status, "started")
+  await untilAgy(() => tickets.length === 2)
+  let after = 0
+  for (const [i, request, launch, providerID, variant] of [
     [0, input, first, "Google Antigravity CLI", "high"], [1, follow, second, "Anthropic (AGY)", "low"],
   ]) {
     const { ticket } = tickets[i]
@@ -1140,19 +1171,22 @@ test("AGY returns before import; each successful Vibe turn links its own origina
     assert.equal(info.model.variant, variant)
     assert.equal(messages.length, 2)
     assert.equal(messages[0].text, request.prompt)
-    assert.deepEqual(messages[1].content, [{ type: "text", text: result.reply }])
     assert.equal(messages[1].model.providerID, "agy-acp")
     assert.doesNotMatch(JSON.stringify(snapshot), /agy-ses-|Read-only task|private detail/)
     children.set(info.id, info)
+    // The result is admitted only after its transcript is handed off, so finish first.
     await handlers.finish({ ticket, receipt, directory: fixture.directory, ok: true })
-    await new Promise(resolve => setImmediate(resolve))
+    const result = await untilResult(run.synthetics, launch.session_id, after)
+    after = run.synthetics.indexOf(result.delivery) + 1
+    assert.deepEqual(messages[1].content, [{ type: "text", text: result.reply }])
     assert.equal(notices.at(-1).metadata.childID, info.id)
+    assert.equal(result.childID, info.id)
   }
   assert.equal(children.size, 2)
   await run({ ...follow, prompt: "PARTIAL max_tokens" })
   await run({ ...follow, prompt: "PARTIAL cancelled" })
   assert.equal(tickets.length, 2)
-  assert.doesNotMatch(JSON.stringify([tickets, notices]), /private|agy-ses-|Part 1|draft/)
+  assert.doesNotMatch(JSON.stringify([tickets, notices.map(({ text, ...rest }) => rest)]), /private|agy-ses-|Part 1|draft/)
 })
 
 test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
@@ -1164,7 +1198,7 @@ test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
     throw new Error("notice unavailable")
   })
   assert.equal((await run({ description: "A".repeat(100) })).status, "completed")
-  assert.equal(notices.length, 1)
+  assert.equal(notices.length, 2)
   stuck.resolve()
   assert.equal((await run()).status, "completed")
   assert.equal(notices.length, 4)
@@ -1179,6 +1213,21 @@ async function untilAgy(check) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.fail("Timed out waiting for the AGY fixture")
+}
+
+// The background result admitted for one launched run, parsed back to the answer shape the tool used to return.
+// `from` skips deliveries that came before this launch, so a resumed session finds its own result.
+async function untilResult(synthetics, sessionId, from = 0) {
+  let found
+  for (let attempt = 0; attempt < 500 && !found; attempt++) {
+    found = synthetics.slice(from).find(n => n.metadata?.source === "subagent" && n.text?.includes(`AGY session_id: ${sessionId}\n`))
+    if (!found) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(found, `no background result for ${sessionId}`)
+  const body = /^<background-result kind="subagent" state="[a-z]+" description="[^"]*">\nAGY session_id: [^\n]+\n\n([\s\S]*)\n<\/background-result>$/.exec(found.text)
+  assert.ok(body, found.text)
+  const answer = found.metadata.state === "completed" ? { status: "completed", reply: body[1] } : JSON.parse(body[1])
+  return { ...answer, session_id: sessionId, ...(found.metadata.childID && { childID: found.metadata.childID }), delivery: found }
 }
 
 async function holdAgyClose(fixture, script = FAKE_ACP) {
@@ -1241,11 +1290,13 @@ test("AGY hot update keeps transcript delivery off the reply path", { timeout: 1
     const old = await noticeHarness(t, n => notices.push(n), request => {
       if (request.action === "edit") { asked.resolve(); return approval.promise }
     }, { fixture, children, rpc })
-    const running = old({ prompt: "EDIT_FIRST", model: "agy-acp/gemini-4-neon#low" })
+    const launched = JSON.parse((await old.tools.get("agy_subagent").execute({ prompt: "EDIT_FIRST", model: "agy-acp/gemini-4-neon#low" },
+      { sessionID: "parent", agent: "build" })).content)
     await asked.promise
     old.unload()
     approval.resolve()
-    assert.equal((await running).reply, "allow_once")
+    const running = untilResult(old.synthetics, launched.session_id)
+    await untilAgy(() => tickets.length === 1)
     const { ticket } = tickets[0]
     let childID
     if (available) {
@@ -1258,8 +1309,9 @@ test("AGY hot update keeps transcript delivery off the reply path", { timeout: 1
     } else {
       assert.deepEqual(await handlers.claim({ ticket, directory: fixture.directory }), {})
     }
-    const outcome = await untilAgy(() => notices.find(n => n.metadata?.state === "completed"))
-    assert.equal(outcome.metadata.childID, childID)
+    const outcome = await running
+    assert.equal(outcome.reply, "allow_once")
+    assert.equal(outcome.childID, childID)
     assert.equal(notices.filter(n => n.metadata?.source === "subagent").length, 1)
   }
 })
@@ -1291,15 +1343,18 @@ test("AGY hot update refuses stale calls and honours cancellation", { timeout: 1
             log({"late": json.loads(late).get("result")})
         log({"close_released": True})`))
   const pending = Promise.withResolvers(), permission = Promise.withResolvers()
-  const controller = new AbortController()
   const active = await noticeHarness(t, undefined, request => {
     if (request.action === "edit") { pending.resolve(); return permission.promise }
   }, { fixture })
-  const running = active({ prompt: "EDIT_FIRST" }, { signal: controller.signal })
+  const launched = JSON.parse((await active.tools.get("agy_subagent").execute({ prompt: "EDIT_FIRST" },
+    { sessionID: "parent", agent: "build" })).content)
+  assert.equal(launched.status, "started")
   await pending.promise
+  // Once started, only the caller's cancel stops a run; the tool call's own signal no longer does.
+  const cancelled = JSON.parse((await active.tools.get("agy_subagent").execute({ session_id: launched.session_id, cancel: true },
+    { sessionID: "parent", agent: "build" })).content)
+  assert.deepEqual(cancelled, { status: "cancelled", session_id: launched.session_id })
   active.unload()
-  controller.abort()
-  assert.equal((await running).status, "cancelled")
   await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes("close_pid"))
   permission.resolve()
   await new Promise(resolve => setImmediate(resolve))
@@ -1545,20 +1600,23 @@ test("late approvals cannot authorize a cancelled or timed-out edit", { timeout:
 })
 
 test("cancelling while OpenCode checks a directory stops subsequent checks", { timeout: 10000 }, async t => {
-  const controller = new AbortController()
   const pending = Promise.withResolvers()
   const calls = []
   const run = await noticeHarness(t, undefined, c => {
     calls.push(c.action)
-    if (c.action === "external_directory") {
-      controller.abort()
-      return pending.promise
-    }
+    if (c.action === "external_directory") return pending.promise
   })
   const tool = { kind: "read", rawInput: { Path: "/outside/file" } }
-  const result = await run({ prompt: `PROBE ${JSON.stringify(tool)}` }, { signal: controller.signal })
-  assert.equal(result.status, "cancelled")
+  const launched = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `PROBE ${JSON.stringify(tool)}` },
+    { sessionID: "parent", agent: "build" })).content)
+  await untilAgy(() => calls.includes("external_directory"))
+  const cancelled = JSON.parse((await run.tools.get("agy_subagent").execute({ session_id: launched.session_id, cancel: true },
+    { sessionID: "parent", agent: "build" })).content)
+  assert.equal(cancelled.status, "cancelled")
   pending.resolve()
+  // A cancelled run delivers nothing; its record was removed when it was cancelled.
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual(run.synthetics.filter(n => n.metadata?.source === "subagent"), [])
   assert.equal((await run()).status, "completed")
   assert.deepEqual(calls, ["subagent", "external_directory", "subagent"])
 })
@@ -1988,4 +2046,205 @@ test("createAgySubagent bridges both modes, resumes, cancels, and reports quota 
   const review = logs.find(entry => entry.sandbox && entry.method === "session/prompt")
   assert.doesNotMatch(review.params.prompt[0].text, /only built-in|Never run shell/)
   assert.ok(logs.some((entry) => entry.cancelled))
+})
+
+// A host event stream for the plugin's subscriptions: each subscriber gets the events of its own types.
+function eventStream() {
+  const subscribers = new Set()
+  return {
+    emit(event) { for (const subscriber of subscribers) subscriber(event) },
+    subscribe: async ({ types = [] }) => {
+      const queue = [], waiting = []
+      const accept = (event) => {
+        if (!types.includes(event.type)) return
+        const next = waiting.shift()
+        if (next) next(event)
+        else queue.push(event)
+      }
+      subscribers.add(accept)
+      return { [Symbol.asyncIterator]: () => ({
+        next: () => queue.length
+          ? Promise.resolve({ value: queue.shift(), done: false })
+          : new Promise(resolve => waiting.push(value => resolve({ value, done: false }))),
+        return: async () => ({ done: true }),
+      }) }
+    },
+  }
+}
+
+const runsDir = fixture => join(fixture.directory, "agy-runs")
+const subagentDeliveries = run => run.synthetics.filter(n => n.metadata?.source === "subagent")
+
+test("AGY launches answer started at once and deliver one background result", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const marker = join(fixture.directory, "go")
+  const launched = await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}`, description: "Wait" },
+    { sessionID: "parent", agent: "build", messageID: "msg", id: "call" })
+  const started = JSON.parse(launched.content)
+  assert.equal(started.status, "started")
+  assert.match(started.session_id, /^agy-ses-/)
+  assert.equal(started.note, "The subagent is working in the background. You will receive a <background-result kind=\"subagent\"> " +
+    "message when it finishes. Cancel it with agy_subagent { session_id, cancel: true }.")
+  // The run is recorded while it works; the record holds no prompt or reply.
+  const [file] = await readdir(runsDir(fixture))
+  assert.equal((await stat(join(runsDir(fixture), file))).mode & 0o777, 0o600)
+  const record = JSON.parse(await readFile(join(runsDir(fixture), file), "utf8"))
+  assert.equal(record.sessionId, started.session_id)
+  assert.equal(record.parent, "parent")
+  assert.equal(record.state, "running")
+  assert.equal(typeof record.worker.pid, "number")
+  assert.doesNotMatch(JSON.stringify(record), /WAIT_FILE|waited/)
+  assert.deepEqual(subagentDeliveries(run), [])
+  await writeFile(marker, "")
+  const answer = await untilResult(run.synthetics, started.session_id)
+  assert.equal(answer.reply, "waited")
+  // Exactly one background result, after the start notice, with the outcome and no resume key or child link.
+  assert.deepEqual(run.synthetics.map(n => n.metadata?.source), [undefined, "subagent"])
+  const [delivery] = subagentDeliveries(run)
+  assert.match(delivery.id, /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  assert.equal(delivery.sessionID, "parent")
+  assert.equal(delivery.description, "Wait")
+  assert.equal(delivery.text, renderResult({ state: "completed", label: "Wait", sessionId: started.session_id, body: "waited" }))
+  assert.deepEqual(delivery.metadata, { source: "subagent", agent: "Vibe", state: "completed" })
+  assert.equal("resume" in delivery, false)
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("task answers started with its runner, and an invalid model throws before any record", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const task = run.tools.get("task")
+  const marker = join(fixture.directory, "task-go")
+  const launched = await task.execute({ agent: "Vibe", description: "Wait", prompt: `WAIT_FILE ${marker}`,
+    model: "agy-acp/gemini-4-neon#high" }, { sessionID: "parent", agent: "build" })
+  assert.deepEqual(launched.metadata, { runner: "agy_subagent" })
+  const started = JSON.parse(launched.content)
+  assert.equal(started.status, "started")
+  assert.equal(started.sessionID, undefined)
+  await writeFile(marker, "")
+  assert.equal((await untilResult(run.synthetics, started.session_id)).reply, "waited")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  const before = run.synthetics.length
+  await assert.rejects(task.execute({ agent: "Vibe", description: "Wait", prompt: "read", model: "invalid model" },
+    { sessionID: "parent", agent: "build" }), /invalid_model/)
+  assert.deepEqual(await readdir(runsDir(fixture)), [])
+  assert.equal(run.synthetics.length, before)
+})
+
+test("a launch that fails after it was sent is delivered as its body, with the model it used", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const launched = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: "QUOTA_FAIL", model: "agy-acp/gemini-4-neon#high" },
+    { sessionID: "parent", agent: "build" })).content)
+  assert.equal(launched.status, "started")
+  const failed = await untilResult(run.synthetics, launched.session_id)
+  assert.deepEqual({ status: failed.status, error: failed.error, work_started: failed.work_started, model_ref: failed.model_ref },
+    { status: "quota_exhausted", error: "quota_exhausted", work_started: false, model_ref: "agy-acp/gemini-4-neon#high" })
+  assert.deepEqual(failed.delivery.metadata, { source: "subagent", agent: "Vibe", state: "error" })
+  assert.doesNotMatch(JSON.stringify(failed.delivery.text), /RESOURCE_EXHAUSTED/)
+})
+
+test("cancel stops only the launching parent's run and answers cancelled once", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const tool = run.tools.get("agy_subagent")
+  const marker = join(fixture.directory, "cancel-go")
+  const launch = async sessionID => JSON.parse((await tool.execute({ prompt: `WAIT_FILE ${marker}` },
+    { sessionID, agent: "build" })).content)
+  const cancel = async (input, sessionID) => JSON.parse((await tool.execute({ cancel: true, ...input },
+    { sessionID, agent: "build" })).content)
+  const started = await launch("parent")
+  assert.deepEqual(await cancel({ session_id: started.session_id }, "other"), { status: "error", error: "invalid_session" })
+  assert.deepEqual(await cancel({}, "parent"), { status: "error", error: "invalid_session" })
+  assert.deepEqual(await cancel({ session_id: "agy-ses-unknown" }, "parent"), { status: "error", error: "invalid_session" })
+  assert.deepEqual(await cancel({ session_id: started.session_id }, "parent"), { status: "cancelled", session_id: started.session_id })
+  await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const log = await readFile(fixture.log, "utf8")
+  assert.equal(log.match(/"cancelled": "agy-ses/g)?.length, 1)
+  assert.deepEqual(subagentDeliveries(run), [], "a cancelled run delivers nothing")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+
+  // The run another parent could not cancel is still running and completes normally.
+  const second = await launch("parent")
+  assert.equal((await cancel({ session_id: second.session_id }, "other")).error, "invalid_session")
+  await writeFile(marker, "")
+  assert.equal((await untilResult(run.synthetics, second.session_id)).reply, "waited")
+})
+
+test("deleting the parent cancels its running turn and removes its stored turns, with no delivery and no rejection", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const events = eventStream()
+  const unhandled = []
+  const onUnhandled = error => unhandled.push(error)
+  process.on("unhandledRejection", onUnhandled)
+  t.after(() => process.off("unhandledRejection", onUnhandled))
+  const run = await noticeHarness(t, undefined, undefined, { fixture, events })
+  const marker = join(fixture.directory, "deleted-go")
+  const started = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
+    { sessionID: "parent", agent: "build" })).content)
+  createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent: "parent", sessionId: "agy-ses-stored",
+    state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
+    modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_stored", source: { messageID: "m", id: "c" }, worker: null })
+  const elsewhere = createAgyRuns({ dir: runsDir(fixture) })
+  elsewhere.save({ location: fixture.directory, parent: "elsewhere", sessionId: "agy-ses-other", state: "running", created: 1,
+    ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general", modelRef: null, label: "Other",
+    nativeLaunch: false, deliveryID: "msg_other", source: { messageID: "m", id: "c" }, worker: null })
+  events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
+  assert.deepEqual(elsewhere.list().map(record => record.sessionId), ["agy-ses-other"])
+  await writeFile(marker, "")
+  // The cancelled worker exits its turn: the close is the last step of the run.
+  await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.match(await readFile(fixture.log, "utf8"), new RegExp(`"cancelled": "${started.session_id}"`))
+  assert.deepEqual(subagentDeliveries(run), [])
+  assert.deepEqual(unhandled, [])
+})
+
+test("a stored turn this process does not run is cancelled and removed, with AGY off and at the depth limit", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const here = { directory: fixture.directory }
+  const children = new Map([["deep", { id: "deep", projectID: "test", location: here, parentID: "mid" }],
+    ["mid", { id: "mid", projectID: "test", location: here, parentID: "top" }], ["top", { id: "top", projectID: "test", location: here }]])
+  const run = await noticeHarness(t, undefined, undefined, { fixture, children })
+  const store = (sessionId, parent) => createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent,
+    sessionId, state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
+    modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_x", source: { messageID: "m", id: "c" }, worker: null })
+  const cancel = async (session_id, sessionID) => JSON.parse((await run.tools.get("agy_subagent").execute({ session_id, cancel: true },
+    { sessionID, agent: "build" })).content)
+
+  store("agy-ses-off", "deep")
+  await rm(grant)
+  assert.deepEqual(await cancel("agy-ses-off", "deep"), { status: "cancelled", session_id: "agy-ses-off" })
+  assert.deepEqual(await readdir(runsDir(fixture)), [])
+  await writeFile(grant, "true\n", { mode: 0o600 })
+
+  store("agy-ses-depth", "deep")
+  assert.deepEqual(JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: "x" }, { sessionID: "deep", agent: "build" })).content),
+    { status: "error", error: "agy_depth_limit" })
+  assert.deepEqual(await cancel("agy-ses-depth", "deep"), { status: "cancelled", session_id: "agy-ses-depth" })
+  assert.deepEqual(await readdir(runsDir(fixture)), [])
+})
+
+test("a background result the host does not admit stays delivering; a synthetic conflict removes its record", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const unhandled = []
+  const onUnhandled = error => unhandled.push(error)
+  process.on("unhandledRejection", onUnhandled)
+  t.after(() => process.off("unhandledRejection", onUnhandled))
+  let failure = new Error("server already closing")
+  const run = await noticeHarness(t, n => {
+    if (n.metadata?.source === "subagent") throw failure
+  }, undefined, { fixture })
+  assert.equal((await run({ prompt: "one" })).status, "completed")
+  const [stored] = await readdir(runsDir(fixture))
+  assert.equal(JSON.parse(await readFile(join(runsDir(fixture), stored), "utf8")).state, "delivering")
+
+  failure = Object.assign(new Error("already admitted"), { name: "SyntheticConflictError" })
+  assert.equal((await run({ prompt: "two" })).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
+  assert.deepEqual(await readdir(runsDir(fixture)), [stored])
+  assert.deepEqual(unhandled, [])
 })
