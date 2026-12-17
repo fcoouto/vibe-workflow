@@ -35,15 +35,17 @@ tool's description (the clone is a primary checkout with git workflow on), one f
 plugin cannot load) and `PWD` set to the clone (OpenCode takes its directory from `PWD`, not the
 process's working directory), with every `OPENCODE*` variable removed (they can point at another
 config or the caller's session). The record holds exactly one model per authorized path (`AUTHORIZED` in `scripts/live_check.py`:
-`claude-agent`, `openai`, `opencode-go`); a record with another provider, a missing
+`claude-agent`; the user dropped `openai` for this release on 2026-12-17 while its ChatGPT usage quota is exhausted, to be
+restored after the release; the user dropped `opencode-go` on the same date, after its sign-in lapsed and model
+discovery timed out waiting for it); a record with another provider, a missing
 path or two models on one path is refused before any prompt. Before running, the check starts a private
-loopback server, waits for all three subscription catalogs, then reads `/api/model` on that same server
+loopback server, waits for every authorized subscription catalog, then reads `/api/model` on that same server
 (no model call). Closing the stdio lease stops only that server. A recorded model that is
 still listed is used as is; one still listed but filtered out (disabled, deprecated, no tool use) stops
 the check without a pick. An unreadable or empty list stops it as `models_unavailable`. The check
 refuses to run unless `config/routes.json` lists each path once, every rule is billed as
-`included_subscription`, and all three `AUTHORIZED` paths are present. Other routes in that file (such as
-`google-ai-plan`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
+`included_subscription`, and every `AUTHORIZED` path is present. Other routes in that file (such as
+`google-ai-plan`, `openai`, `opencode-go` and `agy-acp`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
 by one level-1 Smart Router pick on its path, reported with its paid-overflow status
 (the pick sees only that plan's models; scores and account facts come from the user's state folder); a pick that fails, lands on
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
@@ -76,8 +78,10 @@ has no superpowers skills. The description probe verifies delivery, not whether 
 the top-level `text` events, a tool call is one `tool_use` event, and text nested in a tool result is not
 the reply. Only when every model and the probe pass does it write the models used, the installed OpenCode version and
 today's date into the record; commit that change. `tests/tooling/test_opencode_version.py` fails whenever
-the installed OpenCode differs from the recorded version, so the suite turns red right after an
-OpenCode update. The user pre-authorized agents to run `--injection` without asking when that test
+the newest installed OpenCode differs from the recorded version, so the suite turns red right after an
+OpenCode update. "Installed" means the `opencode` on `PATH` and, on macOS, the CLIs OpenCode Desktop
+bundles under `~/Library/Application Support/rune-opencode.*/cli/*/opencode-cli`; an older CLI often
+stays on `PATH` after Desktop updates. The live check runs every `opencode` call with that newest binary. The user pre-authorized agents to run `--injection` without asking when that test
 fails or a plan changes the injected notes (`AGENTS.md`); other live checks still need explicit
 authorization. If it fails, stop and tell the user. Keep each Python module within 1000 lines.
 There is no linter, type checker or package manager here. CI is two workflows. `check.yml` runs
@@ -991,9 +995,9 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 
 - Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
   `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
-- `scripts/live_check.py` `AUTHORIZED` stays on the three CLI-2.3.2 paths, so `google-ai-plan`
-  is never probed. Live `--injection` on it waits until `opencode` 2.5.1 or later is on `PATH`
-  and the user authorizes it.
+- `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent`, so `google-ai-plan`, `openai`,
+  `opencode-go` and `agy-acp` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. AGY cannot be: its models are not OpenCode chat models,
+  and it never sees OpenCode's tool descriptions. Adding `google-ai-plan` needs the user's authorization.
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
 
@@ -1063,8 +1067,9 @@ quota or account proof. Repeat onboarding skips the probe.
   (implementation) or `explore` (`read_only: true`). The assertion also includes `agy_subagent`
   when a non-`*` rule targets it or the caller's rules are unavailable. Forwarded requests
   use the child role in the originating session. OpenCode owns prompts and saved approvals.
-  Like native OpenCode 2.3.2, “Always allow” proposes the role for delegation and `*` per
-  action for file, search and web tools. For `external_directory` it proposes the enclosing
+  Like native OpenCode, “Always allow” proposes the role for delegation, `*` per action for
+  file and search tools and `websearch`, and the site (`origin` and `origin/*`, as OpenCode's
+  `Permission.site`) for `webfetch`. For `external_directory` it proposes the enclosing
   `.git` or `.hg` project or the directory itself, including `/*` at the filesystem root.
   These are choices in OpenCode, not automatic grants. They apply to the current project
   and do not override configured denials. Shell requests use existing rules without proposing
@@ -1075,7 +1080,10 @@ quota or account proof. Repeat onboarding skips the probe.
 - Keep the working directory within the parent session directory. Forwarded file requests
   check all named and resolved paths, including both ends of moves. OpenCode checks
   `external_directory` before access outside the session and its non-root worktree.
-  An approval cannot follow a link retargeted while waiting. The bridge cannot lock
+  An approval cannot follow a link retargeted while waiting. `..` after a link resolves
+  from the link's target, as the file system does, and both spellings are checked. A path
+  through a file is asked about like any other; the access itself then fails, as it would
+  natively. The bridge cannot lock
   paths after handing control back to the CLI. `read` covers file reads and `edit` covers
   writes, moves, deletes and both single and batched replacements. Edit text is never a
   permission resource. Searches use `grep` or `glob` patterns; web operations use `webfetch`
@@ -1086,7 +1094,16 @@ quota or account proof. Repeat onboarding skips the probe.
   translation and ask OpenCode about each supported request, including sensitive paths.
   `read_only: true` requests a review with AGY `--sandbox` and `mode: "plan"`.
   This is not a guarantee against writes. Explore may allow shell commands, and AGY
-  can restrict tools independently. AGY's own rules control actions that never ask the host:
+  can restrict tools independently. When the sandbox blocks a command (network, for
+  example), AGY retries it with `BypassSandbox: true`; a native subagent has no sandbox,
+  so that retry is an ordinary `shell` request that OpenCode's rules decide.
+- The goal is parity with a native `general` or `explore` subagent: where native OpenCode
+  allows or asks, the bridge must not refuse on its own. Like native `subagent`, a launch or
+  resume from a session that already has `experimental.subagent_depth` ancestors returns
+  `agy_depth_limit` before any check. Plugins cannot read that setting, so the bridge uses
+  OpenCode 2.6.0's default, 2; a raised limit still stops AGY at 2. Remaining refusals:
+  unknown tool kinds, unknown shell or file input fields (which could name another path),
+  dangling links, and malformed input. AGY's own rules control actions that never ask the host:
   the CLI read a synthetic `.env.example` in the workspace without requesting permission.
 - Each turn closes its ACP session to release the worker. Loading its history requires the same
   OpenCode parent, project/location/workspace, working directory and mode.
@@ -1111,6 +1128,14 @@ version takes new calls immediately. The old runner closes its own workers after
 the bounded ACP close attempts settle. Captured tools that were not yet admitted
 return `agy_plugin_reloading`. Completion notices keep the existing plain
 fallback if the Desktop bridge cannot finish the handoff.
+
+OpenCode 2.6.0 (Rune Desktop) no longer loads legacy `.cjs` GUI bundles: the server logs
+`legacy Electron .cjs GUI bundle is no longer supported` for `src/agent-desktop.cjs`, so no
+window can import a transcript. The server reads `ctx.plugin.list()` once and skips the handoff
+when this plugin is listed without the `gui` feature; an unknown answer keeps the old 3-second
+claim wait. Without a link, Rune Desktop opens the parent's newest child whose title starts with
+the task label, which can be an unrelated native child. Restoring links needs the bridge ported
+to a Psychoscript `plugin.toml` GUI entry; not done.
 
 The replacement runner remembers owned AGY IDs in process memory, with at most
 64 idle IDs per mode. It rechecks consent and native launch permission. A resume

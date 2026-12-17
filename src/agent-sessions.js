@@ -26,10 +26,33 @@ function snapshot({ parent, role, label, prompt }, { reply, model }, started) {
   }
 }
 
+// The plugin id in index.js. A renamed copy finds no entry and keeps the handoff.
+const PLUGIN_ID = "vibe-workflow"
+
 export async function createAgentSessions(ctx) {
   const active = new Set()
   const pending = new Map()
   let registration
+  // Whether OpenCode loaded this plugin's Desktop bundle. OpenCode 2.6.0 skips legacy .cjs GUI bundles, so no window
+  // can claim a ticket and the handoff would only wait out its deadline. Unknown keeps the handoff. Read once.
+  let bridge
+  function bridged() {
+    if (typeof ctx.plugin?.list !== "function") return true
+    return bridge ??= (async () => {
+      let timer
+      try {
+        const listing = Promise.resolve().then(() => ctx.plugin.list()).catch(() => undefined)
+        const raw = await Promise.race([listing, new Promise(resolve => {
+          timer = setTimeout(resolve, 3000)
+          timer.unref?.()
+        })])
+        const list = Array.isArray(raw) ? raw : raw?.data
+        const own = Array.isArray(list) ? list.filter(entry => entry?.id === PLUGIN_ID) : []
+        // An entry without a features object comes from a host that does not report them: unknown.
+        return !own.length || own.some(entry => !entry.features || typeof entry.features !== "object" || entry.features.gui === true)
+      } catch { return true } finally { clearTimeout(timer) }
+    })()
+  }
   try {
     registration = await ctx.rpc?.register(contract, {
       async claim({ ticket, directory }) {
@@ -62,12 +85,13 @@ export async function createAgentSessions(ctx) {
     })
   } catch {}
 
-  function offer(turn, result, started) {
+  async function offer(turn, result, started) {
     const { parent } = turn
     // The public import API only accepts a directory, not a workspace ID.
     if (!registration || pending.size >= 64 || !parent.projectID || parent.location.workspaceID || ctx.location.workspaceID ||
         !result.model?.id ||
         !result.model.providerID || !result.reply || parent.location.directory !== ctx.location.directory) return
+    if (!(await bridged()) || !registration || pending.size >= 64) return
     const data = snapshot(turn, result, started)
     const ticket = randomUUID()
     return new Promise(resolve => {

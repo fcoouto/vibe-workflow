@@ -62,6 +62,43 @@ def read_record(path):
     return record
 
 
+# The OpenCode CLI every live call runs as `opencode`; main() selects the newest installed one.
+OPENCODE = "opencode"
+
+
+def opencode_binaries(home=None, which=shutil.which):
+    """Every installed OpenCode CLI: the one on PATH, then the CLIs bundled with OpenCode Desktop on macOS."""
+    path = which("opencode")
+    found = [path] if path and os.path.isabs(path) else []
+    support = Path(home or Path.home()) / "Library" / "Application Support"
+    for cli in sorted(support.glob("rune-opencode.*/cli/*/opencode-cli")):
+        if not cli.is_symlink() and cli.is_file() and os.access(cli, os.X_OK):
+            found.append(str(cli))
+    return found
+
+
+def version_of(binary):
+    """`binary --version`, or "" when it does not run. A throwaway HOME keeps OpenCode's cache writes out."""
+    with tempfile.TemporaryDirectory() as home:
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("OPENCODE", "GIT_"))}
+        try:
+            return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
+                                  env={**env, "HOME": home}).stdout
+        except (subprocess.SubprocessError, OSError):
+            return ""
+
+
+def newest_opencode(binaries, version_of):
+    """The binary reporting the highest version, the first listed on a tie; None when none reports one."""
+    best, best_key = None, None
+    for binary in binaries:
+        version = parse_version(version_of(binary))
+        key = tuple(int(part) for part in version.split(".")) if version else None
+        if key is not None and (best_key is None or key > best_key):
+            best, best_key = binary, key
+    return best
+
+
 def version_problem(installed_text, record):
     """None when the installed OpenCode is the live-verified one; otherwise what to tell the operator."""
     installed, verified = parse_version(installed_text), record.get("version")
@@ -78,12 +115,14 @@ def version_problem(installed_text, record):
 INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of the model parameter in your "
                     "subagent tool's input schema and the id parameter in your skill tool's input schema. Then quote "
                     "verbatim every paragraph of your edit tool's description that starts with vibe-workflow:")
-# The three subscription paths Smart Router routes, provider -> harness. The record holds one model per path; when one
+# The subscription paths the check probes, provider -> harness. The record holds one model per path; when one
 # is no longer listed, the user pre-authorized one level-1 Smart Router pick on that path (council 51429ec7c824).
 ROUTES = ROOT / "config" / "routes.json"
 # Exactly the paths the user authorized. Other included-subscription routes in routes.json are accepted but never
-# probed, so a new route does not extend the authorization.
-AUTHORIZED = ("claude-agent", "openai", "opencode-go")
+# probed, so a new route does not extend the authorization. The user dropped opencode-go on 2026-12-17, after its
+# sign-in lapsed; its route stays for Smart Router. The user dropped openai on 2026-12-17 for this release only,
+# while ChatGPT's usage quota is exhausted; restore it after the release. Its route stays for Smart Router.
+AUTHORIZED = ("claude-agent",)
 
 
 def _refuse(problem):
@@ -328,7 +367,7 @@ def read_host_models(env):
         return seen == set(AUTHORIZED)
 
     try:
-        return opencode_account.read_catalog(["opencode"], "/api/model", env, time.monotonic() + 120,
+        return opencode_account.read_catalog([OPENCODE], "/api/model", env, time.monotonic() + 120,
                                              directory=env["PWD"], max_output=8 << 20, wait_for=paths_ready)
     except opencode_account.ReadError as error:
         raise ValueError(f"private OpenCode model discovery: {error}") from None
@@ -493,6 +532,8 @@ def _run(argv, cwd=None, timeout=120, data=None, env=None):
     # Inherited GIT_* variables (GIT_DIR, GIT_WORK_TREE, ...) would point Git away from the paths given here.
     if env is None:
         env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    if argv and argv[0] == "opencode":
+        argv = [OPENCODE, *argv[1:]]
     return subprocess.run(argv, cwd=cwd, input=data, capture_output=True, text=True, timeout=timeout,
                           check=True, env=env).stdout
 
@@ -591,6 +632,9 @@ def main():
     args = parser.parse_args()
     if args.isolated and not args.prompt:
         parser.error("--isolated needs --prompt")
+    # An older CLI can stay on PATH while OpenCode Desktop runs its own newer one; check the newest.
+    global OPENCODE
+    OPENCODE = newest_opencode(opencode_binaries(), version_of) or OPENCODE
     if args.injection:
         summary = check_injection()
         print(json.dumps(summary, indent=2, ensure_ascii=False))
