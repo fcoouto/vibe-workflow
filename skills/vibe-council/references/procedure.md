@@ -87,7 +87,10 @@ picked ones.
        (the `#<variant>` suffix)
      - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
 
-   Every member gets the same prompt. No member sees another's answer. The native
+   Every member gets the same prompt. No member sees another's answer. AGY seats
+   (`agy_subagent` or Vibe's direct `task`) return `started` at once; each seat's
+   answer arrives later as a `<background-result kind="subagent">` message. Wait for
+   one result per seat before synthesizing, and do not sleep or poll. The native
    `explore` agent still allows shell commands. AGY uses plan mode with `--sandbox`, and
    can retry a sandbox-blocked command outside it under the same shell rules as native
    `explore`. Its CLI rules govern automatic workspace reads, including files it can read without
