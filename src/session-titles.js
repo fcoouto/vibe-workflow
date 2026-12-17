@@ -6,11 +6,15 @@ import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, r
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
 
-export const MARK = "\uFFFB"
-export const PREFIX = /^\uFFFB?[▰▱]{5} (?:WAITING · )?/
+// The meter is five dots that the desktop UI font (Inter) draws. Earlier versions wrote `▰▱` cells behind an
+// invisible U+FFFB marker; those titles still count as this plugin's meter, so their sessions move to the dots.
+export const PREFIX = /^(?:\uFFFB?[▰▱]{5}|[•◦]{5}) (?:WAITING · )?/
+const OURS = /^(?:\uFFFB[▰▱]{5}|[•◦]{5}) /
 export const DEFAULT_TITLE = /^New session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
 
 export const strip = (title) => title.replace(PREFIX, "")
+const ours = (title) => OURS.test(title)
+const finished = (title) => title.startsWith("••••• ") || title.startsWith("\uFFFB▰▰▰▰▰ ")
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value)
 
@@ -21,7 +25,7 @@ export const isRunning = (time, started) => finite(time?.busy) && time.busy >= s
 export const serverStart = () => Date.now() - process.uptime() * 1000
 
 export const compose = (topic, cells, waiting) =>
-  `${MARK}${"▰".repeat(cells)}${"▱".repeat(5 - cells)} ${waiting ? "WAITING · " : ""}${topic}`
+  `${"•".repeat(cells)}${"◦".repeat(5 - cells)} ${waiting ? "WAITING · " : ""}${topic}`
 
 export function cellsFor({ changed, declared, pr, exists, gone = !exists, cleanupOn, primary }) {
   const superseded = pr?.state === "CLOSED" && pr.title.startsWith("[SUPERSEDED]")
@@ -366,7 +370,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
 
   function workEntry(top, info, branch) {
     const title = info.title ?? "", topic = strip(title)
-    const stable = topic.trim() && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || title.startsWith(`${MARK}▰▰▰▰▰ `))
+    const stable = topic.trim() && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || finished(title))
     const task = { kind: "work", top, spec: null, plan: null, cells: 2, fresh: true,
       slug: topic.trim() && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
       bound: Date.now(), ...(stable && { resetFrom: title }) }
@@ -425,8 +429,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     else if (!held || (found.kind === "spec" && held.spec !== file)) {
       cancelShellGrace(sessionID)
       const title = known.title ?? ""
-      const ours = title.startsWith(MARK) && PREFIX.test(title)
-      const reused = held || finite(known.time?.idle) || ours
+      const meter = ours(title)
+      const reused = held || finite(known.time?.idle) || meter
       const task = { top, spec: found.kind === "spec" ? file : null, plan: found.kind === "plan" ? file : null,
         remembered: null, cells: 1, slug: found.slug, fresh: true, seen: null, bound: Date.now(),
         ...(reused && { resetFrom: title }) }
@@ -434,7 +438,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (held) taskRevisions.set(entry, ++taskRevision)
       // The old title is still this plugin's meter, so OpenCode's own first-turn title cannot race an early write.
       // Without a known previous task, only a finished meter qualifies: a live one may be a task whose record was lost.
-      early = ours && (Boolean(held) || title.startsWith(`${MARK}▰▰▰▰▰ `))
+      early = meter && (Boolean(held) || finished(title))
     } else if (found.kind === "plan" && entry.task.top === top) entry.task.plan = file
     else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, remembered: null, seen: null }
     if (plan && entry.task.top === top) entry.task.plan = canonical(resolve(directory, plan))
@@ -916,7 +920,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const info = await read(sessionID)
       if (await owns(info) !== true || !live()) return
       const title = info.title ?? "", prefix = title.match(PREFIX)?.[0]
-      if (!title.startsWith(MARK) || !prefix) return
+      if (!ours(title) || !prefix) return
       reconcileTitle(entry, title)
       const declared = planVersion(task) === version && state.declared ? [...state.declared] : []
       const cells = cellsFor({ ...facts, declared })

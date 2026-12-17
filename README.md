@@ -110,15 +110,15 @@ follows the work:
 
 | In your chat list | What it means |
 | --- | --- |
-| `▰▱▱▱▱ CSV export` | The agent is planning. |
-| `▰▱▱▱▱ WAITING · CSV export` | The plan is ready for your OK. |
-| `▰▰▰▱▱ CSV export` | About half the planned files have changed. |
-| `▰▰▰▰▱ WAITING · CSV export` | The pull request is ready for you to merge. |
-| `▰▰▰▰▰ CSV export` | Delivered and cleaned up. |
+| `•◦◦◦◦ CSV export` | The agent is planning. |
+| `•◦◦◦◦ WAITING · CSV export` | The plan is ready for your OK. |
+| `•••◦◦ CSV export` | About half the planned files have changed. |
+| `••••◦ WAITING · CSV export` | The pull request is ready for you to merge. |
+| `••••• CSV export` | Delivered and cleaned up. |
 
 - `WAITING` appears whenever the agent stops and waits for you.
-- The bar keeps moving during long tasks.
-- Delete the bar from a title to stop updates for that chat.
+- The dots keep filling in during long tasks.
+- Delete the dots from a title to stop updates for that chat.
 
 ## Independent Review
 
