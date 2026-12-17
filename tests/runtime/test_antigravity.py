@@ -66,8 +66,9 @@ class FoldTest(unittest.TestCase):
             "path": "agy-acp-subscription", "provider": "agy-acp",
             "harness": "agy acp via vibe-workflow", "billing_class": "included_subscription",
             "account": "agy-acp-account", "pool": "agy-acp-subscription", "windows": ["5h", "7d"],
-            "window_unit": "utilization_thousandths", "demand_scope": "per_group"})
+            "window_unit": "utilization_thousandths", "demand_scope": "per_group", "subagent_only": True})
         self.assertEqual((antigravity.PATH, antigravity.PROVIDER), (rule["path"], rule["provider"]))
+        self.assertEqual([r["path"] for r in routing_paths.load_rules()["paths"] if "subagent_only" in r], [rule["path"]])
         self.assertFalse(any(r["provider"] == "google" for r in routing_paths.load_rules()["paths"]))
 
     def test_fold_observed_catalog(self):

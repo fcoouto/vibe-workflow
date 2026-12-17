@@ -1,8 +1,7 @@
 {
   "models": [
-    "claude-agent/haiku",
-    "openai/gpt-6.1-terra"
+    "claude-agent/haiku"
   ],
-  "version": "2.3.2",
-  "verified": "2026-12-06"
+  "version": "2.6.3",
+  "verified": "2026-12-17"
 }

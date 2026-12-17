@@ -845,7 +845,7 @@ test("both CLI launch paths flush confirmed edits to the root without a native s
     assert.equal(answer.status, "cancelled")
     assert.equal(saved.get("session-titles/parent")?.task.cells, 2)
     await updated
-    assert.deepEqual(writes, [{ sessionID: "parent", title: "••◦◦◦ Work" }])
+    assert.deepEqual(writes, [{ sessionID: "parent", title: "⚫︎⚫︎⚪︎⚪︎⚪︎ Work" }])
     await run.unload()
   }
 })

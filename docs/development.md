@@ -35,7 +35,8 @@ tool's description (the clone is a primary checkout with git workflow on), one f
 plugin cannot load) and `PWD` set to the clone (OpenCode takes its directory from `PWD`, not the
 process's working directory), with every `OPENCODE*` variable removed (they can point at another
 config or the caller's session). The record holds exactly one model per authorized path (`AUTHORIZED` in `scripts/live_check.py`:
-`claude-agent`, `openai`; the user dropped `opencode-go` on 2026-12-17, after its sign-in lapsed and model
+`claude-agent`; the user dropped `openai` for this release on 2026-12-17 while its ChatGPT usage quota is exhausted, to be
+restored after the release; the user dropped `opencode-go` on the same date, after its sign-in lapsed and model
 discovery timed out waiting for it); a record with another provider, a missing
 path or two models on one path is refused before any prompt. Before running, the check starts a private
 loopback server, waits for every authorized subscription catalog, then reads `/api/model` on that same server
@@ -44,7 +45,7 @@ still listed is used as is; one still listed but filtered out (disabled, depreca
 the check without a pick. An unreadable or empty list stops it as `models_unavailable`. The check
 refuses to run unless `config/routes.json` lists each path once, every rule is billed as
 `included_subscription`, and every `AUTHORIZED` path is present. Other routes in that file (such as
-`google-ai-plan`, `opencode-go` and `agy-acp`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
+`google-ai-plan`, `openai`, `opencode-go` and `agy-acp`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
 by one level-1 Smart Router pick on its path, reported with its paid-overflow status
 (the pick sees only that plan's models; scores and account facts come from the user's state folder); a pick that fails, lands on
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
@@ -353,10 +354,17 @@ branch whose pull request #346 was already merged on GitHub, the turn end showed
 
 Changed for OpenCode Desktop 2.6.0 (17 December 2026): the desktop moved from
 Electron to its native Rune renderer, and its default UI font, Inter, has no
-`▰`, `▱` or U+FFFB glyph. The meter is now `•` and `◦` (both in Inter), with no
-marker, as the user chose. Titles written by earlier versions (`U+FFFB` plus
-`▰▱`) still count as the plugin's meter, so their sessions switch to the dots
-at the next write. The evidence above predates this change.
+`▰`, `▱` or U+FFFB glyph. A first fix used Inter's `•` and `◦`; the user found
+them too small, and Inter has no filled/empty pair between those and `●○`.
+Rendered test titles in the desktop then settled the meter: U+26AB and U+26AA
+(medium black and white circle), each followed by U+FE0E so macOS draws text,
+not color emoji. Inter lacks them; macOS supplies them (Apple Symbols has the
+pair at one size and centre, between Inter's two circle sizes). Pairs from
+different places were misaligned (`⦁` with `⚬`), and `▰▱` from the macOS
+fallback looked too large. There is still no U+FFFB marker. Titles written
+before the dots (`U+FFFB` plus `▰▱`) still count as the plugin's meter, so their
+sessions switch at the next write; the short-lived dot titles are not
+recognised, as the user chose. The evidence above predates this change.
 
 Not observed:
 
@@ -987,8 +995,8 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 
 - Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
   `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
-- `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent` and `openai`, so `google-ai-plan`,
-  `opencode-go` and `agy-acp` are never probed. AGY cannot be: its models are not OpenCode chat models,
+- `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent`, so `google-ai-plan`, `openai`,
+  `opencode-go` and `agy-acp` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. AGY cannot be: its models are not OpenCode chat models,
   and it never sees OpenCode's tool descriptions. Adding `google-ai-plan` needs the user's authorization.
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
@@ -1341,6 +1349,13 @@ the cheapest qualified independent route. The multiplier is 4/5 when any fresh a
 Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
 `admission`, `reservation` and `spend_permit` as false.
+
+Subagent-only plans. A path flagged `"subagent_only": true` in `config/routes.json` (only Antigravity, which cannot
+run the main session) multiplies its usage multiplier by 3/2, except the 4/5 penalty, so subagents spend it before
+plans that also run the main session. It needs no reading, so a reorder resting on it alone has no expiry. It never
+changes qualification, the near-price clause or the band, so the worst swing stays 15/8. It decides every exact tie
+with another plan's copy, ahead of the home rule. Design:
+`docs/superpowers/specs/2026-12-17-subagent-only-plan-preference-design.md`.
 
 Hints. Claude and Go hints come from the reads those accounts already make. ChatGPT hints come from one bounded
 Codex `account/rateLimits/read` (`runtime/plans/chatgpt/codex.py` `read_windows`, the same 5-second exchange, allowed environment and

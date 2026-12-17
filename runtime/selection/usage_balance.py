@@ -30,6 +30,7 @@ HEADROOM_USED = 90  # more than 90% used leaves under 10 points, and blocks ever
 SCORE_FLOOR = 0.01  # 1% of the window length, so a score tops out at 100
 PRICE_UNITS = 4_000_000  # a price proxy is (3 * input + output) / 4 of six-decimal prices: steps of 0.00000025
 PENALTY = Fraction(4, 5)  # a fresh reading past HEADROOM_USED counts 1.25 times higher
+SUBAGENT_ONLY = Fraction(3, 2)  # a plan that can only run subagents ranks as 1.5 times cheaper
 BAND = Fraction(15, 8)  # a qualifier priced above this multiple of the cheapest keeps its raw price
 STEPS = ((1.5, Fraction(3, 2)), (1.25, Fraction(5, 4)))  # boost thresholds with their multipliers, highest first
 TOLERANCE = routing.TOLERANCE
@@ -209,6 +210,14 @@ def multiplier(family, meters, *, now):
         if score is not None and score >= threshold - TOLERANCE:
             return value
     return Fraction(1)
+
+
+def with_preference(value, subagent_only):
+    """`value` times SUBAGENT_ONLY for a route whose plan can only run subagents (flag exactly True), so it spends
+    first and the plans that also run the main session keep their quota. The headroom penalty is never preferred."""
+    if subagent_only is not True or value == PENALTY:
+        return value
+    return value * SUBAGENT_ONLY
 
 
 def in_band(candidate, cheapest):
