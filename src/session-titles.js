@@ -6,15 +6,20 @@ import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, r
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
 
-// The meter is five dots that the desktop UI font (Inter) draws. Earlier versions wrote `▰▱` cells behind an
-// invisible U+FFFB marker; those titles still count as this plugin's meter, so their sessions move to the dots.
-export const PREFIX = /^(?:\uFFFB?[▰▱]{5}|[•◦]{5}) (?:WAITING · )?/
-const OURS = /^(?:\uFFFB[▰▱]{5}|[•◦]{5}) /
+// The meter is five medium circles, each followed by U+FE0E so macOS draws it as text, not as a color emoji.
+// The desktop's UI font (Inter) lacks them; macOS supplies them aligned and between Inter's two circle sizes.
+// Earlier versions wrote `▰▱` cells behind an invisible U+FFFB marker; those titles still count as this
+// plugin's meter, so their sessions move to the circles.
+const FULL = "\u26AB\uFE0E", EMPTY = "\u26AA\uFE0E"
+const cellsOf = (cells) => FULL.repeat(cells) + EMPTY.repeat(5 - cells)
+const markedOf = (cells) => `\uFFFB${"▰".repeat(cells)}${"▱".repeat(5 - cells)}`
+export const PREFIX = /^(?:\uFFFB?[▰▱]{5}|(?:[\u26AB\u26AA]\uFE0E){5}) (?:WAITING · )?/
+const OURS = /^(?:\uFFFB[▰▱]{5}|(?:[\u26AB\u26AA]\uFE0E){5}) /
 export const DEFAULT_TITLE = /^New session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
 
 export const strip = (title) => title.replace(PREFIX, "")
 const ours = (title) => OURS.test(title)
-const finished = (title) => title.startsWith("••••• ") || title.startsWith("\uFFFB▰▰▰▰▰ ")
+const finished = (title) => title.startsWith(`${cellsOf(5)} `) || title.startsWith(`${markedOf(5)} `)
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value)
 
@@ -25,7 +30,7 @@ export const isRunning = (time, started) => finite(time?.busy) && time.busy >= s
 export const serverStart = () => Date.now() - process.uptime() * 1000
 
 export const compose = (topic, cells, waiting) =>
-  `${"•".repeat(cells)}${"◦".repeat(5 - cells)} ${waiting ? "WAITING · " : ""}${topic}`
+  `${cellsOf(cells)} ${waiting ? "WAITING · " : ""}${topic}`
 
 export function cellsFor({ changed, declared, pr, exists, gone = !exists, cleanupOn, primary }) {
   const superseded = pr?.state === "CLOSED" && pr.title.startsWith("[SUPERSEDED]")
@@ -470,8 +475,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   // A first meter written for this task whose bookkeeping was lost (a move or restart right after the write),
   // also in the marked `▰▱` form an earlier version wrote before an upgrade restart.
   const firstMeterOf = (task, title) => [false, true].some((waiting) => {
-    const meter = compose(task.slug, task.cells, waiting)
-    return title === meter || title === `\uFFFB${meter.slice(0, 5).replaceAll("•", "▰").replaceAll("◦", "▱")}${meter.slice(5)}`
+    const rest = ` ${waiting ? "WAITING · " : ""}${task.slug}`
+    return title === `${cellsOf(task.cells)}${rest}` || title === `${markedOf(task.cells)}${rest}`
   })
 
   async function sameRepository(a, b) {

@@ -1274,14 +1274,24 @@ CLAUDE_PLAIN = {"7d": fresh(40, 6 * 86400, 604800)}  # 7d scores 1.0: no boost
 CHATGPT_SOON = {"5h": fresh(50, 3000, 18000), "7d": fresh(10, 6 * 86400, 604800)}  # 5h scores 3.0
 
 
-def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), extra=()):
+def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), gemini=(4, 20, 61.4), extra=()):
     """Prices are (3 * input + output) / 4. The third lab's best is 75, so the level 2 bar is 60. Sonnet (price 6) is
-    the cheapest baseline; gpt (7) and kimi (8) are within 15/8 of it."""
+    the cheapest baseline; gpt (7), kimi (8) and gemini (8) are within 15/8 of it."""
     return body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, *gpt),
-                ("google/gemini-4-neon", 30, 4, 20, 61.4), ("anthropic/claude-sonnet-5-5", 40, *claude),
+                ("google/gemini-4-neon", 30, *gemini), ("anthropic/claude-sonnet-5-5", 40, *claude),
                 ("moonshot/kimi-x-1", 50, *go), *extra)
 
 
+def without_subagent_only():
+    """The shipped rules with no `subagent_only` flag: for tests of rules the preference would otherwise mask."""
+    rules = routing_paths.load_rules()
+    stripped = dict(rules, paths=[{k: v for k, v in rule.items() if k != "subagent_only"} for rule in rules["paths"]])
+    return mock.patch.object(routing_paths, "load_rules", new=lambda: copy.deepcopy(stripped))
+
+
+AG_NEON = antigravity.PATH + ":gemini-4-neon"
+AG_BALANCE = [model("claude-agent", "claude-sonnet-5-5"), model("agy-acp", "gemini-4-neon-high", variants=[], released=0)]
+AG_FRESH = {"5h": fresh(20, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800)}  # 5h scores 4.0: a 1.5 boost
 SONNET_56 = "opencode-claude-subscription:claude-sonnet-5-6"
 KIMI = {n: f"opencode-go-subscription:kimi-x-{n}" for n in range(1, 7)}
 
@@ -1390,6 +1400,44 @@ class BalanceTest(unittest.TestCase):
                   model("opencode-go", "kimi-x-1")]
         result = self.select(Hinted({CLAUDE_ROUTE: scoped, SONNET_56: CLAUDE_PLAIN}), models=models, raw=alias_body())
         self.assertEqual(result["route"]["route"], SONNET_56)  # 6.5 < 6 x 1.25 = 7.5; kimi costs 7
+
+    def ag_pick(self, gemini=(4, 20, 61.4), ag_hints=None):
+        """Sonnet on Claude (price 6, the cheapest qualifier) against gemini-4-neon on Antigravity."""
+        hints = dict({CLAUDE_ROUTE: CLAUDE_PLAIN}, **({AG_NEON: ag_hints} if ag_hints else {}))
+        result = self.select(Hinted(hints), models=AG_BALANCE, raw=balance_body(gemini=gemini))
+        self.assertEqual(result["state"], "selected")
+        return result
+
+    def test_a_subagent_only_plan_wins_within_one_and_a_half(self):
+        result = self.ag_pick()
+        self.assertEqual(result["route"]["route"], AG_NEON)  # 8 / 1.5 < 6, with no readings
+        self.assertIs(result["route"]["subagent_only"], True)
+
+    def test_a_subagent_only_plan_above_one_and_a_half_loses(self):
+        self.assertEqual(self.ag_pick(gemini=(4, 26, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 9.5 / 1.5 > 6
+
+    def test_the_preference_stacks_with_an_expiry_boost(self):
+        self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4), ag_hints=AG_FRESH)["route"]["route"], AG_NEON)  # 11 / 2.25
+        self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 11 / 1.5 > 6
+
+    def test_the_headroom_penalty_cancels_the_preference(self):
+        near_limit = dict(AG_FRESH, **{"5h": fresh(95, 3600, 18000)})
+        # 6.6 / 0.8 > 6; a penalty multiplied by the preference (1.2) would wrongly win at 5.5.
+        self.assertEqual(self.ag_pick(gemini=(3, 17.4, 61.4), ag_hints=near_limit)["route"]["route"], CLAUDE_ROUTE)
+
+    def test_a_below_bar_subagent_only_model_never_wins(self):
+        # 3.5 is below the bar of 60 and above half of 6, so the near-price clause keeps it out too.
+        self.assertEqual(self.ag_pick(gemini=(2, 8, 59))["route"]["route"], CLAUDE_ROUTE)
+
+    def test_a_subagent_only_copy_wins_an_exact_tie_over_the_home_copy(self):
+        models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
+        result = self.select(Facts(), models=models, raw=TIE_BODY)
+        self.assertEqual([result["route"]["route"], *(i["route"] for i in result["alternatives"])][:2],
+                         [AG_OPUS, CLAUDE_OPUS])
+
+    def test_a_rule_without_the_flag_keeps_the_raw_order(self):
+        with without_subagent_only():
+            self.assertEqual(self.ag_pick()["route"]["route"], CLAUDE_ROUTE)
 
     def test_an_invalid_price_keeps_the_raw_order(self):
         with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
@@ -1810,6 +1858,14 @@ class MovingClockTest(unittest.TestCase):
         result = self.select(Ticking(hints, self.clock, jump_at=5, jump=10), Fetch(balance_body()))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
 
+    def test_a_preference_only_promotion_survives_a_slow_confirmation(self):
+        # No reading supports the order, so none can reset or age out while the final confirmation takes ten seconds.
+        self.models = list(AG_BALANCE)
+        source = Ticking({}, self.clock, jump_at=5, jump=10)
+        result = self.select(source, Fetch(balance_body()))
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", AG_NEON))
+        self.assertGreaterEqual(len(source.billed), 5)  # the slow read did happen
+
     def test_an_alias_that_rotates_during_fallback_invalidates_the_previously_confirmed_alias(self):
         models = self.models + [model("claude-agent", "claude-sonnet-5-6")]
         closing = fresh(90, 5, 604800)
@@ -2062,6 +2118,7 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
         self.assertEqual(result["usage_refresh"], ["chatgpt"])
 
+    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_an_antigravity_route_in_the_group_asks_for_its_read(self):
         # Claude and Antigravity copies of one model at an exact tie: the Claude plan's copy is the baseline.
         source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
@@ -2085,6 +2142,7 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertEqual(sorted(routing_paths.path_of(route) for route in source.due_reads),
                          [AG_PATH, "opencode-chatgpt-subscription"])
 
+    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_antigravity_demand_asks_when_due_against_another_plan(self):
         from runtime.plans.antigravity import agy
         self.agy_home()
@@ -2099,6 +2157,7 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertNotIn("usage_refresh", self.select(alone, models=models, raw=TIE_BODY))
         self.assertEqual(alone.due_reads, [])
 
+    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-neon", 10, 4, 20, 60),
                    ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: in band, carbon first
@@ -2391,11 +2450,14 @@ GOOGLE_NEON = "opencode-google-subscription:gemini-4-neon"
 
 
 class HomePlanTest(unittest.TestCase):
-    """An exact tie between copies of one model starts on the model's own company's plan; usage may move it."""
+    """An exact tie between copies of one model starts on the model's own company's plan; usage may move it. The
+    subagent-only preference would decide every tie with an Antigravity copy, so these run without it."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
+        without_subagent_only().start()
+        self.addCleanup(mock.patch.stopall)
 
     def select(self, source, models, raw=TIE_BODY, **extra):
         request = dict(v=2, work_kind="review", task=dict(TASK), models=models, **extra)
