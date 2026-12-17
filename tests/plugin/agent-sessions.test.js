@@ -82,8 +82,8 @@ test("two Desktop windows import only once per task, even with identical labels"
     assert.equal(notices.filter(n => n.metadata?.childID === info.id).length, 1)
   }
   assert.ok(events.every(e => Object.keys(e).join() === "ticket"))
-  // The delivery text carries the reply by design; the events and notice fields never carry the prompts.
-  assert.doesNotMatch(JSON.stringify([events, notices.map(({ text, ...rest }) => rest)]), /Check A|Check B|Looks good/)
+  // The delivery text carries the reply by design, never the prompt: no event or notice holds a prompt.
+  assert.doesNotMatch(JSON.stringify([events, notices]), /Check A|Check B/)
 })
 
 function desktopBundle(globals = {}) {
@@ -206,6 +206,7 @@ test("failed import or mismatched child data keeps exactly one plain outcome", b
 test("timeout and cleanup release tickets, even when import finishes late", bounded, async t => {
   for (const action of ["forget", "close", "timeout"]) {
     const hold = Promise.withResolvers()
+    t.after(() => hold.resolve())
     const { sessions, notices, imports, children } = await harness(t, { importing: () => hold.promise })
     const done = deliver(sessions)
     await flush()
@@ -256,6 +257,23 @@ test("overflow does not evict pending claims; missing models skip handoff", boun
   sessions.close()
   await Promise.all(waiting)
   assert.equal(notices.filter(n => n.metadata?.state === "completed").length, 66)
+})
+
+test("a turn cancelled during the handoff posts no result", bounded, async t => {
+  const hold = Promise.withResolvers()
+  t.after(() => hold.resolve())
+  const { sessions, notices, imports } = await harness(t, { importing: () => hold.promise })
+  let cancelled = false
+  const done = sessions.deliver({ parent, label: turn.label, deliveryID: messageID(), sessionId: "agy-test", answer: result,
+    model, offer: { role: turn.role, prompt: turn.prompt }, cancelled: () => cancelled })
+  await flush()
+  assert.equal(imports.length, 1)
+  // The cancel lands while the handoff waits on the host; the result must not be posted afterwards.
+  cancelled = true
+  hold.resolve()
+  assert.equal(await done, true)
+  await flush()
+  assert.deepEqual(notices, [])
 })
 
 function bare(synthetic, options = {}) {

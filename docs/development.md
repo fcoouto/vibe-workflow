@@ -1188,12 +1188,16 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   claims only records matching its `ctx.location.directory` whose owner process is provably gone
   (`ESRCH`, or a live PID whose `ps -o lstart=` differs from `owner.start`; an unknown start or
   failed `ps` while the PID lives counts as alive). Claiming uses an atomic rename to a claim
-  file (dead claimants' stale claim files are also recoverable) before rewriting the owner. Claimed
-  runs enter memory immediately so cancel or `session.deleted` reaches them while queued, and are
-  recovered one at a time. Before running, recovery verifies the parent session and `ownerScope`
-  via `ctx.session.get` (removing mismatched records), checks `agyEnabled()` (delivering
-  `agy_disabled` if off), and registers the session via `adopt` so another owner in the same
-  process is left untouched. It sends `SIGTERM` to `-worker.pid` only when `sameProcess` confirms
+  file (dead claimants' stale claim files are also recoverable). The owned copy replaces the claim
+  first, then the claim is renamed to the record, so no crash leaves a claim beside its record.
+  Claimed runs enter memory immediately so cancel or `session.deleted` reaches them while queued,
+  and are recovered one at a time. A plugin that closes while a claimed run is still unstarted
+  returns that record to its dead owner (`release`), so the next start claims it. Before running,
+  recovery verifies the parent session and `ownerScope` via `ctx.session.get` (removing mismatched
+  records), checks `agyEnabled()` (delivering `agy_disabled` if off), checks the permission service
+  (delivering `agy_permission_unavailable` if absent, as a launch does), and registers the session via
+  `adopt` so another owner in the same process is left untouched. A record whose `cwd` is the
+  session's own directory resumes under that directory as given, not its real path. It sends `SIGTERM` to `-worker.pid` only when `sameProcess` confirms
   both PID and start identity match; otherwise it leaves the process alone.
 - **Recovery prompts and history.** Recovery always sets `requireHistory: true` on `session/load`
   for both `running` and `delivering` records. If `session/load` fails with an ACP error or
@@ -1203,10 +1207,12 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   and `delivering` records load in plan mode (`planMode: true`) and send `REPEAT_PROMPT`
   (`"Your final answer was not delivered. Repeat your final answer exactly. Do no other work."`).
   Read-only records keep AGY's read-only prefix before either prompt. Recovered runs update the
-  record's `worker` on `onStarted`, reuse the saved `role` and `source` (`{ ...record.source, type: "tool" }`)
-  for `ctx.permission.assert`, and get no Desktop transcript offer (prompts are not stored).
+  record's `worker` on `onStarted`, ask `ctx.permission.assert` with the `explore` role for read-only
+  records and `general` otherwise, and with the saved `source` (`{ ...record.source, type: "tool" }`),
+  and get no Desktop transcript offer (prompts are not stored).
 - **Cancellation and `session.deleted`.** `agy_subagent { session_id, cancel: true }` from the
-  launching parent aborts an active background run in this process (sending `session/cancel`) or
+  launching parent aborts an active background run that this process runs, in any plugin instance
+  in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
   deletes an on-disk record for that parent, returns `{ status: "cancelled", session_id }`, and
   delivers no `<background-result>`. `session.deleted` aborts in-setup launches and background runs
   for that parent, deletes its on-disk records, and delivers nothing. Full server shutdown leaves

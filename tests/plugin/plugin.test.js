@@ -3165,6 +3165,7 @@ if "--agy-limit" in sys.argv:
 test("AGY hot update records quota from a retiring turn", { timeout: 10000 }, async t => {
   await enableAgy(t)
   const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+  t.after(() => approval.resolve())
   const acp = `import sys,json
 def send(**msg):
     print(json.dumps(dict(jsonrpc="2.0", **msg)), flush=True)

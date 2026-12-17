@@ -783,7 +783,7 @@ async function noticeHarness(t, synthetic, permission = () => {}, options = {}) 
     tool: { hook: options.titles && (async () => {}), transform: async (fn) => fn({ get: name => tools.get(name), add: tool => tools.set(tool.name, tool) }) },
     event: options.events ?? (options.titles && { subscribe: async function* () {} }),
     storage: options.titles?.storage,
-    skill: { transform: async () => {} }, permission: { assert: permission },
+    skill: { transform: async () => {} }, permission: options.noPermission ? undefined : { assert: permission },
     agent: options.agent,
     rpc: options.rpc,
     session: { hook: async () => {}, update: options.titles?.update, get: async ({ sessionID }) => options.children?.get(sessionID) ??
@@ -977,6 +977,7 @@ test("direct Vibe task returns even if outcome delivery stalls", { timeout: 5000
 
 test("a late Vibe snapshot cannot resume a newer legacy turn", { timeout: 5000 }, async t => {
   const pending = Promise.withResolvers()
+  t.after(() => pending.resolve())
   const { call, run, children, task } = await directHarness(t, count => count === 2 && pending.promise)
   const first = await call()
   const launched = JSON.parse((await task.execute({ agent: "Vibe", description: "Review", model: "agy-acp/gemini-4-neon#high",
@@ -1105,6 +1106,7 @@ test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => 
   const notices = []
   const asked = Promise.withResolvers()
   const pending = Promise.withResolvers()
+  t.after(() => pending.resolve())
   const run = await noticeHarness(t, n => notices.push(n), request => {
     if (request.action === "edit") { asked.resolve(); return pending.promise }
   })
@@ -1196,6 +1198,7 @@ test("AGY returns before import; each successful Vibe turn links its own origina
 test("notice failures do not block AGY", { timeout: 10000 }, async (t) => {
   const notices = []
   const stuck = Promise.withResolvers()
+  t.after(() => stuck.resolve())
   const run = await noticeHarness(t, async n => {
     notices.push(n)
     if (notices.length === 1) return stuck.promise
@@ -1265,6 +1268,7 @@ test("AGY hot update drains the old tool call and keeps its outcome", { timeout:
   const fixture = await fakeCommand(t)
   const release = await holdAgyClose(fixture)
   const asked = Promise.withResolvers(), decision = Promise.withResolvers()
+  t.after(() => decision.resolve())
   const notices = []
   const old = await noticeHarness(t, n => notices.push(n), request => {
     if (request.action === "edit") { asked.resolve(); return decision.promise }
@@ -1297,6 +1301,7 @@ test("AGY hot update keeps transcript delivery off the reply path", { timeout: 1
     const fixture = await fakeCommand(t)
     const notices = [], children = new Map(), tickets = []
     const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+    t.after(() => approval.resolve())
     let handlers
     const rpc = { register: async (_, methods) => {
       handlers = methods
@@ -1337,6 +1342,7 @@ test("AGY hot update keeps transcript delivery off the reply path", { timeout: 1
 test("AGY hot update refuses stale calls and honours cancellation", { timeout: 10000 }, async t => {
   const unopened = await fakeCommand(t)
   const asked = Promise.withResolvers(), approval = Promise.withResolvers()
+  t.after(() => approval.resolve())
   const old = await noticeHarness(t, undefined, request => {
     if (request.action === "subagent") { asked.resolve(); return approval.promise }
   }, { fixture: unopened })
@@ -1599,6 +1605,7 @@ test("late approvals cannot authorize a cancelled or timed-out edit", { timeout:
     const { directory, command, log } = await fakeCommand(t)
     const controller = new AbortController()
     const pending = Promise.withResolvers()
+    t.after(() => pending.resolve(true))
     const runner = createAgySubagent({ command, promptTimeoutMs: timing === "timeout" ? 250 : 2000, permission: () => {
       if (timing === "queued") {
         // Abort between the host decision and the queued ACP response.
@@ -1619,6 +1626,7 @@ test("late approvals cannot authorize a cancelled or timed-out edit", { timeout:
 
 test("cancelling while OpenCode checks a directory stops subsequent checks", { timeout: 10000 }, async t => {
   const pending = Promise.withResolvers()
+  t.after(() => pending.resolve())
   const calls = []
   const run = await noticeHarness(t, undefined, c => {
     calls.push(c.action)
@@ -2709,4 +2717,129 @@ test("an old worker whose PID now belongs to another process is not signalled", 
   assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
   assert.doesNotThrow(() => process.kill(child.pid, 0))
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovered record whose default model was never named continues on the default model", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { modelRef: null, sessionId: "agy-ses-default-model" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = await untilResult(run.synthetics, record.sessionId)
+  assert.equal(answer.status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovered turn in a symlinked project resumes later without a cwd of its own", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const link = join(await mkdtemp(join(tmpdir(), "agy-link-")), "project")
+  t.after(() => rm(join(link, ".."), { recursive: true, force: true }))
+  await symlink(fixture.directory, link)
+  const record = storedRecord(fixture, { location: link, cwd: link, ownerScope: JSON.stringify(["test", link, null]),
+    sessionId: "agy-ses-linked" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture, directory: link })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  const from = run.synthetics.length
+  const resumed = JSON.parse((await run.tools.get("agy_subagent").execute({ session_id: record.sessionId, prompt: "More" },
+    { sessionID: "parent", agent: "build" })).content)
+  assert.equal(resumed.status, "started")
+  assert.equal((await untilResult(run.synthetics, record.sessionId, from)).status, "completed")
+})
+
+test("a recovered record without a permission service is answered agy_permission_unavailable, with no AGY traffic", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { sessionId: "agy-ses-no-permission" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture, noPermission: true })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).error, "agy_permission_unavailable")
+  assert.deepEqual(await readLog(fixture), [])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovered read-only turn is asked as the explore role, whatever role its record kept", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const calls = []
+  const probe = { kind: "execute", name: "run_command", title: "Run", rawInput: { CommandLine: "git status" } }
+  const record = storedRecord(fixture, { sessionId: "agy-ses-explore", readOnly: true, role: "general" })
+  await writeHistory(fixture, record.sessionId, [`PROBE ${JSON.stringify(probe)}`])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, check => { calls.push(check) }, { fixture })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  assert.deepEqual(calls.map(call => call.agent), ["explore"])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a null request is refused with invalid_request, not thrown", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = JSON.parse((await run.tools.get("agy_subagent").execute(null, { sessionID: "parent", agent: "build" })).content)
+  assert.deepEqual(answer, { status: "error", error: "invalid_request" })
+})
+
+test("aborting the tool signal after a launch has returned does not cancel the background turn", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const controller = new AbortController()
+  const marker = join(fixture.directory, "signal-after-start")
+  let started
+  try {
+    started = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
+      { sessionID: "parent", agent: "build", signal: controller.signal })).content)
+    assert.equal(started.status, "started")
+    controller.abort()
+  } finally {
+    await releaseWait(fixture, marker)
+  }
+  assert.equal((await untilResult(run.synthetics, started.session_id)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a plugin instance's cancel reaches a turn another instance in this process runs", { timeout: 10000 }, async t => {
+  const first = await fakeCommand(t), second = await fakeCommand(t)
+  const marker = join(first.directory, "shared-cancel")
+  const owner = await noticeHarness(t, undefined, undefined, { fixture: first })
+  const other = await noticeHarness(t, undefined, undefined, { fixture: second })
+  try {
+    const started = JSON.parse((await owner.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
+      { sessionID: "parent", agent: "build" })).content)
+    const cancelled = JSON.parse((await other.tools.get("agy_subagent").execute({ session_id: started.session_id, cancel: true },
+      { sessionID: "parent", agent: "build" })).content)
+    assert.deepEqual(cancelled, { status: "cancelled", session_id: started.session_id })
+    await untilAgy(async () => (await readFile(first.log, "utf8")).includes('"method": "session/close"'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual(subagentDeliveries(owner), [])
+    assert.deepEqual(createAgyRuns({ dir: runsDir(first) }).list(), [])
+  } finally {
+    await releaseWait(first, marker)
+  }
+})
+
+test("closing while a claimed record waits leaves the rest for the next start, which continues them", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const marker = join(fixture.directory, "close-wait")
+  const first = storedRecord(fixture, { sessionId: "agy-ses-close-a" })
+  const second = storedRecord(fixture, { sessionId: "agy-ses-close-b" })
+  await writeHistory(fixture, first.sessionId, [`WAIT_FILE ${marker}`])
+  await writeHistory(fixture, second.sessionId, [`WAIT_FILE ${marker}`])
+  await storeOrphan(fixture, first)
+  await storeOrphan(fixture, second)
+  const held = () => createAgyRuns({ dir: runsDir(fixture) }).list()
+  const closing = await noticeHarness(t, undefined, undefined, { fixture })
+  try {
+    // One record waits on the marker; the other is claimed and not yet started when this process closes.
+    await untilAgy(async () => (await readLog(fixture)).some(entry => entry.method === "session/prompt"))
+    await closing.unload()
+  } finally {
+    await releaseWait(fixture, marker)
+  }
+  // The waiting record finishes; the unstarted one goes back to its dead owner, so the next start can claim it.
+  await untilAgy(async () => { const left = held(); return left.length === 1 && left[0].owner.pid !== process.pid })
+  const [left] = held()
+  const next = await noticeHarness(t, undefined, undefined, { fixture })
+  assert.equal((await untilResult(next.synthetics, left.sessionId)).status, "completed")
+  await untilAgy(async () => held().length === 0)
 })

@@ -131,7 +131,7 @@ export async function createAgentSessions(ctx) {
     // false when the host refused it, so the caller keeps its record for the next start. `offer` carries the turn of a
     // native launch: its completed transcript is handed to Desktop, and `link` receives the child Desktop verified (or
     // undefined), so `task` can resume it.
-    async deliver({ parent, label, deliveryID, sessionId, answer, model, offer: turn }) {
+    async deliver({ parent, label, deliveryID, sessionId, answer, model, offer: turn, cancelled }) {
       const state = ["completed", "cancelled"].includes(answer.status) ? answer.status : "error"
       const metadata = { source: "subagent", agent: "Vibe", state }
       if (turn) {
@@ -145,8 +145,8 @@ export async function createAgentSessions(ctx) {
         if (childID) metadata.childID = childID
         try { turn.link?.(childID) } catch {}
       }
-      // A parent deleted during the handoff gets nothing; the result is done, so the caller can release it.
-      if (forgotten.has(parent.id)) return true
+      // A parent deleted, or a turn cancelled, during the handoff gets nothing; the result is done, so the caller can release it.
+      if (forgotten.has(parent.id) || cancelled?.()) return true
       if (typeof ctx.session?.synthetic !== "function") return false
       try {
         await ctx.session.synthetic({ sessionID: parent.id, id: deliveryID, description: label,

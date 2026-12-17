@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerIdentity, sameProcess } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerIdentity, sameProcess, sharedBackgroundRuns } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -422,8 +422,8 @@ export default {
     const agentSessions = await createAgentSessions(ctx)
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
     // link one when it completes afterwards.
-    // Turns this process launched and has not finished, by AGY session ID, and the durable record of every running turn.
-    const background = new Map()
+    // Turns this process runs and has not finished, by AGY session ID, shared by every plugin instance in the process.
+    const background = sharedBackgroundRuns()
     // Launches still in setup, before a session ID exists; a deleted parent cancels them as well.
     const launching = new Set()
     // The delivery ID of each session's newest turn. Only that turn owns the session's durable record and reminder.
@@ -445,7 +445,7 @@ export default {
         background.delete(sessionId)
         running.cancelled = true
         running.controller.abort()
-        runs.remove(sessionId)
+        running.drop()
         return { status: "cancelled", session_id: sessionId }
       }
       if (!runs.list().some((record) => record.sessionId === sessionId && record.parent === sessionID)) return invalid
@@ -460,6 +460,7 @@ export default {
         background.delete(sessionId)
         entry.cancelled = true
         entry.controller.abort()
+        entry.drop()
       }
       for (const record of runs.list()) if (record.parent === sessionID) runs.remove(record.sessionId)
     }
@@ -927,17 +928,18 @@ export default {
       const { entry, sessionId, deliveryID, parent, session, label, modelRef, offer } = run
       const owns = () => latestRun.get(sessionId) === deliveryID
       try {
-        if (background.get(sessionId) === entry) background.delete(sessionId)
         if (entry.cancelled) return
-        const result = answer ?? (error && { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef })
+        const result = answer ?? { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef }
         // Only a finished answer is marked: an error stays running, so a failed delivery continues the turn next start.
         if (owns() && result?.status === "completed") try { runs.mark(sessionId, "delivering") } catch {}
+        // The entry stays registered during the handoff, so a cancel that lands in it still reaches this turn.
         const delivered = await agentSessions.deliver({ parent: { ...session, id: parent }, label, deliveryID, sessionId,
-          answer: result, model: agyModels.snapshotModel(result.model_ref), offer })
+          answer: result, model: agyModels.snapshotModel(result.model_ref), offer, cancelled: () => entry.cancelled })
         if (!delivered || !owns()) return
         runs.remove(sessionId)
         reminder.finished(`agy:${sessionId}`)
       } catch {} finally {
+        if (background.get(sessionId) === entry) background.delete(sessionId)
         if (owns()) latestRun.delete(sessionId)
       }
     }
@@ -953,6 +955,7 @@ export default {
           return { content: JSON.stringify(answer) }
         }
         if (closed) return reject(reloadingAgy)
+        if (!request || typeof request !== "object") return reject({ status: "error", error: "invalid_request" })
         // Desktop uses the raw input for the launch, so it must match the public outcome label.
         if (nativeLaunch && (request?.agent !== "Vibe" || "session_id" in request ||
             typeof request.model !== "string" || !request.model.trim() ||
@@ -1015,7 +1018,8 @@ export default {
         const launch = { parent: sessionID, controller }
         launching.add(launch)
         const ended = agySubagent.run(request, { signal: controller.signal, sessionID, directory: dir, ownerScope, assert, onDispatch,
-          onStarted: info => begin({ info }), nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined,
+          // The tool's signal stops nothing once the turn has started, even before this promise's continuation runs.
+          onStarted: info => { unlinkLaunch(); begin({ info }) }, nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined,
           beginEvidence: cwd => titles.beginRun?.({ sessionID, cwd, readOnly: role === "explore" }) })
           .then(answer => ({ answer }), error => ({ error }))
         const first = await Promise.race([begun, ended]).finally(() => launching.delete(launch))
@@ -1028,7 +1032,7 @@ export default {
         }
         const { sessionId, modelRef, worker } = first.info
         unlinkLaunch()
-        const entry = { controller, parent: sessionID, cancelled: false }
+        const entry = { controller, parent: sessionID, cancelled: false, drop: () => runs.remove(sessionId) }
         background.set(sessionId, entry)
         // The parent was deleted during setup: the turn is cancelled, and it records and reminds nothing.
         const deleted = agentSessions.isForgotten(sessionID)
@@ -1219,7 +1223,8 @@ export default {
       const waiting = []
       for (const record of await runs.orphans(directory)) {
         if (background.has(record.sessionId)) continue
-        const entry = { controller: new AbortController(), parent: record.parent, cancelled: false }
+        const entry = { controller: new AbortController(), parent: record.parent, cancelled: false,
+          drop: () => runs.remove(record.sessionId) }
         background.set(record.sessionId, entry)
         waiting.push({ record, entry })
       }
@@ -1227,8 +1232,11 @@ export default {
         if (background.get(record.sessionId) === entry) background.delete(record.sessionId)
       }
       for (const [index, item] of waiting.entries()) {
-        // A closing plugin leaves the rest claimed, and the next start continues them.
-        if (closed) { waiting.slice(index).forEach(release); break }
+        // A closing plugin hands the rest back to their dead owner, so the next start continues them.
+        if (closed) {
+          for (const left of waiting.slice(index)) { release(left); runs.release(left.record.sessionId) }
+          break
+        }
         agyCalls++
         try {
           await recoverRun(item.record, item.entry)
@@ -1244,18 +1252,25 @@ export default {
       const { sessionId, parent } = record
       let session = null
       try { session = await ctx.session.get({ sessionID: parent }) } catch {}
-      // A cancel or a deleted parent already removed the record; a closing plugin leaves it for the next start.
-      if (entry.cancelled || closed) return
+      // A cancel or a deleted parent already removed the record. A closing plugin hands an unstarted record back to its
+      // dead owner, so the next start claims it.
+      if (entry.cancelled) return
+      if (closed) return void runs.release(sessionId)
       const scope = session ? JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
         session.location?.workspaceID ?? null]) : null
       if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
       latestRun.set(sessionId, record.deliveryID)
       const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label: record.label, modelRef: record.modelRef }
       if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
+      // The launch refused without a permission service; a recovered turn refuses the same way, with no AGY traffic.
+      if (typeof ctx.permission?.assert !== "function") return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
+      // A launch without its own cwd ran in the session's directory as given, so it resumes under that same path.
+      const sameDirectory = record.cwd === session.location.directory
       let cwd = record.cwd
       try { cwd = realpathSync(record.cwd) } catch {}
       // Registers the session first: a session another owner in this process holds is left to that owner, untouched.
-      if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd, readOnly: record.readOnly === true })) {
+      if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd: sameDirectory ? record.cwd : cwd,
+        readOnly: record.readOnly === true })) {
         latestRun.delete(sessionId)
         return
       }
@@ -1265,10 +1280,11 @@ export default {
       }
       const delivering = record.state === "delivering"
       const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
-        model: record.modelRef, read_only: record.readOnly, cwd: record.cwd, description: record.label },
+        model: record.modelRef ?? undefined, read_only: record.readOnly, cwd: sameDirectory ? undefined : record.cwd,
+        description: record.label },
       { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
-        // The saved source is the launch's; it gets the type the launch asserted with.
-        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.role,
+        // The saved source is the launch's; it gets the type the launch asserted with, and the role the launch's read-only mode gave.
+        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.readOnly === true ? "explore" : "general",
           source: record.source ? { ...record.source, type: "tool" } : undefined, ...check }),
         // Every recovery needs the turn's history: a repeat on an empty session would invent an answer.
         requireHistory: true, planMode: delivering,

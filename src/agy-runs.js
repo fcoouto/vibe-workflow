@@ -1,7 +1,7 @@
 // Durable records of running AGY turns, so a restarted OpenCode can find and continue orphaned runs.
 import { execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agyLabel } from "./agy-acp.js"
 
@@ -9,9 +9,16 @@ const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 const ANSWER_KEYS = ["status", "error", "hint", "operation", "model_ref", "work_started", "stop_reason"]
 const RECORD_FILE = /^[0-9a-f]{32}\.json$/
 const CLAIM_FILE = /^([0-9a-f]{32}\.json)\.claim-(\d+)-[0-9A-Za-z]+$/
+const BACKGROUND_RUNS = Symbol.for("vibe-workflow.agy-background-runs.v1")
 
 let lastNow = -1
 let counter = 0
+
+// The turns this process runs, by AGY session ID, shared by every plugin instance in the process so a cancel from any
+// instance reaches the turn wherever it was launched. Each entry carries its own `drop`, which removes its record.
+export function sharedBackgroundRuns() {
+  return globalThis[BACKGROUND_RUNS] ??= new Map()
+}
 
 function randomBase62(length) {
   return Array.from(randomBytes(length), (byte) => BASE62[byte % 62]).join("")
@@ -30,8 +37,10 @@ export function messageID(now = Date.now()) {
 
 export function renderResult({ state, label, sessionId, body }) {
   const description = agyLabel(label).replace(/"/g, "'").replace(/</g, "‹").replace(/>/g, "›")
-  const payload = String(body ?? "").replaceAll("</background-result>", "<\\/background-result>")
-  return `<background-result kind="subagent" state="${state}" description="${description}">\nAGY session_id: ${sessionId}\n\n${payload}\n</background-result>`
+  // The body cannot close the envelope in any letter case or with spaces before its bracket; the session ID stays on one line.
+  const payload = String(body ?? "").replace(/<\/background-result(?=\s*>)/gi, "<\\/background-result")
+  const session = String(sessionId ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+  return `<background-result kind="subagent" state="${state}" description="${description}">\nAGY session_id: ${session}\n\n${payload}\n</background-result>`
 }
 
 export function answerBody(answer) {
@@ -42,6 +51,8 @@ export function answerBody(answer) {
 }
 
 export function ownerIdentity(pid) {
+  // Only a positive integer names a process; anything else has no start identity.
+  if (!Number.isInteger(pid) || pid <= 0) return null
   try {
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
@@ -85,7 +96,10 @@ export function sameProcess(worker, identity = ownerIdentity) {
   }
 }
 
+// True only for a PID that names a process which has exited. A PID that names no process (zero, negative, fractional)
+// is not gone: it is not a claimant at all.
 function pidGone(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return false
@@ -96,6 +110,8 @@ function pidGone(pid) {
 
 function readRecord(file) {
   try {
+    // A symlink is never a record: only a regular file a plugin wrote counts.
+    if (!lstatSync(file).isFile()) return null
     const record = JSON.parse(readFileSync(file, "utf8"))
     const valid = record?.v === 1 &&
       Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
@@ -109,11 +125,15 @@ function readRecord(file) {
 export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity }) {
   const fileFor = (sessionId) => join(dir, `${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.json`)
 
+  // The claim each record this instance took, by AGY session ID, with the owner the claim replaced: `release` restores it.
+  const claims = new Map()
+
   function writeAtomic(file, data) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const temp = `${file}.tmp-${pid}-${randomBase62(8)}`
     try {
-      writeFileSync(temp, JSON.stringify(data), { mode: 0o600 })
+      // `wx` never reuses a temp file another writer owns.
+      writeFileSync(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" })
       renameSync(temp, file)
     } catch (error) {
       try { unlinkSync(temp) } catch {}
@@ -175,17 +195,32 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
           try { renameSync(claim, source) } catch {}
           continue
         }
+        // The owned copy replaces the claim first, then the claim becomes the record: no crash leaves a claim beside a record.
         const owned = { ...claimed, owner: { pid, start: identity(pid) } }
         try {
-          writeAtomic(join(dir, cand.base), owned)
+          writeAtomic(claim, owned)
+          renameSync(claim, join(dir, cand.base))
         } catch {
+          try { writeAtomic(claim, claimed) } catch {}
           try { renameSync(claim, source) } catch {}
           continue
         }
-        try { unlinkSync(claim) } catch {}
+        claims.set(owned.sessionId, claimed.owner)
         found.push(owned)
       }
       return found
+    },
+
+    // Gives back a record this instance claimed but never started: its owner returns to the dead one, so a later start claims it.
+    release(sessionId) {
+      const previous = claims.get(sessionId)
+      if (!previous) return false
+      claims.delete(sessionId)
+      const file = fileFor(sessionId)
+      const record = readRecord(file)
+      if (!record || record.owner?.pid !== pid) return false
+      writeAtomic(file, { ...record, owner: previous })
+      return true
     },
   }
 }
