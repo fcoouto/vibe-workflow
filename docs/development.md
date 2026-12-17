@@ -348,6 +348,13 @@ was unchanged after the child's report woke it. After the checkout moved to a
 branch whose pull request #346 was already merged on GitHub, the turn end showed
 `▰▰▰▰▰` (cell 5) through a real `gh pr list` call from the plugin process.
 
+Changed for OpenCode Desktop 2.6.0 (17 December 2026): the desktop moved from
+Electron to its native Rune renderer, and its default UI font, Inter, has no
+`▰`, `▱` or U+FFFB glyph. The meter is now `•` and `◦` (both in Inter), with no
+marker, as the user chose. Titles written by earlier versions (`U+FFFB` plus
+`▰▱`) still count as the plugin's meter, so their sessions switch to the dots
+at the next write. The evidence above predates this change.
+
 Not observed:
 
 - OpenCode's own title generation: the API-created session never got a generated
