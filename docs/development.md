@@ -1212,6 +1212,13 @@ Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
 `admission`, `reservation` and `spend_permit` as false.
 
+Subagent-only plans. A path flagged `"subagent_only": true` in `config/routes.json` (only Antigravity, which cannot
+run the main session) multiplies its usage multiplier by 3/2, except the 4/5 penalty, so subagents spend it before
+plans that also run the main session. It needs no reading, so a reorder resting on it alone has no expiry. It never
+changes qualification, the near-price clause or the band, so the worst swing stays 15/8. It decides every exact tie
+with another plan's copy, ahead of the home rule. Design:
+`docs/superpowers/specs/2026-12-17-subagent-only-plan-preference-design.md`.
+
 Hints. Claude and Go hints come from the reads those accounts already make. ChatGPT hints come from one bounded
 Codex `account/rateLimits/read` (`runtime/plans/chatgpt/codex.py` `read_windows`, the same 5-second exchange, allowed environment and
 test-home refusal as the pause reader). It reads only the bucket whose `limitId` is exactly `codex`: its entry under

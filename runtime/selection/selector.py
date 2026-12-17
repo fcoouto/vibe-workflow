@@ -471,9 +471,11 @@ def _balance(ordered, pool, qualifies):
         multipliers, ends = {}, []
         for item in found:
             value, end = _multiplier(pool['source'], item, now)
+            value = usage_balance.with_preference(value, item.get('subagent_only'))
             if value != 1:
                 multipliers[item['route']] = value
-                ends.append(end)
+                if end is not None:  # a preference alone rests on no reading, so nothing expires it
+                    ends.append(end)
         group = [item for item in found if item is ordered[0] or item['route'] in multipliers]
         balanced = usage_balance.weigh(ordered, multipliers)
         if [item['route'] for item in balanced] == [item['route'] for item in ordered]:
@@ -491,7 +493,7 @@ def _balance(ordered, pool, qualifies):
         if not changed:
             pool['reordered'] = frozenset(item['route'] for item in group)  # the participants `_settle` guards
             # The readings support the reorder from the clock they were ranked at until the first of them ends.
-            pool['ranked'], pool['expires'] = now, min(ends)
+            pool['ranked'], pool['expires'] = now, min(ends, default=None)
             return balanced
         pool['excluded'].extend(dict(route=route, reason='account_changed') for route in changed)
         return [item for item in ordered if item['route'] not in changed]
@@ -502,7 +504,8 @@ def _balance(ordered, pool, qualifies):
 def _settle(ordered, pool, qualifies):
     """`_balance`, then the final `_confirm`. A reorder is discarded when that final check proves the binding of one of
     its participants gone, or when a supporting reading no longer holds once the check ends: it reset or aged out, or
-    the clock stepped back behind the one it was ranked at. A route that changes at the final check proves its binding
+    the clock stepped back behind the one it was ranked at. A reorder that no reading supports (a subagent-only
+    preference alone) has no expiry. A route that changes at the final check proves its binding
     (scope and original marker) gone for every alias carrying it, one confirmed a moment earlier included; a newer
     marker of the same scope is untouched. The surviving routes are then confirmed once more, in their original group
     order, with no new reads beyond that confirmation and no restored exclusions."""
@@ -516,7 +519,9 @@ def _settle(ordered, pool, qualifies):
     drifted = {entry['route'] for entry in pool['excluded'][mark:] if entry['reason'] == 'account_changed'}
     lost = {_binding(item) for item in ordered if item['route'] in drifted}
     stale = [item['route'] for item in ordered if _binding(item) in lost]
-    if not participants.intersection(stale) and pool['ranked'] <= _clock(pool) < pool['expires']:
+    clock = _clock(pool)
+    if not participants.intersection(stale) and pool['ranked'] <= clock \
+            and (pool['expires'] is None or clock < pool['expires']):
         return chosen
     changed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
     pool['excluded'].extend(dict(route=route, reason='account_changed') for route in stale if route not in changed)

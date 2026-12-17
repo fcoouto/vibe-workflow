@@ -158,6 +158,16 @@ class MultiplierTest(unittest.TestCase):
         self.assertEqual(self.m('chatgpt', {'7d': meter(0, 168, 168)}), 1)                   # fresh reset: 1.0
         self.assertEqual(self.m('chatgpt', {'7d': meter(50, 70, 168)}), 1)                   # 1.2: no step
 
+    def test_subagent_only_preference_stacks_except_on_the_penalty(self):
+        p = usage_balance.with_preference
+        self.assertEqual(usage_balance.SUBAGENT_ONLY, Fraction(3, 2))
+        self.assertEqual(p(Fraction(1), True), Fraction(3, 2))
+        self.assertEqual(p(Fraction(5, 4), True), Fraction(15, 8))
+        self.assertEqual(p(Fraction(3, 2), True), Fraction(9, 4))
+        self.assertEqual(p(usage_balance.PENALTY, True), usage_balance.PENALTY)
+        for flag in (None, False, 1, "true", [True]):
+            self.assertEqual(p(Fraction(5, 4), flag), Fraction(5, 4))
+
     def test_boundaries(self):
         self.assertEqual(self.m('chatgpt', {'7d': meter(50, 67.2, 168)}), Fraction(5, 4))    # exactly 1.25
         self.assertEqual(self.m('chatgpt', {'7d': meter(65, 47.04, 168)}), Fraction(5, 4))   # 1.2499999999999998
