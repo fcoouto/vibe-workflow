@@ -1215,7 +1215,18 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   runs have no Desktop transcript link. If AGY loses its session history, recovery delivers
   `agy_restart_lost` and cannot continue or repeat the turn.
 
-Live restart check: pending (controller).
+Observed live on 17 December 2026: OpenCode 2.6.1 (the CLI Desktop bundles), AGY 1.6.0.
+A private `opencode serve` loaded the packaged plugin from a throwaway clone, with isolated config
+and state. A local fixture model called `agy_subagent` once, through Code Mode's `execute`; the AGY
+turn (read-only, `gemini-4-hydrogen`) was real. Four seconds after the run record appeared, the
+server got SIGTERM. It exited with the record still on disk, and the AGY worker still running in
+its own process group. After the server started again, the plugin claimed the record and stopped
+the old worker (PID and start matched). It then loaded the AGY session and continued the turn. The
+parent got one `<background-result kind="subagent" state="completed">` and woke once; there was one
+launch and one Started notice, and the record folder ended empty. On AGY 1.6.0, `session/load`
+replays history before its response, so no replayed chunk reaches the reply. Told to continue, the
+model restated its partial list and started over; AGY's safety filter then cut the second pass, and
+that text came back as the answer.
 
 ### Process restarts: live checks (17 December 2026)
 
