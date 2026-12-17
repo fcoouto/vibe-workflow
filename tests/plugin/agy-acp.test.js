@@ -2389,6 +2389,29 @@ test("a stored turn this process does not run is cancelled and removed, with AGY
   assert.deepEqual(await readdir(runsDir(fixture)), [])
 })
 
+test("a cancel leaves a record a live OpenCode process owns, and removes a dead owner's or this process's record", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  // A live process stands in for another OpenCode; it is killed in `finally`.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
+  try {
+    await new Promise(resolve => other.once("spawn", resolve))
+    const run = await noticeHarness(t, undefined, undefined, { fixture })
+    const cancel = async session_id => JSON.parse((await run.tools.get("agy_subagent").execute({ session_id, cancel: true },
+      { sessionID: "parent", agent: "build" })).content)
+    // Records of another location are never claimed by this plugin's recovery, so only cancel acts on them here.
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
+    createAgyRuns({ dir: runsDir(fixture), pid: other.pid }).save(storedRecord(fixture, { sessionId: "agy-ses-live", location: "/elsewhere" }))
+    createAgyRuns({ dir: runsDir(fixture), pid: dead, identity: () => "dead" }).save(storedRecord(fixture, { sessionId: "agy-ses-dead", location: "/elsewhere" }))
+    createAgyRuns({ dir: runsDir(fixture) }).save(storedRecord(fixture, { sessionId: "agy-ses-mine", location: "/elsewhere" }))
+    assert.deepEqual(await cancel("agy-ses-live"), { status: "error", error: "agy_run_elsewhere", session_id: "agy-ses-live" })
+    assert.deepEqual(await cancel("agy-ses-dead"), { status: "cancelled", session_id: "agy-ses-dead" })
+    assert.deepEqual(await cancel("agy-ses-mine"), { status: "cancelled", session_id: "agy-ses-mine" })
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(record => record.sessionId), ["agy-ses-live"])
+  } finally {
+    other.kill()
+  }
+})
+
 test("a background result the host does not admit stays delivering; a synthetic conflict removes its record", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const unhandled = []

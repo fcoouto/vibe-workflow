@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerIdentity, sameProcess, sharedBackgroundRuns } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity, sameProcess, sharedBackgroundRuns } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -448,7 +448,12 @@ export default {
         running.drop()
         return { status: "cancelled", session_id: sessionId }
       }
-      if (!runs.list().some((record) => record.sessionId === sessionId && record.parent === sessionID)) return invalid
+      const stored = runs.list().find((record) => record.sessionId === sessionId && record.parent === sessionID)
+      if (!stored) return invalid
+      // Another live OpenCode process runs this turn: its record is left to that process.
+      if (stored.owner.pid !== process.pid && ownerAlive(stored.owner)) {
+        return { status: "error", error: "agy_run_elsewhere", session_id: sessionId }
+      }
       runs.remove(sessionId)
       return { status: "cancelled", session_id: sessionId }
     }

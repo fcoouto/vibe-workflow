@@ -1214,7 +1214,10 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   launching parent aborts an active background run that this process runs, in any plugin instance
   in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
   deletes an on-disk record for that parent, returns `{ status: "cancelled", session_id }`, and
-  delivers no `<background-result>`. `session.deleted` aborts in-setup launches and background runs
+  delivers no `<background-result>`. An on-disk record whose owner is another live OpenCode process is
+  not deleted: the cancel returns `agy_run_elsewhere`. A record another live OpenCode process owns is left alone:
+  the cancel returns `agy_run_elsewhere` (the run belongs to another live OpenCode process; cancel it there).
+  `session.deleted` aborts in-setup launches and background runs
   for that parent, deletes its on-disk records, and delivers nothing. Full server shutdown leaves
   unfinished records on disk for the next start.
 - **Not covered.** OpenCode's native `cancel` tool and job list do not see AGY runs. Recovered
