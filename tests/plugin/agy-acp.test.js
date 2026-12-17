@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { test } from "node:test"
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import plugin from "../../index.js"
-import { createAgyRuns, messageID, renderResult } from "../../src/agy-runs.js"
+import { createAgyRuns, messageID, ownerIdentity, renderResult } from "../../src/agy-runs.js"
 import {
   createAgyModels,
   createAgySubagent,
@@ -127,6 +127,9 @@ for line in sys.stdin:
         remember(sid, text)
         def update(**data):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+        if "OpenCode restarted" in text and read_history(sid):
+            # A continuation resumes the session's first prompt, as AGY resumes its interrupted work.
+            text = read_history(sid)[0]
         if "WAIT_FILE " in text:
             marker = text.split("WAIT_FILE ", 1)[1].split()[0]
             cancelled = False
@@ -2368,4 +2371,221 @@ test("a background result the host does not admit stays delivering; a synthetic 
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
   assert.deepEqual(await readdir(runsDir(fixture)), [stored])
   assert.deepEqual(unhandled, [])
+})
+
+// The restart prompts, verbatim from the design: the continuation of an interrupted turn, and the repeat of an undelivered answer.
+const CONTINUE_PROMPT = "OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."
+const REPEAT_PROMPT = "Your final answer was not delivered. Repeat your final answer exactly. Do no other work."
+const readLog = async fixture => (await readFile(fixture.log, "utf8").catch(() => "")).split("\n").flatMap(line => {
+  try { return [JSON.parse(line)] } catch { return [] }
+})
+const sentTo = (entries, sessionId) => entries.filter(entry => entry.params?.sessionId === sessionId)
+const writeHistory = (fixture, sessionId, entries) => writeFile(join(fixture.directory, `history-${sessionId}.json`), JSON.stringify(entries))
+// A record as a run leaves it: the parent, scope and permission source of the original launch.
+function storedRecord(fixture, overrides = {}) {
+  return {
+    location: fixture.directory, parent: "parent", sessionId: "agy-ses-recover", state: "running", created: 1,
+    ownerScope: JSON.stringify(["test", fixture.directory, null]), cwd: fixture.directory, readOnly: false, role: "general",
+    modelRef: "agy-acp/gemini-4-neon#high", label: "Recover", nativeLaunch: false, deliveryID: messageID(),
+    source: { type: "tool", messageID: "msg-recover", id: "call-recover" }, ...overrides,
+  }
+}
+// Saved as a process that has exited left it: its PID is gone, so the next plugin start claims the record.
+async function storeOrphan(fixture, record) {
+  const owner = spawnSync(process.execPath, ["-e", ""]).pid
+  createAgyRuns({ dir: runsDir(fixture), pid: owner }).save(record)
+}
+
+test("a running record left by a dead process continues once with the continuation prompt", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture)
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = await untilResult(run.synthetics, record.sessionId)
+  assert.equal(answer.status, "completed")
+  assert.deepEqual(subagentDeliveries(run).map(n => n.id), [record.deliveryID])
+  const sent = sentTo(await readLog(fixture), record.sessionId)
+  const methods = sent.map(entry => entry.method)
+  assert.ok(methods.indexOf("session/load") >= 0 && methods.indexOf("session/load") < methods.indexOf("session/prompt"))
+  assert.deepEqual(sent.filter(entry => entry.method === "session/prompt").map(entry => entry.params.prompt[0].text), [CONTINUE_PROMPT])
+  assert.deepEqual(sent.filter(entry => entry.params?.configId === "mode").map(entry => entry.params.value), ["default"])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a delivering record repeats its final answer in plan mode, with no other work", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { state: "delivering", sessionId: "agy-ses-deliver" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = await untilResult(run.synthetics, record.sessionId)
+  assert.equal(answer.status, "completed")
+  assert.deepEqual(subagentDeliveries(run).map(n => n.id), [record.deliveryID])
+  const sent = sentTo(await readLog(fixture), record.sessionId)
+  assert.deepEqual(sent.filter(entry => entry.method === "session/prompt").map(entry => entry.params.prompt[0].text), [REPEAT_PROMPT])
+  assert.deepEqual(sent.filter(entry => entry.params?.configId === "mode").map(entry => entry.params.value), ["plan"])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovered turn whose AGY history is gone is delivered as agy_restart_lost, with no prompt", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { sessionId: "agy-ses-lost" })
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = await untilResult(run.synthetics, record.sessionId)
+  assert.equal(answer.status, "error")
+  assert.equal(answer.error, "agy_restart_lost")
+  assert.deepEqual(subagentDeliveries(run).map(n => [n.id, n.metadata.state]), [[record.deliveryID, "error"]])
+  const sent = sentTo(await readLog(fixture), record.sessionId)
+  assert.deepEqual(sent.filter(entry => entry.method === "session/prompt"), [])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a record whose parent no longer exists is dropped with no AGY traffic and no result", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  await storeOrphan(fixture, storedRecord(fixture, { parent: "gone", sessionId: "agy-ses-gone" }))
+  const children = { get: id => { if (id === "gone") throw new Error("Session not found") } }
+  const run = await noticeHarness(t, undefined, undefined, { fixture, children })
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  assert.deepEqual(run.synthetics, [])
+  assert.deepEqual(await readLog(fixture), [])
+})
+
+test("a recovered record with AGY switched off is answered agy_disabled, with no AGY traffic", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  await writeFile(grant, "false\n")
+  const record = storedRecord(fixture, { sessionId: "agy-ses-off" })
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  const answer = await untilResult(run.synthetics, record.sessionId)
+  assert.deepEqual({ status: answer.status, error: answer.error }, { status: "error", error: "agy_disabled" })
+  assert.deepEqual(await readLog(fixture), [])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("records a live process owns, or another location owns, are left alone", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  createAgyRuns({ dir: runsDir(fixture) }).save(storedRecord(fixture, { sessionId: "agy-ses-live" }))
+  await storeOrphan(fixture, storedRecord(fixture, { sessionId: "agy-ses-elsewhere", location: "/elsewhere" }))
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual(run.synthetics, [])
+  assert.deepEqual(await readLog(fixture), [])
+  const records = createAgyRuns({ dir: runsDir(fixture) }).list()
+  assert.deepEqual(records.map(record => record.sessionId).sort(), ["agy-ses-elsewhere", "agy-ses-live"])
+  assert.equal(records.find(record => record.sessionId === "agy-ses-live").owner.pid, process.pid)
+})
+
+test("the old worker of a recovered record is stopped before its turn continues", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+  child.unref()
+  t.after(() => { try { process.kill(-child.pid, "SIGKILL") } catch {} })
+  const record = storedRecord(fixture, { sessionId: "agy-ses-worker", worker: { pid: child.pid, start: ownerIdentity(child.pid) } })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  await untilGone(child.pid)
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("two plugin starts for one location continue a record once", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { sessionId: "agy-ses-twice" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const first = await noticeHarness(t, undefined, undefined, { fixture })
+  const second = await noticeHarness(t, undefined, undefined, { fixture })
+  const delivered = () => [...subagentDeliveries(first), ...subagentDeliveries(second)]
+  await untilAgy(() => delivered().length > 0)
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(sentTo(await readLog(fixture), record.sessionId).filter(entry => entry.method === "session/load").length, 1)
+  assert.deepEqual(delivered().map(n => n.id), [record.deliveryID])
+})
+
+test("a parent in another project or workspace drops its record with no AGY traffic", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const { directory } = fixture
+  await storeOrphan(fixture, storedRecord(fixture, { parent: "other-project", sessionId: "agy-ses-project" }))
+  await storeOrphan(fixture, storedRecord(fixture, { parent: "other-workspace", sessionId: "agy-ses-workspace" }))
+  const children = new Map([
+    ["other-project", { id: "other-project", projectID: "elsewhere", location: { directory } }],
+    ["other-workspace", { id: "other-workspace", projectID: "test", location: { directory, workspaceID: "ws_other" } }],
+  ])
+  const run = await noticeHarness(t, undefined, undefined, { fixture, children })
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  assert.deepEqual(run.synthetics, [])
+  assert.deepEqual(await readLog(fixture), [])
+})
+
+test("a record whose parent lookup fails does not stop the next record from recovering", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  await storeOrphan(fixture, storedRecord(fixture, { parent: "gone", sessionId: "agy-ses-gone" }))
+  const next = storedRecord(fixture, { sessionId: "agy-ses-next" })
+  await writeHistory(fixture, next.sessionId, ["Write the report"])
+  await storeOrphan(fixture, next)
+  const children = { get: id => { if (id === "gone") throw new Error("Session not found") } }
+  const run = await noticeHarness(t, undefined, undefined, { fixture, children })
+  assert.equal((await untilResult(run.synthetics, next.sessionId)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a parent deleted during a recovered wait cancels it, with no background result", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const events = eventStream()
+  const marker = join(fixture.directory, "recovered-deleted")
+  const record = storedRecord(fixture, { sessionId: "agy-ses-deleted" })
+  await writeHistory(fixture, record.sessionId, [`WAIT_FILE ${marker}`])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture, events })
+  try {
+    await untilAgy(async () => (await readLog(fixture)).some(entry => entry.method === "session/prompt" && entry.params?.sessionId === record.sessionId))
+    events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+    await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+  } finally {
+    await writeFile(marker, "")
+  }
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(subagentDeliveries(run), [])
+  await run.unload()
+})
+
+test("cancel stops a recovered wait and answers cancelled, with no background result", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const marker = join(fixture.directory, "recovered-cancel")
+  const record = storedRecord(fixture, { sessionId: "agy-ses-cancelled" })
+  await writeHistory(fixture, record.sessionId, [`WAIT_FILE ${marker}`])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  try {
+    await untilAgy(async () => (await readLog(fixture)).some(entry => entry.method === "session/prompt" && entry.params?.sessionId === record.sessionId))
+    const answer = JSON.parse((await run.tools.get("agy_subagent").execute({ session_id: record.sessionId, cancel: true },
+      { sessionID: "parent", agent: "build" })).content)
+    assert.deepEqual(answer, { status: "cancelled", session_id: record.sessionId })
+    await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+  } finally {
+    await writeFile(marker, "")
+  }
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(subagentDeliveries(run), [])
+  assert.equal((await readLog(fixture)).filter(entry => entry.cancelled === record.sessionId).length, 1)
+})
+
+test("tool requests of a recovered turn are asked as its original role and source", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const calls = []
+  const record = storedRecord(fixture, { sessionId: "agy-ses-permission", role: "general" })
+  const probe = { kind: "execute", name: "run_command", title: "Run", rawInput: { CommandLine: "git status" } }
+  await writeHistory(fixture, record.sessionId, [`PROBE ${JSON.stringify(probe)}`])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, check => { calls.push(check) }, { fixture })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  assert.deepEqual(calls.map(call => [call.action, call.agent, call.sessionID, call.source]),
+    [["shell", "general", "parent", record.source]])
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
 })

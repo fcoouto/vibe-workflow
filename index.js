@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerIdentity } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -258,6 +258,9 @@ const agyTaskInput = {
 // The started answer names the way back: the result arrives as a message, and cancel stops the run.
 const BACKGROUND_NOTE = "The subagent is working in the background. You will receive a <background-result kind=\"subagent\"> " +
   "message when it finishes. Cancel it with agy_subagent { session_id, cancel: true }."
+// Sent to a recovered turn: the continuation of an interrupted one, and the repeat of an answer that was not delivered.
+const CONTINUE_PROMPT = "OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."
+const REPEAT_PROMPT = "Your final answer was not delivered. Repeat your final answer exactly. Do no other work."
 // The directory a run works in: a requested one as its real path (the launch already checked it), else the session's.
 function launchCwd(request, dir) {
   if (typeof request?.cwd !== "string" || !request.cwd) return dir
@@ -917,6 +920,26 @@ export default {
       agyCalls--
       retireAgy()
     }
+    // Delivers a finished background turn, launched or recovered, under its delivery ID, then clears its record. A turn its
+    // parent cancelled or deleted delivers nothing. A later turn on the session owns the record and reminder, so this one
+    // leaves them alone. Never rejects.
+    async function settleRun(run, { answer, error }) {
+      const { entry, sessionId, deliveryID, parent, session, label, modelRef, offer } = run
+      const owns = () => latestRun.get(sessionId) === deliveryID
+      try {
+        if (background.get(sessionId) === entry) background.delete(sessionId)
+        if (entry.cancelled) return
+        const result = answer ?? (error && { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef })
+        if (owns()) try { runs.mark(sessionId, "delivering") } catch {}
+        const delivered = await agentSessions.deliver({ parent: { ...session, id: parent }, label, deliveryID, sessionId,
+          answer: result, model: agyModels.snapshotModel(result.model_ref), offer })
+        if (!delivered || !owns()) return
+        runs.remove(sessionId)
+        reminder.finished(`agy:${sessionId}`)
+      } catch {} finally {
+        if (owns()) latestRun.delete(sessionId)
+      }
+    }
     const reloadingAgy = { status: "error", error: "agy_plugin_reloading" }
     await ctx.tool.transform(editor => {
       const executeAgy = nativeLaunch => async (request, context = {}) => {
@@ -1021,26 +1044,10 @@ export default {
           const ref = typeof modelRef === "string" ? modelRef.split("#")[0] : null
           reminder.dispatched(sessionID, ref, `agy:${sessionId}`, candidatesFor(sessionID, ref), resumed)
         }
-        // Delivery and cleanup run after the launch has returned; a cancelled run delivers nothing.
-        // A later turn on the same session may replace the record and reminder; only the newest turn owns them.
-        const owns = () => latestRun.get(sessionId) === deliveryID
-        const complete = async ({ answer, error }) => {
-          try {
-            if (background.get(sessionId) === entry) background.delete(sessionId)
-            if (entry.cancelled) return
-            const result = answer ?? (error && { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef })
-            if (owns()) try { runs.mark(sessionId, "delivering") } catch {}
-            const delivered = await agentSessions.deliver({ parent: { ...session, id: sessionID }, label, deliveryID, sessionId,
-              answer: result, model: agyModels.snapshotModel(result.model_ref),
-              offer: { role, prompt: request.prompt, started: startedAt, link: nativeLaunch ? link : undefined } })
-            if (!delivered || !owns()) return
-            runs.remove(sessionId)
-            reminder.finished(`agy:${sessionId}`)
-          } catch {} finally {
-            if (owns()) latestRun.delete(sessionId)
-            releaseAgyCall()
-          }
-        }
+        // Delivery and cleanup run after the launch has returned, through the same path as a recovered turn.
+        const complete = outcome => settleRun({ entry, sessionId, deliveryID, parent: sessionID, session, label, modelRef,
+          offer: { role, prompt: request.prompt, started: startedAt, link: nativeLaunch ? link : undefined } }, outcome)
+          .finally(releaseAgyCall)
         void ended.then(complete)
         if (deleted) return reject({ status: "cancelled", session_id: sessionId, model_ref: modelRef })
         const launched = { status: "started", session_id: sessionId, model_ref: modelRef, note: BACKGROUND_NOTE }
@@ -1201,6 +1208,66 @@ export default {
     await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })
     // The startup prune is queued behind any storage call; setup never waits for it.
     enqueue((op) => pruneStoredPicks(op, writes))
+    // Continues the turns an earlier process left running, one claimed record at a time, after setup. A claimed record
+    // is registered at once, so a cancel or a deleted parent reaches it while it waits its turn.
+    async function recoverRuns() {
+      const waiting = []
+      for (const record of await runs.orphans(directory)) {
+        if (background.has(record.sessionId)) continue
+        const entry = { controller: new AbortController(), parent: record.parent, cancelled: false }
+        background.set(record.sessionId, entry)
+        waiting.push({ record, entry })
+      }
+      const release = ({ record, entry }) => {
+        if (background.get(record.sessionId) === entry) background.delete(record.sessionId)
+      }
+      for (const [index, item] of waiting.entries()) {
+        // A closing plugin leaves the rest claimed, and the next start continues them.
+        if (closed) { waiting.slice(index).forEach(release); break }
+        agyCalls++
+        try {
+          await recoverRun(item.record, item.entry)
+        } catch {} finally {
+          release(item)
+          releaseAgyCall()
+        }
+      }
+    }
+    // One claimed record: its parent must still exist in the same scope. Its old worker stops, then the turn continues,
+    // or its final answer repeats, under the record's own role and permission source.
+    async function recoverRun(record, entry) {
+      const { sessionId, parent } = record
+      let session = null
+      try { session = await ctx.session.get({ sessionID: parent }) } catch {}
+      // A cancel or a deleted parent already removed the record; a closing plugin leaves it for the next start.
+      if (entry.cancelled || closed) return
+      const scope = session && JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
+        session.location?.workspaceID ?? null])
+      if (scope !== record.ownerScope) return runs.remove(sessionId)
+      latestRun.set(sessionId, record.deliveryID)
+      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label: record.label, modelRef: record.modelRef }
+      if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
+      if (record.worker && ownerAlive(record.worker)) {
+        try { process.kill(-record.worker.pid, "SIGTERM") } catch {}
+      }
+      let cwd = record.cwd
+      try { cwd = realpathSync(record.cwd) } catch {}
+      agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd, readOnly: record.readOnly === true })
+      const delivering = record.state === "delivering"
+      const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
+        model: record.modelRef, read_only: record.readOnly, cwd: record.cwd, description: record.label },
+      { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
+        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.role, source: record.source, ...check }),
+        // A repeat only delivers an answer the turn already finished, so it runs in plan mode, without history.
+        requireHistory: !delivering, planMode: delivering,
+        onStarted: ({ worker }) => {
+          if (entry.cancelled) return
+          try { runs.save({ ...record, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } }) } catch {}
+        } })
+        .then(value => ({ answer: value }), reason => ({ error: reason }))
+      await settleRun(run, { answer, error })
+    }
+    void recoverRuns().catch(() => {})
     return () => {
       if (closed) return
       closed = true
