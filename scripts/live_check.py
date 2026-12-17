@@ -68,12 +68,24 @@ OPENCODE = "opencode"
 
 def opencode_binaries(home=None, which=shutil.which):
     """Every installed OpenCode CLI: the one on PATH, then the CLIs bundled with OpenCode Desktop on macOS."""
-    found = [path] if (path := which("opencode")) else []
+    path = which("opencode")
+    found = [path] if path and os.path.isabs(path) else []
     support = Path(home or Path.home()) / "Library" / "Application Support"
     for cli in sorted(support.glob("rune-opencode.*/cli/*/opencode-cli")):
-        if cli.is_file() and os.access(cli, os.X_OK):
+        if not cli.is_symlink() and cli.is_file() and os.access(cli, os.X_OK):
             found.append(str(cli))
     return found
+
+
+def version_of(binary):
+    """`binary --version`, or "" when it does not run. A throwaway HOME keeps OpenCode's cache writes out."""
+    with tempfile.TemporaryDirectory() as home:
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("OPENCODE", "GIT_"))}
+        try:
+            return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
+                                  env={**env, "HOME": home}).stdout
+        except (subprocess.SubprocessError, OSError):
+            return ""
 
 
 def newest_opencode(binaries, version_of):
@@ -620,11 +632,6 @@ def main():
         parser.error("--isolated needs --prompt")
     # An older CLI can stay on PATH while OpenCode Desktop runs its own newer one; check the newest.
     global OPENCODE
-    def version_of(binary):
-        try:
-            return _run([binary, "--version"], timeout=30)
-        except (subprocess.SubprocessError, OSError):
-            return ""
     OPENCODE = newest_opencode(opencode_binaries(), version_of) or OPENCODE
     if args.injection:
         summary = check_injection()

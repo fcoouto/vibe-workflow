@@ -41,11 +41,15 @@ export async function createAgentSessions(ctx) {
     return bridge ??= (async () => {
       let timer
       try {
-        const raw = await Promise.race([ctx.plugin.list(),
-          new Promise(resolve => { timer = setTimeout(resolve, 3000) })])
+        const listing = Promise.resolve().then(() => ctx.plugin.list()).catch(() => undefined)
+        const raw = await Promise.race([listing, new Promise(resolve => {
+          timer = setTimeout(resolve, 3000)
+          timer.unref?.()
+        })])
         const list = Array.isArray(raw) ? raw : raw?.data
         const own = Array.isArray(list) ? list.filter(entry => entry?.id === PLUGIN_ID) : []
-        return !own.length || own.some(entry => entry.features?.gui === true)
+        // An entry without a features object comes from a host that does not report them: unknown.
+        return !own.length || own.some(entry => !entry.features || typeof entry.features !== "object" || entry.features.gui === true)
       } catch { return true } finally { clearTimeout(timer) }
     })()
   }

@@ -232,7 +232,7 @@ test("without a loaded Desktop bridge the handoff is skipped, not waited for", b
     [["completed", undefined], ["completed", undefined]])
   // A host that lists the Desktop bridge, or cannot list plugins, keeps the handoff.
   for (const plugins of [async () => [{ id: "vibe-workflow", features: { server: true, gui: true } }],
-    async () => { throw Error("unavailable") }]) {
+    async () => [{ id: "vibe-workflow" }], async () => { throw Error("unavailable") }]) {
     const linked = await harness(t, { plugins })
     await linked.sessions.start(turn)(result)
     assert.equal(linked.imports.length, 1)

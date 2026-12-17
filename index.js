@@ -253,11 +253,12 @@ const agyTaskInput = {
 // OpenCode 2.6.0's default `experimental.subagent_depth`. Plugins cannot read a configured override.
 const SUBAGENT_DEPTH = 2
 // Whether another generation of children would exceed the depth, as native `subagent` decides (SubagentDepth.reached).
+// An ancestor that cannot be read throws, so the caller refuses the launch as native `subagent` does.
 async function depthReached(ctx, session) {
   let current = session
   for (let depth = 0; depth < SUBAGENT_DEPTH; depth++) {
     if (typeof current?.parentID !== "string" || !current.parentID) return false
-    try { current = await ctx.session.get({ sessionID: current.parentID }) } catch { return false }
+    current = await ctx.session.get({ sessionID: current.parentID })
     if (!current) return false
   }
   return true
@@ -919,7 +920,9 @@ export default {
         if (typeof dir !== "string" || !isAbsolute(dir)) {
           return reject({ status: "error", error: "invalid_session" })
         }
-        if (await depthReached(ctx, session)) return reject({ status: "error", error: "agy_depth_limit" })
+        let deep
+        try { deep = await depthReached(ctx, session) } catch { return reject({ status: "error", error: "invalid_session" }) }
+        if (deep) return reject({ status: "error", error: "agy_depth_limit" })
         if (closed) return reject(reloadingAgy)
         const role = request.read_only === true ? "explore" : "general"
         const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])

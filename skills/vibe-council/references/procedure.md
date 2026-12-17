@@ -88,8 +88,9 @@ picked ones.
      - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
 
    Every member gets the same prompt. No member sees another's answer. The native
-   `explore` agent still allows shell commands. AGY uses plan mode with `--sandbox`;
-   its CLI rules govern automatic workspace reads, including files it can read without
+   `explore` agent still allows shell commands. AGY uses plan mode with `--sandbox`, and
+   can retry a sandbox-blocked command outside it under the same shell rules as native
+   `explore`. Its CLI rules govern automatic workspace reads, including files it can read without
    asking OpenCode. Keep sensitive data out of the brief and workspace. "No Git writes"
    also rests on the brief.
 6. **Save answers** to `answers/<seat>.md`. Use the lowercased seat name with spaces

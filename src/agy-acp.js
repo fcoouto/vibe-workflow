@@ -288,12 +288,12 @@ function shellMetadata(key, value) {
 }
 
 // Resolve existing ancestors even for new files. A dangling link is not a missing file. `..` after a link leaves its
-// target, as the file system does. A component that is not a directory ends resolution: the rest is lexical, and the
-// access itself then fails, as it would for a native tool.
+// target, as the file system does. A component below a non-directory is taken as written, and the access itself then
+// fails, as it would for a native tool. Every later component is still resolved, so `..` back out of a file cannot
+// skip a link.
 function targetPaths(cwd, path) {
   if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1)
   let actual = isAbsolute(path) ? "/" : realpathSync(cwd)
-  let walking = true
   for (const part of path.split("/")) {
     if (!part || part === ".") continue
     if (part === "..") {
@@ -302,11 +302,8 @@ function targetPaths(cwd, path) {
     }
     const next = join(actual, part)
     let info
-    if (walking) {
-      try { info = lstatSync(next, { throwIfNoEntry: false }) } catch (error) {
-        if (error.code !== "ENOTDIR") throw error
-        walking = false
-      }
+    try { info = lstatSync(next, { throwIfNoEntry: false }) } catch (error) {
+      if (error.code !== "ENOTDIR") throw error
     }
     actual = info?.isSymbolicLink() ? realpathSync(next) : next
   }
@@ -417,7 +414,7 @@ export function hostChecks(toolCall, directory, cwd, worktree) {
     save: [...external].map(externalScope) })
   // Only OpenCode's native shell scanner can propose a command prefix. A fetch proposes its site, as natively.
   const save = shell ? null : operation === "webfetch" ? site([...resources][0]) : ["*"]
-  checks.push({ action, resources: [...resources], ...(save && { save }) })
+  checks.push({ action, resources: [...resources], ...(save?.length && { save }) })
   return { operation, checks, targets }
 }
 

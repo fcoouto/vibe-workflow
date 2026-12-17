@@ -634,7 +634,7 @@ test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, 
   process.env.VCW_TEST_HOME = directory
   t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
   // root ← child ← grandchild: native OpenCode 2.6.0 refuses a subagent from the grandchild at the default depth 2.
-  const sessions = { root: {}, child: { parentID: "root" }, grandchild: { parentID: "child" } }
+  const sessions = { root: {}, child: { parentID: "root" }, grandchild: { parentID: "child" }, orphan: { parentID: "gone" } }
   const calls = []
   const tools = new Map()
   const cleanup = await plugin.setup({
@@ -642,7 +642,10 @@ test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, 
     options: { agy_acp_command: [...command, `--session-prefix=${basename(directory)}-`], state_dir: directory },
     tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool), get: () => undefined }) },
     skill: { transform: async () => {} },
-    session: { hook: async () => {}, get: async ({ sessionID }) => sessions[sessionID] && { ...sessions[sessionID], location: { directory } } },
+    session: { hook: async () => {}, get: async ({ sessionID }) => {
+      if (!sessions[sessionID]) throw new Error(`Session not found: ${sessionID}`)
+      return { ...sessions[sessionID], location: { directory } }
+    } },
     permission: { assert: async (request) => { calls.push(request) } },
   })
   t.after(cleanup)
@@ -660,6 +663,9 @@ test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, 
   assert.equal(refused.error, "agy_depth_limit")
   assert.equal(calls.length, launches, "a refused launch asks OpenCode nothing")
   assert.equal((await run("grandchild", "task")).error, "agy_depth_limit")
+  // Like native subagent, an ancestor that cannot be read refuses the launch instead of skipping the limit.
+  assert.equal((await run("orphan")).error, "invalid_session")
+  assert.equal(calls.length, launches)
   assert.equal((await readFile(log, "utf8")).match(/session\/new/g)?.length, 1)
 })
 
@@ -687,6 +693,15 @@ test("forwarded requests keep native parity for sandbox escalation, web sites an
   assert.equal(linked.error, undefined)
   assert.deepEqual(linked.targets, [join(directory, "file"), join(directory, "real", "file")])
   assert.deepEqual(linked.checks, [{ action: "read", resources: ["file", "real/file"], save: ["*"] }])
+  // Climbing back out of a file must resume link resolution: a later link to the outside still needs its check.
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "agy-parity-outside-")))
+  t.after(() => rm(outside, { recursive: true }))
+  await symlink(outside, join(directory, "away"))
+  const escaped = read(`${directory}/file/x/../../away/secret`)
+  assert.ok(escaped.targets.includes(join(outside, "secret")))
+  assert.deepEqual(escaped.checks[0], { action: "external_directory", resources: [`${outside}/*`], save: [`${outside}/*`] })
+  // A fetch OpenCode would not save (credentials in the site) proposes nothing rather than an empty choice.
+  assert.equal("save" in fetch("https://user@evil.example/x?a=1")[0], false)
 })
 
 async function noticeHarness(t, synthetic, permission = () => {}, options = {}) {
