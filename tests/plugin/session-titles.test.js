@@ -8,17 +8,17 @@ import test from "node:test"
 import { DEFAULT_TITLE, cellsFor, compose, registerSessionTitles, serverStart, strip } from "../../src/session-titles.js"
 
 test("compose and strip", () => {
-  assert.equal(compose("Fix auth", 2, true), "••◦◦◦ WAITING · Fix auth")
-  assert.equal(compose("Fix auth", 5, false), "••••• Fix auth")
-  assert.equal(strip("••◦◦◦ WAITING · Fix auth"), "Fix auth")
+  assert.equal(compose("Fix auth", 2, true), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix auth")
+  assert.equal(compose("Fix auth", 5, false), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix auth")
+  assert.equal(strip("⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix auth"), "Fix auth")
   assert.equal(strip("▰▱▱▱▱ Fix auth"), "Fix auth")
   assert.equal(strip("Fix auth"), "Fix auth")
 })
 
-test("the meter has no leading marker, and earlier marked meters still strip", () => {
-  assert.equal(compose("Fix auth", 3, false), "•••◦◦ Fix auth")
-  assert.equal(strip("￻▰▰▱▱▱ WAITING · Fix auth"), "Fix auth")
-  assert.equal(strip("￻▰▰▰▰▰ Fix auth"), "Fix auth")
+test("the meter is medium circles in text style, and earlier meters still strip", () => {
+  assert.equal(compose("Fix auth", 3, false), "\u26AB\uFE0E\u26AB\uFE0E\u26AB\uFE0E\u26AA\uFE0E\u26AA\uFE0E Fix auth")
+  assert.equal(strip("\uFFFB▰▰▱▱▱ WAITING · Fix auth"), "Fix auth")
+  assert.equal(strip("\uFFFB▰▰▰▰▰ Fix auth"), "Fix auth")
 })
 
 test("cellsFor takes the highest fact that holds", () => {
@@ -301,9 +301,9 @@ test("a spec write binds without renaming; turn boundaries write the meter and l
   await h.write(SPEC)
   assert.deepEqual(h.calls.update, [])
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   await h.start()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ Fix login flow")
   assert.equal(h.calls.update.length, 2)
 })
 
@@ -317,7 +317,7 @@ test("a patch adding a spec starts the meter; later edits cannot undo a manual o
   assert.deepEqual(h.calls.update, [])
   assert.deepEqual(h.calls.run, [])
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.titles.set("ses_1", "Plain title")
   await h.end()
   await patch(h, [{ file: OTHER, status: "modified" }])
@@ -329,7 +329,7 @@ test("a child's plan-only patch binds the last plan to the root", async (t) => {
   const h = await host(t)
   await patch(h, [added("docs/superpowers/plans/earlier.md"), added(PLAN)], "child_1")
   await h.end("child_1")
-  assert.deepEqual(h.calls.update, [["ses_1", "•◦◦◦◦ WAITING · Fix login flow"]])
+  assert.deepEqual(h.calls.update, [["ses_1", "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow"]])
   assert.equal(h.storage.data.get(KEY).task.plan, join(h.root, PLAN))
 })
 
@@ -353,7 +353,7 @@ test("a patch in the original checkout cannot replace an adopted worktree's plan
   await h.write(join(wt, PLAN))
   await patch(h, [added(SPEC), added(PLAN)])
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   assert.equal(h.storage.data.get(KEY).task.plan, join(wt, PLAN))
   h.titles.set("ses_1", "Plain title")
   await h.end()
@@ -379,24 +379,24 @@ test("default titles take the spec slug and a distinct spec replaces the previou
     h.titles.set("ses_1", initial)
     await h.write(SPEC)
     await h.end()
-    assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · fix auth")
+    assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · fix auth")
   }
   const h = await host(t)
   await h.write(SPEC)
   h.facts.changed = ["z.js"]
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   await h.write(SPEC)
   h.facts.changed = []
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   await h.write(OTHER)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
-  h.titles.set("ses_1", "•◦◦◦◦ WAITING · My words")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
+  h.titles.set("ses_1", "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · My words")
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · fix auth")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · fix auth")
 })
 
 test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session", async (t) => {
@@ -407,15 +407,15 @@ test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session"
   await h.write(PLAN)
   const meter = async () => { await h.end(); return h.titles.get("ses_1") }
   h.facts.changed = ["z.js"]
-  assert.equal(await meter(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(await meter(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.changed = ["a.js"]
-  assert.equal(await meter(), "•••◦◦ WAITING · Fix login flow")
+  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.changed = []
-  assert.equal(await meter(), "•••◦◦ WAITING · Fix login flow")
+  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.changed = ["a.js", "b.js"]
-  assert.equal(await meter(), "••••◦ WAITING · Fix login flow")
+  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: null }] }
-  assert.equal(await meter(), "••••• Fix login flow")
+  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
   const counts = [h.calls.get.length, h.calls.run.length, h.calls.update.length]
   await h.start()
   await h.end()
@@ -423,7 +423,7 @@ test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session"
   Object.assign(h.facts, { prs: {}, changed: [] })
   await h.write(OTHER)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("plans set declared paths under the same checkout, bind when unbound, and are ignored elsewhere", async (t) => {
@@ -433,7 +433,7 @@ test("plans set declared paths under the same checkout, bind when unbound, and a
   h.facts.changed = ["a.js"]
   await h.write(PLAN)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•••◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚪︎⚪︎ WAITING · Fix login flow")
   const elsewhere = await host(t)
   mkdirSync(join(elsewhere.root, "docs/superpowers/plans"), { recursive: true })
   writeFileSync(join(elsewhere.root, PLAN), "**Files:**\n- Modify: `a.js`, `b.js`\n")
@@ -442,7 +442,7 @@ test("plans set declared paths under the same checkout, bind when unbound, and a
   await other.write(SPEC)
   await other.write(join(elsewhere.root, PLAN))
   await other.end()
-  assert.equal(other.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(other.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a symlinked session directory reaches cell 5 through the primary checkout", async (t) => {
@@ -454,7 +454,7 @@ test("a symlinked session directory reaches cell 5 through the primary checkout"
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••• Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
 })
 
 test("a primary-checkout task reaches cell 5 after the checkout returns to the default branch", async (t) => {
@@ -462,11 +462,11 @@ test("a primary-checkout task reaches cell 5 after the checkout returns to the d
   h.facts.prs = { "feat/x": [{ state: "OPEN", title: "x" }] }
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   h.facts.branch = "main"
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••• Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
 })
 
 test("cleanup counts only while the git workflow feature is on", async (t) => {
@@ -474,7 +474,7 @@ test("cleanup counts only while the git workflow feature is on", async (t) => {
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••• Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
 })
 
 test("a child's spec write binds its root, never the child; events without a session and unbound sessions write nothing; failed and interrupted evaluate", async (t) => {
@@ -488,10 +488,10 @@ test("a child's spec write binds its root, never the child; events without a ses
   assert.equal(h.calls.update.length, 1)
   await h.write(SPEC)
   await h.emit("session.execution.failed")
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.changed = ["z.js"]
   await h.emit("session.execution.interrupted")
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a removed prefix silences its task, but a different spec starts fresh", async (t) => {
@@ -512,7 +512,7 @@ test("a removed prefix silences its task, but a different spec starts fresh", as
   assert.equal(h.calls.run.length, reads)
   assert.equal(h.calls.update.length, 1)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("new-task rename wins even before the first new meter", async (t) => {
@@ -542,7 +542,7 @@ test("confirmed completion retires the whole task without changing a manual titl
   h.facts.times = { ses_1: { busy: h.started + 20, idle: h.started + 10 } }
   await h.write(PLAN)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · fix auth")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · fix auth")
 })
 
 test("settings off, not onboarded or invalid do no work", async (t) => {
@@ -586,7 +586,7 @@ test("another copy's disable fences an admitted evaluation, even after off-on", 
     assert.equal(w.storage.calls.scan, 0)
     if (reenable) {
       await w.end()
-      assert.equal(w.title(), "••◦◦◦ WAITING · Fix login flow")
+      assert.equal(w.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
     } else {
       await w.write(`${w.dirs.main}/${OTHER}`)
       assert.deepEqual(w.record(), stored)
@@ -608,13 +608,13 @@ test("disable does not recall a sent title but prevents its later storage write"
   w.copies.wt.registered.preferenceSaved?.(false)
   release()
   await settle()
-  assert.equal(w.title(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   assert.deepEqual(w.record(), stored)
   w.preference.state = "on"
   w.copies.wt.registered.preferenceSaved?.(true)
   w.facts.changed = []
   await w.end()
-  assert.equal(w.title(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   assert.equal(w.record().task.cells, 2)
 })
 
@@ -635,7 +635,7 @@ test("a sent replacement title is not mistaken for a user rename after off-on", 
   release()
   await settle()
   await w.start()
-  assert.equal(w.title(), "•◦◦◦◦ add cache")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
   assert.equal(w.record().silenced, false)
 })
 
@@ -667,7 +667,7 @@ test("preference publication for a different project does not cancel a pending t
   w.copies.wt.registered.preferenceSaved?.(false)
   release()
   await settle()
-  assert.equal(w.title(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a different checkout's Title Sync preference does not cancel work in this checkout", async (t) => {
@@ -682,7 +682,7 @@ test("a different checkout's Title Sync preference does not cancel work in this 
   w.copies.wt.registered.preferenceSaved(false)
   release()
   await settle()
-  assert.equal(w.title(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 async function progressWorld(t, { adopt = false } = {}) {
@@ -704,10 +704,10 @@ test("root and child steps advance local milestones and keep WAITING without a P
   const gh = calls.gh
   w.facts.changed = ["src/a.js", "src/b.js"]
   await w.step("ses_1", top, w.facts.changed)
-  assert.equal(w.title(), "•••◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚫︎⚪︎⚪︎ WAITING · Fix login flow")
   w.facts.changed.push("src/c.js", "src/d.js")
   await w.step("child_1", top, ["src/c.js", "src/d.js"])
-  assert.equal(w.title(), "••••◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   assert.equal(calls.gh, gh)
 })
 
@@ -719,7 +719,7 @@ test("a child step in the adopted checkout is verified and published only by the
   assert.deepEqual(calls.status.slice(before), [top])
   assert.deepEqual(w.copies.wt.calls.status, [])
   assert.deepEqual(w.copies.wt.calls.update, [])
-  assert.equal(w.title(), "•••◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚫︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("higher hints arriving during verification are not lost", async (t) => {
@@ -733,7 +733,7 @@ test("higher hints arriving during verification are not lost", async (t) => {
   await w.step("ses_1", top, ["src/c.js", "src/d.js"])
   release()
   await settle()
-  assert.equal(w.title(), "••••◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   assert.deepEqual(calls.status.slice(before), [top, top])
 })
 
@@ -749,11 +749,11 @@ test("bad hints do not earn cells or retry an already-checked milestone", async 
   await w.step("ses_1", top, ["src/a.js", "src/a.js"])
   await w.step("ses_1", top, ["src/a.js"])
   assert.equal(calls.status.length, before + 1)
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   w.facts.failStatus = true
   w.facts.changed = ["src/a.js", "src/b.js"]
   await w.step("ses_1", top, w.facts.changed)
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("steps do not create a first meter or reuse unverified cache after reload", async (t) => {
@@ -772,9 +772,9 @@ test("steps do not create a first meter or reuse unverified cache after reload",
   cold.facts.changed = ["src/a.js"]
   await cold.step("ses_1", cold.dirs.main, cold.facts.changed)
   assert.deepEqual(cold.copies.main.calls.status, [])
-  assert.equal(cold.title(), "•◦◦◦◦ Fix login flow")
+  assert.equal(cold.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ Fix login flow")
   await cold.end()
-  assert.equal(cold.title(), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(cold.title(), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("step verification does not resurrect a renamed title or advance a removed checkout", async (t) => {
@@ -790,7 +790,7 @@ test("step verification does not resurrect a renamed title or advance a removed 
   missing.w.facts.changed = ["src/a.js", "src/b.js"]
   await missing.w.step("child_1", missing.top, missing.w.facts.changed)
   assert.equal(missing.calls.status.length, before)
-  assert.equal(missing.w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(missing.w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a second plan edit during verification invalidates old declarations until turn end", async (t) => {
@@ -818,9 +818,9 @@ test("a second plan edit during verification invalidates old declarations until 
   await settle()
   assert.equal(calls.status.length, before + 1)
   assert.equal(planReads, 1)
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   await w.end()
-  assert.equal(w.title(), "••••◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
 })
 
 test("one disabled step does not repeatedly read settings", async (t) => {
@@ -833,7 +833,7 @@ test("one disabled step does not repeatedly read settings", async (t) => {
   }
   await w.step("ses_1", top, ["src/a.js"])
   assert.equal(reads, 1)
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a plan edit during turn-end activity checks invalidates declaration credit", async (t) => {
@@ -850,9 +850,9 @@ test("a plan edit during turn-end activity checks invalidates declaration credit
   await w.step("ses_1", top, [PLAN])
   release()
   await settle()
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   await w.end()
-  assert.equal(w.title(), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(w.title(), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("failing reads and writes keep the cells and the next turn end repairs", async (t) => {
@@ -860,10 +860,10 @@ test("failing reads and writes keep the cells and the next turn end repairs", as
   await h.write(SPEC)
   h.facts.changed = ["z.js"]
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.fail = true
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.fail = false
   h.facts.failGet = true
   h.facts.changed = ["a.js"]
@@ -872,12 +872,12 @@ test("failing reads and writes keep the cells and the next turn end repairs", as
   h.facts.failGet = false
   h.facts.failUpdate = true
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   h.facts.failUpdate = false
   await h.start()
-  assert.equal(h.titles.get("ses_1"), "••◦◦◦ Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ Fix login flow")
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
 })
 
 test("a turn start during a slow evaluation ends without WAITING", async (t) => {
@@ -891,7 +891,7 @@ test("a turn start during a slow evaluation ends without WAITING", async (t) => 
   assert.ok(h.calls.run.some(([command]) => command === "gh"))
   release()
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ Fix login flow")
 })
 
 test("a root turn that ends while a child runs shows the meter without WAITING", async (t) => {
@@ -1531,14 +1531,14 @@ test("a replacement task bound mid-turn shows its own meter at once, and request
   const reads = h.calls.run.length
   await h.write(OTHER)
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
   await ask(h, "form.created", "frm_1")
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
   await ask(h, "form.replied", "frm_1")
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
   assert.equal(h.calls.run.length, reads, "no git or gh read")
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("a replacement bound while a request is open shows WAITING with its own topic", async (t) => {
@@ -1547,7 +1547,7 @@ test("a replacement bound while a request is open shows WAITING with its own top
   assert.equal(h.titles.get("ses_1"), waiting)
   await h.write(OTHER)
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("a replacement over a finished meter shows its meter at once", async (t) => {
@@ -1555,13 +1555,13 @@ test("a replacement over a finished meter shows its meter at once", async (t) =>
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "••••• Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
   h.facts.prs = {}
   await h.start()
   h.facts.active = ["ses_1"]
   await h.write(OTHER)
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
 })
 
 test("a replacement waits for the turn end when the title was renamed before its first meter", async (t) => {
@@ -2003,7 +2003,7 @@ test("a delayed background start cannot relabel a replacement task", async (t) =
   await h.end()
   release()
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("another copy's preference revision invalidates the old shell grace", async (t) => {
@@ -2038,7 +2038,7 @@ test("a background start with known ancestry can precede the first task bind", a
   assert.equal(h.titles.get("ses_1"), quiet)
   await h.write(OTHER)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("unbound background jobs cannot evict a bound task's running shell", async (t) => {
@@ -2222,8 +2222,8 @@ test("only the first same-topic plan in a checkout of the same repository adopts
 })
 
 test("a rename during slow fact reads is kept", async (t) => {
-  for (const [renamed, expected] of [["Plain title", "Plain title"], ["•◦◦◦◦ My words", "•◦◦◦◦ WAITING · My words"],
-    ["￻▰▱▱▱▱ My words", "•◦◦◦◦ WAITING · My words"]]) {
+  for (const [renamed, expected] of [["Plain title", "Plain title"], ["⚫︎⚪︎⚪︎⚪︎⚪︎ My words", "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · My words"],
+    ["￻▰▱▱▱▱ My words", "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · My words"]]) {
     const h = await host(t)
     await h.write(SPEC)
     await h.end()
@@ -2245,7 +2245,7 @@ test("another branch's merge never advances the meter", async (t) => {
   h.facts.prs = { "feat/other": [{ state: "MERGED", title: "y" }] }
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
 })
 
 test("the 129th session evicts the oldest", async (t) => {
@@ -2587,25 +2587,26 @@ test("a binding survives a restart through plugin storage", async (t) => {
   assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
 })
 
-test("a record and title from the marked version move to dots at the next turn end", async (t) => {
-  const storage = memoryStorage()
-  const first = await host(t, { storage })
-  await first.write(SPEC)
-  await first.end()
-  first.registered.close()
-  const legacy = "\uFFFB▰▱▱▱▱ WAITING · Fix login flow"
-  storage.data.get(KEY).last = legacy
-  const second = await host(t, { storage, root: first.root })
-  second.titles.set("ses_1", legacy)
-  second.facts.changed = ["src/login.js"]
-  await second.end()
-  assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true))
-  assert.equal(storage.data.get(KEY).silenced, false)
+test("a record and title from the marked version move to circles at the next turn end", async (t) => {
+  for (const legacy of ["\uFFFB▰▱▱▱▱ WAITING · Fix login flow"]) {
+    const storage = memoryStorage()
+    const first = await host(t, { storage })
+    await first.write(SPEC)
+    await first.end()
+    first.registered.close()
+    storage.data.get(KEY).last = legacy
+    const second = await host(t, { storage, root: first.root })
+    second.titles.set("ses_1", legacy)
+    second.facts.changed = ["src/login.js"]
+    await second.end()
+    assert.equal(second.titles.get("ses_1"), compose("Fix login flow", 2, true), legacy)
+    assert.equal(storage.data.get(KEY).silenced, false, legacy)
+  }
 })
 
 test("an early first meter whose save was lost is not read as a rename after a restart", async (t) => {
   // The second title is what the previous, marked version wrote before an upgrade restart.
-  for (const early of ["•◦◦◦◦ add cache", "\uFFFB▰▱▱▱▱ add cache"]) await earlyLost(t, early)
+  for (const early of ["⚫︎⚪︎⚪︎⚪︎⚪︎ add cache", "\uFFFB▰▱▱▱▱ add cache"]) await earlyLost(t, early)
 })
 
 async function earlyLost(t, early) {
@@ -2621,29 +2622,29 @@ async function earlyLost(t, early) {
   storage.set = async (key, value) => { if (bound) return; bound = value.task.slug === "add cache"; return set(key, value) }
   await first.write(OTHER)
   await settle()
-  assert.equal(first.titles.get("ses_1"), "•◦◦◦◦ add cache")
+  assert.equal(first.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
   assert.equal(storage.data.get(KEY).task.fresh, true)
   first.registered.close()
   const second = await host(t, { storage, root: first.root })
   second.titles.set("ses_1", early)
   await second.end()
-  assert.equal(second.titles.get("ses_1"), "•◦◦◦◦ WAITING · add cache", early)
+  assert.equal(second.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache", early)
   assert.equal(storage.data.get(KEY).silenced, false, early)
 }
 
 test("a finished meter without a stored task, old marked or new, takes a replacement's meter at once", async (t) => {
-  for (const title of ["￻▰▰▰▰▰ Fix login flow", "••••• Fix login flow"]) {
+  for (const title of ["￻▰▰▰▰▰ Fix login flow", "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow"]) {
     const h = await host(t)
     h.titles.set("ses_1", title)
     h.facts.active = ["ses_1"]
     await h.write(OTHER)
     await settle()
-    assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ add cache", title)
+    assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache", title)
   }
 })
 
 test("a live meter without a stored task is not reset to one cell before the turn end", async (t) => {
-  for (const title of ["•••◦◦ Fix login flow", "\uFFFB▰▰▰▱▱ Fix login flow"]) {
+  for (const title of ["⚫︎⚫︎⚫︎⚪︎⚪︎ Fix login flow", "\uFFFB▰▰▰▱▱ Fix login flow"]) {
     const h = await host(t)
     h.titles.set("ses_1", title)
     h.facts.active = ["ses_1"]
@@ -2665,7 +2666,7 @@ test("a child's replacement spec uses the root title current on the root's queue
   }
   await h.write(OTHER, "child_1")
   await settle()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ add cache")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
 })
 
 test("a child's replacement spec does not bind a root that left this folder while queued", async (t) => {
@@ -2708,7 +2709,7 @@ test("completion drops its binding and task silence survives a restart until reb
   assert.equal(again.titles.get("ses_2"), "My own title")
   await again.write(OTHER, "ses_2")
   await again.end("ses_2")
-  assert.equal(again.titles.get("ses_2"), "•◦◦◦◦ WAITING · add cache")
+  assert.equal(again.titles.get("ses_2"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
 })
 
 test("a legacy taskless silence record cannot silence a new binding", async (t) => {
@@ -2716,7 +2717,7 @@ test("a legacy taskless silence record cannot silence a new binding", async (t) 
   h.storage.data.set(KEY, { location: h.root, at: 1, task: null, last: null, silenced: true })
   await h.write(SPEC)
   await h.end()
-  assert.equal(h.titles.get("ses_1"), "•◦◦◦◦ WAITING · Fix login flow")
+  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
   assert.equal(h.storage.data.get(KEY).silenced, false)
 })
 
