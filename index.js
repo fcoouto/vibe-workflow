@@ -1212,8 +1212,9 @@ export default {
     // Continues the turns an earlier process left running, one claimed record at a time, after setup. A claimed record
     // is registered at once, so a cancel or a deleted parent reaches it while it waits its turn.
     async function recoverRuns() {
-      // Yields once, so the synchronous folder reads and owner checks run after setup has returned.
-      await Promise.resolve()
+      // Yields a macrotask, so the folder reads and owner checks run after setup's caller has had its turn, and an
+      // unload right after setup returns is seen before any record is claimed.
+      await new Promise(resolve => setImmediate(resolve))
       if (closed) return
       const waiting = []
       for (const record of await runs.orphans(directory)) {

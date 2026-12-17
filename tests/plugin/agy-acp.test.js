@@ -2095,6 +2095,13 @@ const subagentDeliveries = run => run.synthetics.filter(n => n.metadata?.source 
 // The worker process a running turn was started on, read while its record exists.
 const workerPid = async (fixture, sessionId) =>
   createAgyRuns({ dir: runsDir(fixture) }).list().find(record => record.sessionId === sessionId).worker.pid
+// Releases the marker a WAIT_FILE worker polls, then waits until a worker has closed its session. Cleanup removes the
+// fixture folder as soon as the test ends, so a marker left behind can be removed before the worker's next poll, and the
+// worker would then wait forever. Never throws.
+async function releaseWait(fixture, marker) {
+  await writeFile(marker, "").catch(() => {})
+  await untilAgy(async () => (await readFile(fixture.log, "utf8").catch(() => "")).includes('"method": "session/close"')).catch(() => {})
+}
 // Resolves once the process has exited; a live process keeps the check waiting.
 async function untilGone(pid) {
   await untilAgy(() => {
@@ -2108,24 +2115,29 @@ test("AGY launches answer started at once and deliver one background result", { 
   const marker = join(fixture.directory, "go")
   const launched = await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}`, description: "Wait" },
     { sessionID: "parent", agent: "build", messageID: "msg", id: "call" })
-  const started = JSON.parse(launched.content)
-  assert.equal(started.status, "started")
-  assert.match(started.session_id, /^agy-ses-/)
-  assert.equal(started.note, "The subagent is working in the background. You will receive a <background-result kind=\"subagent\"> " +
-    "message when it finishes. Cancel it with agy_subagent { session_id, cancel: true }.")
-  // The run is recorded while it works; the record holds no prompt or reply.
-  const [file] = await readdir(runsDir(fixture))
-  assert.equal((await stat(join(runsDir(fixture), file))).mode & 0o777, 0o600)
-  const record = JSON.parse(await readFile(join(runsDir(fixture), file), "utf8"))
-  assert.equal(record.sessionId, started.session_id)
-  assert.equal(record.parent, "parent")
-  assert.equal(record.state, "running")
-  // The permission source is saved as the launch asserted it, so a recovered request is asked with the same source.
-  assert.deepEqual(record.source, { type: "tool", messageID: "msg", id: "call" })
-  assert.equal(typeof record.worker.pid, "number")
-  assert.doesNotMatch(JSON.stringify(record), /WAIT_FILE|waited/)
-  assert.deepEqual(subagentDeliveries(run), [])
-  await writeFile(marker, "")
+  // From the launch on, the worker waits for the marker. Its release is in `finally`, so a failed assertion cannot hang the run.
+  let started
+  try {
+    started = JSON.parse(launched.content)
+    assert.equal(started.status, "started")
+    assert.match(started.session_id, /^agy-ses-/)
+    assert.equal(started.note, "The subagent is working in the background. You will receive a <background-result kind=\"subagent\"> " +
+      "message when it finishes. Cancel it with agy_subagent { session_id, cancel: true }.")
+    // The run is recorded while it works; the record holds no prompt or reply.
+    const [file] = await readdir(runsDir(fixture))
+    assert.equal((await stat(join(runsDir(fixture), file))).mode & 0o777, 0o600)
+    const record = JSON.parse(await readFile(join(runsDir(fixture), file), "utf8"))
+    assert.equal(record.sessionId, started.session_id)
+    assert.equal(record.parent, "parent")
+    assert.equal(record.state, "running")
+    // The permission source is saved as the launch asserted it, so a recovered request is asked with the same source.
+    assert.deepEqual(record.source, { type: "tool", messageID: "msg", id: "call" })
+    assert.equal(typeof record.worker.pid, "number")
+    assert.doesNotMatch(JSON.stringify(record), /WAIT_FILE|waited/)
+    assert.deepEqual(subagentDeliveries(run), [])
+  } finally {
+    await releaseWait(fixture, marker)
+  }
   const answer = await untilResult(run.synthetics, started.session_id)
   assert.equal(answer.reply, "waited")
   // Exactly one background result, after the start notice, with the outcome and no resume key or child link.
@@ -2147,12 +2159,16 @@ test("task answers started with its runner, and an invalid model throws before a
   const marker = join(fixture.directory, "task-go")
   const launched = await task.execute({ agent: "Vibe", description: "Wait", prompt: `WAIT_FILE ${marker}`,
     model: "agy-acp/gemini-4-neon#high" }, { sessionID: "parent", agent: "build" })
-  assert.deepEqual(launched.metadata, { runner: "agy_subagent" })
-  const started = JSON.parse(launched.content)
-  assert.equal(started.status, "started")
-  assert.equal(started.sessionID, undefined)
-  assert.match(run.tools.get("task").description, /agy_subagent \{ session_id, cancel: true \}/)
-  await writeFile(marker, "")
+  let started
+  try {
+    assert.deepEqual(launched.metadata, { runner: "agy_subagent" })
+    started = JSON.parse(launched.content)
+    assert.equal(started.status, "started")
+    assert.equal(started.sessionID, undefined)
+    assert.match(run.tools.get("task").description, /agy_subagent \{ session_id, cancel: true \}/)
+  } finally {
+    await releaseWait(fixture, marker)
+  }
   assert.equal((await untilResult(run.synthetics, started.session_id)).reply, "waited")
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
   const before = run.synthetics.length
@@ -2184,29 +2200,34 @@ test("cancel stops only the launching parent's run and answers cancelled once", 
     { sessionID, agent: "build" })).content)
   const cancel = async (input, sessionID) => JSON.parse((await tool.execute({ cancel: true, ...input },
     { sessionID, agent: "build" })).content)
-  const started = await launch("parent")
-  const workers = [await workerPid(fixture, started.session_id)]
-  assert.deepEqual(await cancel({ session_id: started.session_id }, "other"), { status: "error", error: "invalid_session" })
-  assert.deepEqual(await cancel({}, "parent"), { status: "error", error: "invalid_session" })
-  assert.deepEqual(await cancel({ session_id: "agy-ses-unknown" }, "parent"), { status: "error", error: "invalid_session" })
-  assert.deepEqual(await cancel({ session_id: started.session_id }, "parent"), { status: "cancelled", session_id: started.session_id })
-  await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
-  await new Promise(resolve => setTimeout(resolve, 50))
-  const log = await readFile(fixture.log, "utf8")
-  assert.equal(log.match(/"cancelled": "agy-ses/g)?.length, 1)
-  assert.deepEqual(subagentDeliveries(run), [], "a cancelled run delivers nothing")
-  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  // Both runs wait for the marker until they are cancelled or released; `finally` releases them, so a failure cannot hang the run.
+  try {
+    const started = await launch("parent")
+    const workers = [await workerPid(fixture, started.session_id)]
+    assert.deepEqual(await cancel({ session_id: started.session_id }, "other"), { status: "error", error: "invalid_session" })
+    assert.deepEqual(await cancel({}, "parent"), { status: "error", error: "invalid_session" })
+    assert.deepEqual(await cancel({ session_id: "agy-ses-unknown" }, "parent"), { status: "error", error: "invalid_session" })
+    assert.deepEqual(await cancel({ session_id: started.session_id }, "parent"), { status: "cancelled", session_id: started.session_id })
+    await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const log = await readFile(fixture.log, "utf8")
+    assert.equal(log.match(/"cancelled": "agy-ses/g)?.length, 1)
+    assert.deepEqual(subagentDeliveries(run), [], "a cancelled run delivers nothing")
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
 
-  // The run another parent could not cancel is still running and completes normally.
-  const second = await launch("parent")
-  workers.push(await workerPid(fixture, second.session_id))
-  assert.equal((await cancel({ session_id: second.session_id }, "other")).error, "invalid_session")
-  await writeFile(marker, "")
-  assert.equal((await untilResult(run.synthetics, second.session_id)).reply, "waited")
+    // The run another parent could not cancel is still running and completes normally.
+    const second = await launch("parent")
+    workers.push(await workerPid(fixture, second.session_id))
+    assert.equal((await cancel({ session_id: second.session_id }, "other")).error, "invalid_session")
+    await writeFile(marker, "")
+    assert.equal((await untilResult(run.synthetics, second.session_id)).reply, "waited")
 
-  // Unload drains the finished calls and closes the workers: every recorded worker exits.
-  await run.unload()
-  for (const pid of workers) await untilGone(pid)
+    // Unload drains the finished calls and closes the workers: every recorded worker exits.
+    await run.unload()
+    for (const pid of workers) await untilGone(pid)
+  } finally {
+    await releaseWait(fixture, marker)
+  }
 })
 
 test("deleting the parent cancels its running turn and removes its stored turns, with no delivery and no rejection", { timeout: 10000 }, async t => {
@@ -2218,28 +2239,33 @@ test("deleting the parent cancels its running turn and removes its stored turns,
   t.after(() => process.off("unhandledRejection", onUnhandled))
   const run = await noticeHarness(t, undefined, undefined, { fixture, events })
   const marker = join(fixture.directory, "deleted-go")
-  const started = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
-    { sessionID: "parent", agent: "build" })).content)
-  const worker = await workerPid(fixture, started.session_id)
-  createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent: "parent", sessionId: "agy-ses-stored",
-    state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
-    modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_stored", source: { messageID: "m", id: "c" }, worker: null })
-  const elsewhere = createAgyRuns({ dir: runsDir(fixture) })
-  elsewhere.save({ location: fixture.directory, parent: "elsewhere", sessionId: "agy-ses-other", state: "running", created: 1,
-    ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general", modelRef: null, label: "Other",
-    nativeLaunch: false, deliveryID: "msg_other", source: { messageID: "m", id: "c" }, worker: null })
-  events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
-  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
-  assert.deepEqual(elsewhere.list().map(record => record.sessionId), ["agy-ses-other"])
-  // The cancelled worker exits its turn: the close is the last step of the run.
-  await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
-  await new Promise(resolve => setTimeout(resolve, 50))
-  assert.match(await readFile(fixture.log, "utf8"), new RegExp(`"cancelled": "${started.session_id}"`))
-  assert.deepEqual(subagentDeliveries(run), [])
-  assert.deepEqual(unhandled, [])
-  // Unload drains the cancelled call and closes its worker.
-  await run.unload()
-  await untilGone(worker)
+  // The worker waits for the marker until the deletion cancels it; `finally` releases it, so a failure cannot hang the run.
+  try {
+    const started = JSON.parse((await run.tools.get("agy_subagent").execute({ prompt: `WAIT_FILE ${marker}` },
+      { sessionID: "parent", agent: "build" })).content)
+    const worker = await workerPid(fixture, started.session_id)
+    createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent: "parent", sessionId: "agy-ses-stored",
+      state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
+      modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_stored", source: { messageID: "m", id: "c" }, worker: null })
+    const elsewhere = createAgyRuns({ dir: runsDir(fixture) })
+    elsewhere.save({ location: fixture.directory, parent: "elsewhere", sessionId: "agy-ses-other", state: "running", created: 1,
+      ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general", modelRef: null, label: "Other",
+      nativeLaunch: false, deliveryID: "msg_other", source: { messageID: "m", id: "c" }, worker: null })
+    events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
+    assert.deepEqual(elsewhere.list().map(record => record.sessionId), ["agy-ses-other"])
+    // The cancelled worker exits its turn: the close is the last step of the run.
+    await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.match(await readFile(fixture.log, "utf8"), new RegExp(`"cancelled": "${started.session_id}"`))
+    assert.deepEqual(subagentDeliveries(run), [])
+    assert.deepEqual(unhandled, [])
+    // Unload drains the cancelled call and closes its worker.
+    await run.unload()
+    await untilGone(worker)
+  } finally {
+    await releaseWait(fixture, marker)
+  }
 })
 
 test("a parent deleted while its launch is still setting up cancels the launch, with no prompt and no result", { timeout: 10000 }, async t => {
@@ -2397,6 +2423,7 @@ function storedRecord(fixture, overrides = {}) {
 async function storeOrphan(fixture, record) {
   const owner = spawnSync(process.execPath, ["-e", ""]).pid
   createAgyRuns({ dir: runsDir(fixture), pid: owner }).save(record)
+  return owner
 }
 
 test("a running record left by a dead process continues once with the continuation prompt", { timeout: 10000 }, async t => {
@@ -2465,6 +2492,20 @@ test("a recovered record with AGY switched off is answered agy_disabled, with no
   assert.deepEqual({ status: answer.status, error: answer.error }, { status: "error", error: "agy_disabled" })
   assert.deepEqual(await readLog(fixture), [])
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a plugin unloaded right after setup leaves a dead owner's record untouched", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { sessionId: "agy-ses-unloaded" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  const owner = await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  // The unload runs before recovery's first read of the record folder: nothing is claimed or continued.
+  await run.unload()
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual(run.synthetics, [])
+  assert.deepEqual(await readLog(fixture), [])
+  assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(r => [r.sessionId, r.owner.pid]), [[record.sessionId, owner]])
 })
 
 test("records a live process owns, or another location owns, are left alone", { timeout: 10000 }, async t => {
@@ -2550,7 +2591,7 @@ test("a parent deleted during a recovered wait cancels it, with no background re
     await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
     await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
   } finally {
-    await writeFile(marker, "")
+    await releaseWait(fixture, marker)
   }
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(subagentDeliveries(run), [])
@@ -2571,7 +2612,7 @@ test("cancel stops a recovered wait and answers cancelled, with no background re
     assert.deepEqual(answer, { status: "cancelled", session_id: record.sessionId })
     await untilAgy(async () => (await readFile(fixture.log, "utf8")).includes('"method": "session/close"'))
   } finally {
-    await writeFile(marker, "")
+    await releaseWait(fixture, marker)
   }
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
   await new Promise(resolve => setTimeout(resolve, 50))
