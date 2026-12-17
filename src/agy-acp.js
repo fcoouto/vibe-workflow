@@ -418,10 +418,10 @@ export function hostChecks(toolCall, directory, cwd, worktree) {
   return { operation, checks, targets }
 }
 
-function extractChunkText(update) {
+function extractChunkText(update, expected = "agent_message_chunk") {
   if (!update || typeof update !== "object") return ""
   const kind = update.sessionUpdate ?? update.type
-  if (kind !== "agent_message_chunk") return ""
+  if (kind !== expected) return ""
   const content = update.content
   if (typeof content === "string") return content
   if (content && typeof content === "object" && !Array.isArray(content)) {
@@ -691,7 +691,7 @@ function createWorker({ cmd, env, enabled, readOnly, initTimeoutMs, onPermission
   }
 
   return {
-    ensureReady,
+    ensureReady, pid: () => child?.pid ?? null,
     request,
     listen(sessionId, context, update, retire) {
       const turn = { context, update, retire, workStarted: false }
@@ -799,6 +799,7 @@ export function createAgySubagent({
     const retire = () => {
       if (session && sessions.get(sessionId) === session) sessions.delete(sessionId)
     }
+    const restartLost = () => (retire(), { status: "error", error: "agy_restart_lost", session_id: sessionId, model_ref: modelRef })
     let effectivePrompt = prompt
     if (readOnly) {
       effectivePrompt = "Read-only task. Use the supplied context first. Return the requested result directly, " +
@@ -820,7 +821,7 @@ export function createAgySubagent({
       if (notes.length) effectivePrompt = `${notes.join("\n\n")}\n\n${prompt}`
     }
 
-    let turn, opened = false
+    let turn, history, opened = false
     const signal = context.signal
     const setupRequest = (method, params, onSent) => {
       signal?.throwIfAborted()
@@ -832,7 +833,22 @@ export function createAgySubagent({
       signal?.throwIfAborted()
       await worker.ensureReady()
       if (sessionId) {
-        await setupRequest("session/load", { sessionId, cwd, mcpServers: [] }, () => { opened = true })
+        // Replayed user prompts prove the session still has its history; bare slash modes do not count.
+        let replayed = 0
+        if (context.requireHistory) {
+          history = worker.listen(sessionId, context, (update) => {
+            const text = extractChunkText(update, "user_message_chunk").trim()
+            if (text && !/^\/\w+$/.test(text)) replayed++
+          }, () => {})
+        }
+        const loaded = await setupRequest("session/load", { sessionId, cwd, mcpServers: [] }, () => { opened = true })
+          .then(() => true, (error) => {
+            if (!history || signal?.aborted || error?.message === "agy_disabled") throw error
+            return false
+          })
+        history?.unlisten()
+        history = null
+        if (!loaded || (context.requireHistory && !replayed)) return restartLost()
       } else {
         const created = await setupRequest("session/new", { cwd, mcpServers: [] })
         sessionId = created?.sessionId
@@ -851,7 +867,7 @@ export function createAgySubagent({
       await setupRequest("session/set_config_option", {
         sessionId,
         configId: "mode",
-        value: readOnly ? "plan" : "default",
+        value: readOnly || context.planMode === true ? "plan" : "default",
       })
 
       signal?.throwIfAborted()
@@ -892,6 +908,7 @@ export function createAgySubagent({
             else delete session.childID
             return Boolean(childID)
           })
+          context.onStarted?.({ sessionId, modelRef, worker: { pid: worker.pid() } })
         })
         const stopReason = signal?.aborted ? abortReason(signal) : result?.stopReason
         if (signal?.aborted) retire()
@@ -935,6 +952,7 @@ export function createAgySubagent({
       const code = error?.message?.startsWith("agy_acp_") ? error.message : "agy_acp_failed"
       return { status: "error", session_id: sessionId, model_ref: modelRef, error: code }
     } finally {
+      history?.unlisten()
       if (session) {
         if (opened) {
           // The next turn can claim the record now, but cannot load it until release settles.
@@ -953,6 +971,16 @@ export function createAgySubagent({
     }
   }
 
+  // Registers an idle session that a previous process owned; the next resume still checks parent, scope and cwd.
+  function adopt(sessionId, { parent, ownerScope = null, cwd, readOnly = false } = {}) {
+    if (closed || typeof sessionId !== "string" || !sessionId) return false
+    let sessions = sessionMaps.get(readOnly === true)
+    if (!sessions) sessionMaps.set(readOnly === true, sessions = new Map())
+    if (sessions.has(sessionId)) return false
+    sessions.set(sessionId, { parent, ownerScope, cwd, busy: false })
+    return true
+  }
+
   function close() {
     closed = true
     for (const worker of workers.values()) worker.close()
@@ -960,7 +988,7 @@ export function createAgySubagent({
   }
 
   return {
-    run, close,
+    run, close, adopt,
     // The plugin calls this after its admitted runs return.
     async drain() {
       closed = true

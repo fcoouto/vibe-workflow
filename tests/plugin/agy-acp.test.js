@@ -23,9 +23,10 @@ test.beforeEach(() => writeFile(grant, "true\n", { mode: 0o600 }))
 test.after(() => rm(state, { recursive: true }))
 
 const FAKE_ACP = `
-import sys, json
+import os, select, sys, json
 
 log_path = sys.argv[1]
+history_dir = os.path.dirname(log_path)
 mode_flag = "--sandbox" in sys.argv[2:]
 sessions = {}
 counter = 0
@@ -38,6 +39,21 @@ def log(entry):
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\\n")
     sys.stdout.flush()
+
+def history_path(sid):
+    return os.path.join(history_dir, "history-" + sid + ".json")
+
+def read_history(sid):
+    if not os.path.exists(history_path(sid)):
+        return []
+    with open(history_path(sid)) as fh:
+        return json.load(fh)
+
+def remember(sid, text):
+    entries = read_history(sid)
+    entries.append(text)
+    with open(history_path(sid), "w") as fh:
+        json.dump(entries, fh)
 
 def ask_permission(session_id, tool_call):
     req_id = f"perm-{len(sessions)}-{tool_call.get('name', 'x')}"
@@ -84,7 +100,15 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid}})
     elif method == "session/load":
         sid = params["sessionId"]
+        if sid.startswith("missing-"):
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": "Session not found"}})
+            continue
         sessions[sid] = {"cwd": params.get("cwd"), "config": {}, "loaded": True}
+        for entry in read_history(sid):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": entry},
+            }}})
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid}})
     elif method == "session/set_config_option":
         sessions[params["sessionId"]]["config"][params["configId"]] = params["value"]
@@ -97,8 +121,32 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params["sessionId"]
         text = params["prompt"][0]["text"]
+        remember(sid, text)
         def update(**data):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": data}})
+        if "WAIT_FILE " in text:
+            marker = text.split("WAIT_FILE ", 1)[1].split()[0]
+            cancelled = False
+            while not os.path.exists(marker):
+                ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+                if not ready:
+                    continue
+                next_line = sys.stdin.readline()
+                if not next_line:
+                    break
+                if not next_line.strip():
+                    continue
+                nxt = json.loads(next_line)
+                if nxt.get("method") == "session/cancel":
+                    log({"cancelled": nxt.get("params", {}).get("sessionId")})
+                    cancelled = True
+                    break
+            if cancelled:
+                send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
+            else:
+                update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "waited"})
+                send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
+            continue
         if "TITLE_EDIT" in text:
             path = sessions[sid]["cwd"] + "/work.js"
             call = {"toolCallId":"file", "kind":"edit", "locations":[{"path":path}],
@@ -1674,6 +1722,108 @@ test("prompt deadlines and caller cancellations have distinct stop reasons witho
   const messages = await readFile(log, "utf8")
   assert.equal(messages.match(/"cancelled":/g).length, 3)
   assert.equal(messages.match(/"method": "session\/close", "params": \{"sessionId": "agy-ses-1"/g)?.length, 3)
+})
+
+test("onStarted reports each turn's worker pid and stays silent when setup fails", { timeout: 10000 }, async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const starts = []
+  const context = { sessionID: "parent", directory, onStarted: (event) => starts.push(event) }
+  const first = await runner.run({ prompt: "one", model: "agy-acp/gemini-4-neon#high" }, context)
+  assert.equal(first.status, "completed")
+  const second = await runner.run({ prompt: "two", session_id: first.session_id }, context)
+  assert.equal(second.status, "completed")
+  assert.deepEqual(starts.map(event => event.sessionId), [first.session_id, first.session_id])
+  assert.equal(starts[0].modelRef, "agy-acp/gemini-4-neon#high")
+  assert.ok(Number.isInteger(starts[0].worker.pid) && starts[0].worker.pid > 0)
+  assert.equal((await runner.run({ prompt: "three", model: "bird#" }, context)).error, "invalid_model")
+  assert.equal(runner.adopt("missing-2", { parent: "parent", cwd: directory }), true)
+  assert.equal((await runner.run({ prompt: "four", session_id: "missing-2" }, context)).error, "agy_acp_error")
+  assert.equal(starts.length, 2)
+})
+
+test("adopted AGY sessions with replayed history resume with session/load and a prompt", { timeout: 10000 }, async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const original = createAgySubagent({ command })
+  t.after(() => original.close())
+  const created = await original.run({ prompt: "remember this" }, { sessionID: "parent", directory })
+  assert.equal(created.status, "completed")
+  const restarted = createAgySubagent({ command })
+  t.after(() => restarted.close())
+  assert.equal(restarted.adopt(created.session_id, { parent: "parent", cwd: directory }), true)
+  assert.equal(restarted.adopt(created.session_id, { parent: "parent", cwd: directory }), false)
+  const before = (await readFile(log, "utf8")).length
+  const resumed = await restarted.run({ prompt: "continue", session_id: created.session_id },
+    { requireHistory: true, sessionID: "parent", ownerScope: null, directory })
+  assert.equal(resumed.status, "completed")
+  assert.equal(resumed.session_id, created.session_id)
+  // The original runner's late session/close can land after the mark; closes are not part of the restart.
+  const methods = (await readFile(log, "utf8")).slice(before).trim().split("\n").map(line => JSON.parse(line).method)
+  assert.deepEqual(methods.filter(method => method !== "session/close"),
+    ["initialize", "session/load", "session/set_config_option", "session/prompt"])
+})
+
+test("adopted AGY sessions without replayable history stop before any prompt", { timeout: 10000 }, async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  await writeFile(join(directory, "history-empty-1.json"), "[]")
+  await writeFile(join(directory, "history-plan-1.json"), JSON.stringify(["/plan"]))
+  const starts = []
+  const context = { sessionID: "parent", directory, requireHistory: true, onStarted: (event) => starts.push(event) }
+  for (const session_id of ["missing-1", "empty-1", "plan-1"]) {
+    assert.equal(runner.adopt(session_id, { parent: "parent", cwd: directory }), true)
+    assert.deepEqual(await runner.run({ prompt: "continue", session_id }, context),
+      { status: "error", error: "agy_restart_lost", session_id, model_ref: null })
+  }
+  assert.equal(starts.length, 0)
+  const lines = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(lines.filter(line => line.method === "session/prompt" && ["missing-1", "empty-1", "plan-1"].includes(line.params?.sessionId)).length, 0)
+  assert.equal(lines.filter(line => line.method === "session/load" && line.params?.sessionId === "plan-1").length, 1)
+})
+
+test("AGY prompts that wait on a file return cancelled once the fake sees session/cancel", { timeout: 10000 }, async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const controller = new AbortController()
+  const marker = join(directory, "never-created")
+  const result = await runner.run({ prompt: `WAIT_FILE ${marker}` }, {
+    sessionID: "parent", directory, signal: controller.signal,
+    onStarted: () => setTimeout(() => controller.abort(), 50),
+  })
+  assert.equal(result.status, "cancelled")
+  assert.equal(result.stop_reason, "cancelled")
+  assert.ok(result.session_id)
+  // The fake reads session/cancel asynchronously, after the caller has already been released.
+  let messages = ""
+  for (let i = 0; i < 100 && !messages.includes('"cancelled"'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    messages = await readFile(log, "utf8")
+  }
+  assert.match(messages, new RegExp(`"cancelled": "${result.session_id}"`))
+})
+
+test("planMode puts writable AGY sessions in plan mode without changing default turns", { timeout: 10000 }, async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  const planned = await runner.run({ prompt: "plan it", model: "agy-acp/gemini-4-neon#high" }, { sessionID: "parent", directory, planMode: true })
+  assert.equal(planned.reply, "Part 1 Part 2 (gemini-4-neon/high/plan)")
+  const normal = await runner.run({ prompt: "do it", model: "agy-acp/gemini-4-neon#high" }, { sessionID: "parent", directory })
+  assert.equal(normal.reply, "Part 1 Part 2 (gemini-4-neon/high/default)")
+})
+
+test("adopt registers only unowned idle sessions and keeps resume bound to its parent", { timeout: 10000 }, async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command })
+  t.after(() => runner.close())
+  assert.equal(runner.adopt("restored-1", { parent: "parent", cwd: directory }), true)
+  assert.equal(runner.adopt("restored-1", { parent: "other", cwd: directory }), false)
+  assert.equal(runner.adopt("restored-1", { parent: "parent", cwd: directory, readOnly: true }), true)
+  assert.equal((await runner.run({ prompt: "x", session_id: "restored-1" }, { sessionID: "other", directory })).error, "invalid_session")
+  assert.equal((await runner.run({ prompt: "x", session_id: "restored-1" }, { sessionID: "parent", directory })).status, "completed")
 })
 
 test("model discovery deadline and clear release inherited stdout and discard pending results", async () => {
