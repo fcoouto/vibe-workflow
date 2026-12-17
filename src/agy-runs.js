@@ -1,0 +1,174 @@
+// Durable records of running AGY turns, so a restarted OpenCode can find and continue orphaned runs.
+import { execFileSync } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { agyLabel } from "./agy-acp.js"
+
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+const ANSWER_KEYS = ["status", "error", "hint", "operation", "model_ref", "work_started", "stop_reason"]
+const RECORD_FILE = /^[0-9a-f]{32}\.json$/
+const CLAIM_FILE = /^([0-9a-f]{32}\.json)\.claim-(\d+)-[0-9A-Za-z]+$/
+
+let lastNow = -1
+let counter = 0
+
+function randomBase62(length) {
+  return Array.from(randomBytes(length), (byte) => BASE62[byte % 62]).join("")
+}
+
+// Same shape as upstream OpenCode identifiers: 48 bits of time and counter, then 14 random characters.
+export function messageID(now = Date.now()) {
+  if (now !== lastNow) {
+    lastNow = now
+    counter = 0
+  }
+  counter += 1
+  const stamp = BigInt.asUintN(48, BigInt(now) * 0x1000n + BigInt(counter))
+  return `msg_${stamp.toString(16).padStart(12, "0")}${randomBase62(14)}`
+}
+
+export function renderResult({ state, label, sessionId, body }) {
+  const description = agyLabel(label).replace(/"/g, "'").replace(/</g, "‹").replace(/>/g, "›")
+  const payload = String(body ?? "").replaceAll("</background-result>", "<\\/background-result>")
+  return `<background-result kind="subagent" state="${state}" description="${description}">\nAGY session_id: ${sessionId}\n\n${payload}\n</background-result>`
+}
+
+export function answerBody(answer) {
+  if (answer?.status === "completed") return answer.reply ?? ""
+  const body = {}
+  for (const key of ANSWER_KEYS) if (Object.hasOwn(answer ?? {}, key)) body[key] = answer[key]
+  return JSON.stringify(body)
+}
+
+export function ownerIdentity(pid) {
+  try {
+    return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim() || null
+  } catch {
+    return null
+  }
+}
+
+// True unless the owner is provably gone: a missing PID, or a PID now held by a different process.
+export function ownerAlive(owner, identity = ownerIdentity) {
+  try {
+    try {
+      process.kill(owner.pid, 0)
+    } catch (error) {
+      return error?.code !== "ESRCH"
+    }
+    const now = identity(owner.pid)
+    return now == null || now === owner.start
+  } catch {
+    return true
+  }
+}
+
+function pidGone(pid) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error?.code === "ESRCH"
+  }
+}
+
+function readRecord(file) {
+  try {
+    const record = JSON.parse(readFileSync(file, "utf8"))
+    const valid = record?.v === 1 &&
+      Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
+      typeof record.location === "string" && typeof record.sessionId === "string"
+    return valid ? record : null
+  } catch {
+    return null
+  }
+}
+
+export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity }) {
+  const fileFor = (sessionId) => join(dir, `${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.json`)
+
+  function writeAtomic(file, data) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const temp = `${file}.tmp-${pid}-${randomBase62(8)}`
+    try {
+      writeFileSync(temp, JSON.stringify(data), { mode: 0o600 })
+      renameSync(temp, file)
+    } catch (error) {
+      try { unlinkSync(temp) } catch {}
+      throw error
+    }
+  }
+
+  // Returns the file to try for recovery, or null. A dead claimant's claim file counts only while no record file exists.
+  function candidate(name) {
+    if (RECORD_FILE.test(name)) return { source: name, base: name }
+    const match = CLAIM_FILE.exec(name)
+    if (!match || !pidGone(Number(match[2])) || existsSync(join(dir, match[1]))) return null
+    return { source: name, base: match[1] }
+  }
+
+  return {
+    save(record) {
+      writeAtomic(fileFor(record.sessionId), { ...record, v: 1, owner: { pid, start: identity(pid) } })
+    },
+
+    mark(sessionId, state) {
+      const file = fileFor(sessionId)
+      const record = readRecord(file)
+      if (!record) return false
+      writeAtomic(file, { ...record, state })
+      return true
+    },
+
+    remove(sessionId) {
+      try { unlinkSync(fileFor(sessionId)) } catch {}
+    },
+
+    list() {
+      let names
+      try { names = readdirSync(dir) } catch { return [] }
+      return names.filter((name) => RECORD_FILE.test(name)).map((name) => readRecord(join(dir, name))).filter(Boolean)
+    },
+
+    async orphans(location) {
+      const found = []
+      let names
+      try { names = readdirSync(dir) } catch { return found }
+      for (const name of names) {
+        const cand = candidate(name)
+        if (!cand) continue
+        const source = join(dir, cand.source)
+        const before = readRecord(source)
+        if (!before || before.location !== location || ownerAlive(before.owner, identity)) continue
+
+        // Claim by rename: exactly one instance wins; the losers see ENOENT.
+        const claim = join(dir, `${cand.base}.claim-${pid}-${randomBase62(8)}`)
+        try {
+          renameSync(source, claim)
+        } catch {
+          continue
+        }
+        const claimed = readRecord(claim)
+        if (!claimed || claimed.location !== location || ownerAlive(claimed.owner, identity)) {
+          try { renameSync(claim, source) } catch {}
+          continue
+        }
+        const owned = { ...claimed, owner: { pid, start: identity(pid) } }
+        try {
+          writeAtomic(join(dir, cand.base), owned)
+        } catch {
+          try { renameSync(claim, source) } catch {}
+          continue
+        }
+        try { unlinkSync(claim) } catch {}
+        found.push(owned)
+      }
+      return found
+    },
+  }
+}

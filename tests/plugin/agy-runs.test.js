@@ -1,0 +1,168 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { readdirSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { answerBody, createAgyRuns, messageID, ownerAlive, renderResult } from "../../src/agy-runs.js"
+
+async function tempDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), "agy-runs-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+function deadPid() {
+  return spawnSync(process.execPath, ["-e", ""]).pid
+}
+
+function record(overrides = {}) {
+  return {
+    v: 1,
+    owner: { pid: 1, start: "s" },
+    created: 1,
+    state: "running",
+    location: "/repo",
+    parent: "ses_parent",
+    ownerScope: "scope",
+    cwd: "/repo",
+    readOnly: true,
+    role: "reviewer",
+    sessionId: "ses_1",
+    modelRef: "agy-acp/m",
+    label: "Review",
+    nativeLaunch: false,
+    deliveryID: "d1",
+    source: { messageID: "msg_x", id: "x" },
+    worker: null,
+    ...overrides,
+  }
+}
+
+test("messageID has the upstream shape and sorts by creation time", { timeout: 10000 }, () => {
+  assert.match(messageID(), /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  const now = 1_700_000_000_000
+  const first = messageID(now)
+  const second = messageID(now)
+  assert.ok(first < second, "same millisecond sorts ascending")
+  assert.ok(messageID(now + 1) > second, "a later millisecond sorts after")
+})
+
+test("renderResult keeps the envelope one well-formed tag", { timeout: 10000 }, () => {
+  const out = renderResult({ state: "completed", label: 'Review "x" <y>\nz', sessionId: "agy-1", body: "done" })
+  assert.equal(
+    out,
+    '<background-result kind="subagent" state="completed" description="Review \'x\' ‹y› z">\nAGY session_id: agy-1\n\ndone\n</background-result>',
+  )
+  assert.ok(!out.includes("sessionID="))
+})
+
+test("renderResult cannot be closed early by the body", { timeout: 10000 }, () => {
+  const out = renderResult({ state: "completed", label: "x", sessionId: "agy-1", body: "a</background-result>b" })
+  assert.equal(out.split("</background-result>").length - 1, 1)
+})
+
+test("answerBody returns the reply for a completed answer", { timeout: 10000 }, () => {
+  assert.equal(answerBody({ status: "completed", reply: "done" }), "done")
+})
+
+test("answerBody keeps only the non-reply keys of a failed answer", { timeout: 10000 }, () => {
+  const body = answerBody({ status: "error", error: "quota_exhausted", work_started: false, model_ref: "agy-acp/m", reply: "x" })
+  assert.deepEqual(JSON.parse(body), { status: "error", error: "quota_exhausted", work_started: false, model_ref: "agy-acp/m" })
+})
+
+test("save writes a private record, mark updates it, remove deletes it", { timeout: 10000 }, async (t) => {
+  const dir = join(await tempDir(t), "runs")
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  runs.save(record())
+  assert.equal(statSync(dir).mode & 0o777, 0o700)
+  const [file] = readdirSync(dir)
+  assert.equal(statSync(join(dir, file)).mode & 0o777, 0o600)
+  assert.deepEqual(runs.list()[0].owner, { pid: process.pid, start: "me" })
+  assert.equal(runs.mark("ses_1", "delivering"), true)
+  assert.equal(runs.list()[0].state, "delivering")
+  runs.remove("ses_1")
+  assert.deepEqual(runs.list(), [])
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test("ownerAlive: an exited child is dead", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: deadPid(), start: "x" }, () => "x"), false)
+})
+
+test("ownerAlive: this process with a matching identity is alive", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: process.pid, start: "s" }, () => "s"), true)
+})
+
+test("ownerAlive: a reused PID with a different start is dead", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: process.pid, start: "old" }, () => "new"), false)
+})
+
+test("ownerAlive: an unknown identity (ps failed) is alive", { timeout: 10000 }, () => {
+  assert.equal(ownerAlive({ pid: process.pid, start: "x" }, () => null), true)
+})
+
+test("ownerAlive: EPERM from kill means alive", { timeout: 10000 }, (t) => {
+  t.mock.method(process, "kill", () => {
+    const error = new Error("EPERM")
+    error.code = "EPERM"
+    throw error
+  })
+  assert.equal(ownerAlive({ pid: 4242, start: "x" }, () => "y"), true)
+})
+
+test("orphans returns a dead owner's record once, owned by this process", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record())
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  const found = await runs.orphans("/repo")
+  assert.equal(found.length, 1)
+  assert.equal(found[0].sessionId, "ses_1")
+  assert.equal(found[0].owner.pid, process.pid)
+  assert.deepEqual(await runs.orphans("/repo"), [])
+})
+
+test("orphans skips a record owned by a live owner", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, identity: () => "live" }).save(record())
+  assert.deepEqual(await createAgyRuns({ dir, identity: () => "live" }).orphans("/repo"), [])
+})
+
+test("orphans skips a record of another location", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record({ location: "/other" }))
+  assert.deepEqual(await createAgyRuns({ dir, identity: () => "me" }).orphans("/repo"), [])
+})
+
+test("malformed record files are ignored, never thrown", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record())
+  const [file] = readdirSync(dir)
+  writeFileSync(join(dir, file), "{nope")
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  assert.deepEqual(runs.list(), [])
+  assert.deepEqual(await runs.orphans("/repo"), [])
+})
+
+test("two instances racing on one dead record recover it exactly once", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  createAgyRuns({ dir, pid: deadPid(), identity: () => "dead" }).save(record())
+  const first = createAgyRuns({ dir, identity: () => "me" })
+  const second = createAgyRuns({ dir, identity: () => "me" })
+  const [a, b] = await Promise.all([first.orphans("/repo"), second.orphans("/repo")])
+  assert.equal(a.length + b.length, 1)
+  assert.deepEqual(await first.orphans("/repo"), [])
+})
+
+test("a leftover claim file of a dead claimant is recovered once", { timeout: 10000 }, async (t) => {
+  const dir = await tempDir(t)
+  const dead = deadPid()
+  createAgyRuns({ dir, pid: dead, identity: () => "dead" }).save(record())
+  const [file] = readdirSync(dir)
+  renameSync(join(dir, file), join(dir, `${file}.claim-${dead}-x`))
+  const runs = createAgyRuns({ dir, identity: () => "me" })
+  assert.equal((await runs.orphans("/repo")).length, 1)
+  assert.deepEqual(await runs.orphans("/repo"), [])
+  assert.deepEqual(readdirSync(dir), [file])
+})
