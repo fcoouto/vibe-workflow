@@ -37,9 +37,10 @@ export function messageID(now = Date.now()) {
 
 export function renderResult({ state, label, sessionId, body }) {
   const description = agyLabel(label).replace(/"/g, "'").replace(/</g, "‹").replace(/>/g, "›")
-  // The body cannot close the envelope in any letter case or with spaces before its bracket; the session ID stays on one line.
-  const payload = String(body ?? "").replace(/<\/background-result(?=\s*>)/gi, "<\\/background-result")
-  const session = String(sessionId ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+  // The body cannot open a closing tag in any letter case, so no spelling of the envelope's end survives in it.
+  const payload = String(body ?? "").replace(/<\/background-result/gi, "<\\/background-result")
+  // The session ID is one short line of plain characters: anything else becomes `_`, and the line holds 128 at most.
+  const session = String(sessionId ?? "").replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 128)
   return `<background-result kind="subagent" state="${state}" description="${description}">\nAGY session_id: ${session}\n\n${payload}\n</background-result>`
 }
 

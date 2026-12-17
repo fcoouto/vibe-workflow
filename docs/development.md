@@ -1168,7 +1168,9 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   `metadata: { source: "subagent", agent: "Vibe", state }`, and `resume` left enabled so OpenCode
   wakes the parent and replays the wake after a crash. The text is one
   `<background-result kind="subagent" state="<state>" description="<label>">` block containing
-  `AGY session_id: <id>` and the reply or JSON error summary. It never carries a `sessionID`
+  `AGY session_id: <id>` and the reply or JSON error summary. Every `</background-result` in the body
+  is escaped (any letter case), and the session ID keeps only `[A-Za-z0-9._:-]`, other characters
+  becoming `_`, at most 128 characters. It never carries a `sessionID`
   attribute or `metadata.childID` for an AGY session ID (Desktop promotes those to clickable
   OpenCode child sessions). `SyntheticConflictError` counts as already delivered.
 - **Run records.** Records live under `<state>/agy-runs/<sha256(sessionId).slice(0, 32)>.json`
