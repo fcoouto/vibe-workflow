@@ -833,7 +833,7 @@ export function createAgySubagent({
       signal?.throwIfAborted()
       await worker.ensureReady()
       if (sessionId) {
-        // Replayed user prompts prove the session still has its history; bare slash modes do not count.
+        // Replayed user prompts prove history; bare slash modes do not. Only a JSON-RPC answer to the load means it is lost; transport failures keep the session owned.
         let replayed = 0
         if (context.requireHistory) {
           history = worker.listen(sessionId, context, (update) => {
@@ -843,7 +843,7 @@ export function createAgySubagent({
         }
         const loaded = await setupRequest("session/load", { sessionId, cwd, mcpServers: [] }, () => { opened = true })
           .then(() => true, (error) => {
-            if (!history || signal?.aborted || error?.message === "agy_disabled") throw error
+            if (!history || signal?.aborted || error?.message !== "agy_acp_error" || error.expired || error.quota) throw error
             return false
           })
         history?.unlisten()

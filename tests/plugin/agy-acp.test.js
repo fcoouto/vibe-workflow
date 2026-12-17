@@ -100,6 +100,8 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"sessionId": sid}})
     elif method == "session/load":
         sid = params["sessionId"]
+        if sid.startswith("slowload-"):
+            continue
         if sid.startswith("missing-"):
             send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32002, "message": "Session not found"}})
             continue
@@ -1781,6 +1783,23 @@ test("adopted AGY sessions without replayable history stop before any prompt", {
   const lines = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line))
   assert.equal(lines.filter(line => line.method === "session/prompt" && ["missing-1", "empty-1", "plan-1"].includes(line.params?.sessionId)).length, 0)
   assert.equal(lines.filter(line => line.method === "session/load" && line.params?.sessionId === "plan-1").length, 1)
+})
+
+test("requireHistory keeps transport failures on session/load owned instead of agy_restart_lost", { timeout: 10000 }, async (t) => {
+  const { directory, command } = await fakeCommand(t)
+  const runner = createAgySubagent({ command, initTimeoutMs: 1000 })
+  t.after(() => runner.close())
+  const context = { sessionID: "parent", directory, requireHistory: true }
+  assert.equal(runner.adopt("slowload-1", { parent: "parent", cwd: directory }), true)
+  assert.equal(runner.adopt("missing-3", { parent: "parent", cwd: directory }), true)
+  // The fake never answers this load, so the RPC times out rather than reporting the history lost.
+  const timedOut = await runner.run({ prompt: "continue", session_id: "slowload-1" }, context)
+  assert.equal(timedOut.status, "error")
+  assert.equal(timedOut.error, "agy_acp_timeout:session/load")
+  assert.equal(runner.adopt("slowload-1", { parent: "parent", cwd: directory }), false)
+  assert.equal((await runner.run({ prompt: "again", session_id: "slowload-1" }, context)).error, "agy_acp_timeout:session/load")
+  // A plain JSON-RPC error still means the history is gone.
+  assert.equal((await runner.run({ prompt: "continue", session_id: "missing-3" }, context)).error, "agy_restart_lost")
 })
 
 test("AGY prompts that wait on a file return cancelled once the fake sees session/cancel", { timeout: 10000 }, async (t) => {
