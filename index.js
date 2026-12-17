@@ -1234,7 +1234,10 @@ export default {
       for (const [index, item] of waiting.entries()) {
         // A closing plugin hands the rest back to their dead owner, so the next start continues them.
         if (closed) {
-          for (const left of waiting.slice(index)) { release(left); runs.release(left.record.sessionId) }
+          for (const left of waiting.slice(index)) {
+            release(left)
+            if (!left.entry.cancelled) try { runs.release(left.record.sessionId) } catch {}
+          }
           break
         }
         agyCalls++
