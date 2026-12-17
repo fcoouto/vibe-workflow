@@ -198,9 +198,9 @@ runs are not needed (ownership of idle sessions stays in memory only, as today, 
 
 - Plugin API of OpenCode 2.6.x only: `ctx.session.synthetic`, `ctx.session.get`,
   `ctx.permission.assert`, `ctx.event.subscribe`. No private routes.
-- Keep `src/agy-acp.js` under 1000 lines. Split a new domain into its own `src/` file
-  (`src/agy-runs.js`) per the project layout rules, listed in `package.json` `files` and
-  `scripts/manifest.py`.
+- Put the new domain in its own `src/` file (`src/agy-runs.js`) per the project layout rules,
+  listed in `package.json` `files` and `scripts/manifest.py`; `src/agy-acp.js` gets only small
+  hooks.
 - Tests first; independent behaviour and security review before merge.
 - One live check on 2.6.x: start a long AGY task, restart the server, and confirm the result
   arrives once and the parent does not relaunch. Needs the user's authorization, because it
