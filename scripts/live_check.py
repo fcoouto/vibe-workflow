@@ -115,12 +115,13 @@ def version_problem(installed_text, record):
 INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of the model parameter in your "
                     "subagent tool's input schema and the id parameter in your skill tool's input schema. Then quote "
                     "verbatim every paragraph of your edit tool's description that starts with vibe-workflow:")
-# The three subscription paths Smart Router routes, provider -> harness. The record holds one model per path; when one
+# The subscription paths the check probes, provider -> harness. The record holds one model per path; when one
 # is no longer listed, the user pre-authorized one level-1 Smart Router pick on that path (council 51429ec7c824).
 ROUTES = ROOT / "config" / "routes.json"
 # Exactly the paths the user authorized. Other included-subscription routes in routes.json are accepted but never
-# probed, so a new route does not extend the authorization.
-AUTHORIZED = ("claude-agent", "openai", "opencode-go")
+# probed, so a new route does not extend the authorization. The user dropped opencode-go on 2026-12-17, after its
+# sign-in lapsed; its route stays for Smart Router.
+AUTHORIZED = ("claude-agent", "openai")
 
 
 def _refuse(problem):

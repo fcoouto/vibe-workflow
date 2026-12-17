@@ -394,7 +394,7 @@ class HostModelDiscoveryTest(unittest.TestCase):
     def test_waits_for_plugins_and_reads_the_structured_catalog_on_one_private_server(self):
         project = "/isolated probe/project"
         fixture = {"data": raw_host(*RECORDED)}
-        cold = {"data": raw_host("openai/gpt-6.1-terra", "opencode-go/claude-haiku-5-5")}
+        cold = {"data": raw_host("openai/gpt-6.1-terra")}
         host = self.private_server("http://127.0.0.1:49123")
         answers = [b"", json.dumps(cold).encode(), json.dumps(fixture).encode()]
 
@@ -428,7 +428,7 @@ class HostModelDiscoveryTest(unittest.TestCase):
         host.stdin.close.assert_called_once()
 
 
-RECORDED = ["claude-agent/haiku", "openai/gpt-6.1-terra", "opencode-go/claude-haiku-5-5"]
+RECORDED = ["claude-agent/haiku", "openai/gpt-6.1-terra"]
 
 
 class PathTest(unittest.TestCase):
@@ -459,8 +459,9 @@ class PathTest(unittest.TestCase):
         return live_check.check_injection(self.path, runner=runner or self.runner, version_text="opencode v2.3.2\n",
                                           today="2026-11-22", host_models=lambda env: raw_host(*listed), picker=picker)
 
-    def test_only_the_three_authorized_subscription_paths_may_run(self):
-        for paths in ({**live_check.PATHS, "openrouter": "paid"}, {"claude-agent": "x", "openai": "y"}):
+    def test_only_the_authorized_subscription_paths_may_run(self):
+        for paths in ({**live_check.PATHS, "openrouter": "paid"}, {"claude-agent": "x"},
+                      {**live_check.PATHS, "opencode-go": "opencode provider opencode-go"}):
             with mock.patch.object(live_check, "PATHS", paths), self.assertRaisesRegex(ValueError, "authorized"):
                 self.check()
         billing = {"paths": [{"provider": "claude-agent", "harness": "h", "billing_class": "metered"}]}
@@ -529,8 +530,7 @@ class PathTest(unittest.TestCase):
 
     def test_a_listed_but_ineligible_recorded_model_stops_without_a_pick(self):
         raw = [{"providerID": "claude-agent", "id": "haiku", "enabled": True},
-               {"providerID": "openai", "id": "gpt-6.1-terra", "enabled": True, "status": "deprecated"},
-               {"providerID": "opencode-go", "id": "claude-haiku-5-5", "enabled": True}]
+               {"providerID": "openai", "id": "gpt-6.1-terra", "enabled": True, "status": "deprecated"}]
         picker = mock.Mock()
         summary = live_check.check_injection(self.path, runner=self.runner, version_text="opencode v2.3.2\n",
                                              host_models=lambda env: raw, picker=picker)
@@ -551,11 +551,14 @@ class PathTest(unittest.TestCase):
             self.assertEqual(summary["results"][0]["outcome"], "models_unavailable")
 
     def test_paths_come_from_the_routes_config(self):
-        self.assertEqual(set(live_check.PATHS), {"claude-agent", "openai", "opencode-go"})
+        # opencode-go left the probed paths when its sign-in lapsed; its route stays for Smart Router.
+        self.assertEqual(set(live_check.PATHS), {"claude-agent", "openai"})
+        self.assertIn("opencode-go", {rule["provider"] for rule in json.loads(live_check.ROUTES.read_text())["paths"]})
         self.assertEqual(live_check.PATHS["claude-agent"], "claude-agent-sdk via opencode")
 
     def test_the_record_needs_exactly_one_model_per_subscription_path(self):
-        for models in (RECORDED[:2], RECORDED + ["openrouter/paid"], RECORDED[:2] + ["claude-agent/sonnet"]):
+        for models in (RECORDED[:1], RECORDED + ["openrouter/paid"], RECORDED[:1] + ["claude-agent/sonnet"],
+                       RECORDED + ["opencode-go/claude-haiku-5-5"]):
             self.path.write_text(json.dumps({"models": models}))
             with self.assertRaisesRegex(ValueError, "one model per subscription path"):
                 self.check()
@@ -618,12 +621,12 @@ class PathTest(unittest.TestCase):
         by_prompt = {}
         for prompt, config in self.configs:
             by_prompt.setdefault(prompt, []).append(config)
-        self.assertEqual(by_prompt[live_check.INJECTION_PROMPT], [None, None, None])
+        self.assertEqual(by_prompt[live_check.INJECTION_PROMPT], [None, None])
         self.assertEqual([config["permissions"] for config in by_prompt[live_check.SHELL_PROMPT]],
                          [live_check.SHELL_PERMISSIONS])
 
     def test_an_unlisted_model_is_picked_once_on_its_path_and_recorded_after_all_pass(self):
-        listed = ["claude-agent/haiku", "openai/gpt-6.3-terra", "opencode-go/claude-haiku-5-5"]
+        listed = ["claude-agent/haiku", "openai/gpt-6.3-terra"]
         picker = mock.Mock(return_value=("openai/gpt-6.3-terra", None, "blocked"))
         summary = self.check(listed=listed, picker=picker)
         picker.assert_called_once()
@@ -639,7 +642,7 @@ class PathTest(unittest.TestCase):
         for answer in ((None, "no_eligible_route", None), ("claude-agent/sonnet", None, "blocked"),
                        ("openai/not-listed", None, "blocked")):
             self.calls.clear()
-            summary = self.check(listed=["claude-agent/haiku", "opencode-go/claude-haiku-5-5"],
+            summary = self.check(listed=["claude-agent/haiku"],
                                  picker=mock.Mock(return_value=answer))
             self.assertFalse(summary["recorded"])
             self.assertEqual(self.calls, [])
@@ -676,7 +679,7 @@ class PathTest(unittest.TestCase):
             def runner(project, model, env, prompt=live_check.INJECTION_PROMPT, broken=broken):
                 answer = self.runner(project, model, env, prompt)
                 hit = (prompt == live_check.SHELL_PROMPT) if broken == "shell" else (
-                    prompt != live_check.SHELL_PROMPT and model == "opencode-go/claude-haiku-5-5")
+                    prompt != live_check.SHELL_PROMPT and model == "openai/gpt-6.1-terra")
                 return {**answer, "errors": [error]} if hit else answer
             summary = self.check(runner=runner)
             self.assertFalse(summary["recorded"], broken)
@@ -692,7 +695,7 @@ class PathTest(unittest.TestCase):
                 answer = self.runner(project, model, env, prompt)
                 if broken == "shell" and prompt == live_check.SHELL_PROMPT:
                     return {**answer, "tools": [{**answer["tools"][0], "output": "no note came back"}]}
-                if broken == "notes" and model == "opencode-go/claude-haiku-5-5":
+                if broken == "notes" and model == "openai/gpt-6.1-terra":
                     return {"reply": "nothing here", "tool_calls": 0}
                 return answer
             summary = self.check(runner=runner)
