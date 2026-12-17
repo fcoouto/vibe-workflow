@@ -250,6 +250,19 @@ const agyTaskInput = {
   },
 }
 
+// OpenCode 2.6.0's default `experimental.subagent_depth`. Plugins cannot read a configured override.
+const SUBAGENT_DEPTH = 2
+// Whether another generation of children would exceed the depth, as native `subagent` decides (SubagentDepth.reached).
+async function depthReached(ctx, session) {
+  let current = session
+  for (let depth = 0; depth < SUBAGENT_DEPTH; depth++) {
+    if (typeof current?.parentID !== "string" || !current.parentID) return false
+    try { current = await ctx.session.get({ sessionID: current.parentID }) } catch { return false }
+    if (!current) return false
+  }
+  return true
+}
+
 // Inspect only which targets to ask about. OpenCode decides the effect and rule precedence.
 async function launchTargets(ctx, agent, session, role) {
   const both = [role, AGY_RUNNER]
@@ -840,7 +853,7 @@ export default {
         const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
         const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
         const decision = inspect()
-        if (decision.error) return decision.reason ?? decision.error
+        if (decision.error) return decision.error
         for (const check of decision.checks) {
           if (!active()) return false
           await assert(check)
@@ -906,6 +919,8 @@ export default {
         if (typeof dir !== "string" || !isAbsolute(dir)) {
           return reject({ status: "error", error: "invalid_session" })
         }
+        if (await depthReached(ctx, session)) return reject({ status: "error", error: "agy_depth_limit" })
+        if (closed) return reject(reloadingAgy)
         const role = request.read_only === true ? "explore" : "general"
         const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])
         const source = { type: "tool", messageID, id }

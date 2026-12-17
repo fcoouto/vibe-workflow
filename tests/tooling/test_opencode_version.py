@@ -5,11 +5,12 @@ proves agents still receive the injected notes and records the new version.
 """
 import importlib.util
 import os
+import pwd
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("live_check", ROOT / "scripts" / "live_check.py")
@@ -18,14 +19,22 @@ spec.loader.exec_module(live_check)
 MODELS = ["claude-agent/haiku"]
 
 
+def version_of(binary):
+    # A throwaway HOME keeps OpenCode's own cache writes out of the suite's temporary home.
+    with tempfile.TemporaryDirectory() as home:
+        return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "HOME": home}).stdout
+
+
 class OpenCodeVersionTest(unittest.TestCase):
     def test_installed_opencode_matches_the_live_verified_version(self):
-        if shutil.which("opencode") is None:
+        # The newest installed OpenCode, which can be Desktop's bundled CLI while an older one stays on PATH.
+        # The suite redirects HOME, so look for Desktop's CLI under the account's real home (read-only).
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+        binary = live_check.newest_opencode(live_check.opencode_binaries(home=real_home), version_of)
+        if binary is None:
             self.skipTest("opencode is not installed")
-        # A throwaway HOME keeps OpenCode's own cache writes out of the suite's temporary home.
-        with tempfile.TemporaryDirectory() as home:
-            installed = subprocess.run(["opencode", "--version"], capture_output=True, text=True, timeout=30,
-                                       env={**os.environ, "HOME": home}).stdout
+        installed = version_of(binary)
         try:
             record = live_check.read_record(live_check.RECORD)
         except ValueError as error:
@@ -47,6 +56,36 @@ class OpenCodeVersionTest(unittest.TestCase):
         self.assertIn("2.4.0", problem)
         self.assertIn("2.3.2", problem)
         self.assertIsNone(live_check.version_problem("opencode v2.3.2\n", {"version": "2.3.2", "models": MODELS}))
+
+    def test_binaries_include_desktop_bundled_clis(self):
+        with tempfile.TemporaryDirectory() as home:
+            support = Path(home, "Library", "Application Support")
+            bundled = support / "rune-opencode.stable" / "cli" / "2.6.0-arm64-abc" / "opencode-cli"
+            stale = support / "rune-opencode.stable" / "cli" / "2.5.9-arm64-def" / "opencode-cli"
+            for cli in (bundled, stale):
+                cli.parent.mkdir(parents=True)
+                cli.write_text("")
+            bundled.chmod(0o755)
+            found = live_check.opencode_binaries(home=home, which=lambda name: "/usr/local/bin/opencode")
+            self.assertEqual(found, ["/usr/local/bin/opencode", str(bundled)])
+            self.assertEqual(live_check.opencode_binaries(home=home, which=lambda name: None), [str(bundled)])
+
+    def test_newest_opencode_picks_the_highest_version(self):
+        versions = {"path": "opencode v2.3.2\n", "desktop": "opencode v2.10.0\n", "broken": "garbage", "same": "opencode v2.10.0"}
+        self.assertEqual(live_check.newest_opencode(["path", "broken", "desktop", "same"], versions.get), "desktop")
+        self.assertIsNone(live_check.newest_opencode(["broken"], versions.get))
+        self.assertIsNone(live_check.newest_opencode([], versions.get))
+
+    def test_live_calls_run_the_selected_binary(self):
+        calls = []
+        original = live_check.OPENCODE
+        self.addCleanup(setattr, live_check, "OPENCODE", original)
+        live_check.OPENCODE = "/apps/opencode-cli"
+        with unittest.mock.patch.object(live_check.subprocess, "run",
+                                        lambda argv, **kwargs: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "")):
+            live_check._run(["opencode", "--version"])
+            live_check._run(["git", "status"])
+        self.assertEqual(calls, [["/apps/opencode-cli", "--version"], ["git", "status"]])
 
 
 if __name__ == "__main__":

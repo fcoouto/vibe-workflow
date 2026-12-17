@@ -280,29 +280,49 @@ function oneField(input, pattern) {
 function shellMetadata(key, value) {
   if (/^(description|toolsummary)$/i.test(key)) return typeof value === "string"
   if (/^(blocking|safetoautorun|isdaemon|runpersistent)$/i.test(key)) return typeof value === "boolean"
-  if (/^bypasssandbox$/i.test(key)) return value === false
+  // AGY retries a sandbox-blocked command with BypassSandbox. A native subagent has no sandbox, so the shell rule decides.
+  if (/^bypasssandbox$/i.test(key)) return typeof value === "boolean"
   if (!Number.isFinite(value)) return false
   return /^(timeout|waitmsbeforeasync)$/i.test(key) ||
     /^[a-z_]*(timeout|wait|delay|duration|interval|deadline)_?(ms|milliseconds|seconds|minutes)$/i.test(key)
 }
 
-// Resolve existing ancestors even for new files. A dangling link is not a missing file.
+// Resolve existing ancestors even for new files. A dangling link is not a missing file. `..` after a link leaves its
+// target, as the file system does. A component that is not a directory ends resolution: the rest is lexical, and the
+// access itself then fails, as it would for a native tool.
 function targetPaths(cwd, path) {
   if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1)
   let actual = isAbsolute(path) ? "/" : realpathSync(cwd)
-  let linked = false
+  let walking = true
   for (const part of path.split("/")) {
     if (!part || part === ".") continue
-    if (linked && part === "..") return null
+    if (part === "..") {
+      actual = dirname(actual)
+      continue
+    }
     const next = join(actual, part)
-    const info = lstatSync(next, { throwIfNoEntry: false })
-    if (info?.isSymbolicLink()) {
-      linked = true
-      actual = realpathSync(next)
-    } else actual = next
+    let info
+    if (walking) {
+      try { info = lstatSync(next, { throwIfNoEntry: false }) } catch (error) {
+        if (error.code !== "ENOTDIR") throw error
+        walking = false
+      }
+    }
+    actual = info?.isSymbolicLink() ? realpathSync(next) : next
   }
   const named = resolve(cwd, path)
   return [...new Set([named, actual])]
+}
+
+function isDirectory(path) {
+  try { return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true } catch { return false }
+}
+
+// What native "Allow always" saves for a web URL (OpenCode's Permission.site): its site, or only the URL itself.
+function site(url) {
+  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
 }
 
 // Match OpenCode FileAccess: ask about the directory, offer to remember its enclosing project.
@@ -312,8 +332,6 @@ function externalScope(directory) {
     if (dirname(root) === root) return join(directory, "*")
   }
 }
-
-const NOT_DIRECTORY = "path_component_not_directory"
 
 export function hostChecks(toolCall, directory, cwd, worktree) {
   const operation = operationOf(toolCall)
@@ -384,22 +402,22 @@ export function hostChecks(toolCall, directory, cwd, worktree) {
         const local = inside(directory, target) ? directory : inside(root, target) ? root : null
         const internal = local || (project !== "/" && inside(project, target))
         if (!internal) {
-          const folder = path === commandDirectory || operation === "glob" || statSync(target, { throwIfNoEntry: false })?.isDirectory()
+          const folder = path === commandDirectory || operation === "glob" || isDirectory(target)
           external.add(folder ? target : dirname(target))
         }
         if (!search && !shell) resources.add(internal ? relative(local ?? directory, target) || "." : target)
       }
     }
-  } catch (error) {
-    if (operation === "read" && error.code === "ENOTDIR") invalid.reason = NOT_DIRECTORY
+  } catch {
     return invalid
   }
   if (operation === "move" && resources.size < 2) return invalid
   const checks = []
   if (external.size) checks.push({ action: "external_directory", resources: [...external].map(dir => join(dir, "*")),
     save: [...external].map(externalScope) })
-  // Only OpenCode's native shell scanner can propose a command prefix.
-  checks.push({ action, resources: [...resources], ...(!shell && { save: ["*"] }) })
+  // Only OpenCode's native shell scanner can propose a command prefix. A fetch proposes its site, as natively.
+  const save = shell ? null : operation === "webfetch" ? site([...resources][0]) : ["*"]
+  checks.push({ action, resources: [...resources], ...(save && { save }) })
   return { operation, checks, targets }
 }
 
@@ -884,7 +902,7 @@ export function createAgySubagent({
         if (!cancelled && (!turn.hasAnswer || stopReason !== "end_turn")) {
           const error = stopReason !== "end_turn" ? "agy_incomplete_reply" : turn.permissionError ?? "agy_no_final_reply"
           return { status: "error", session_id: sessionId, model_ref: modelRef, stop_reason: stopReason,
-            ...(error === NOT_DIRECTORY ? { error: "agy_permission_invalid", reason: error } : { error }),
+            error,
             ...(error === turn.permissionError && { operation: turn.operation }) }
         }
         return {

@@ -13,12 +13,13 @@ const model = { cli: "Demo", lab: "Example Lab", name: "Example Model", provider
 const result = { status: "completed", reply: "Looks good", model }
 const bounded = { timeout: 10000 }
 
-async function harness(t, { windows = 1, importing, readback, setupDesktop = desktop.default.setup } = {}) {
+async function harness(t, { windows = 1, importing, readback, setupDesktop = desktop.default.setup, plugins } = {}) {
   const notices = [], events = [], imports = [], listeners = new Set()
   const children = new Map()
   let handlers, contract
   const sessions = await createAgentSessions({
     location,
+    ...(plugins && { plugin: { list: plugins } }),
     session: {
       synthetic: async n => notices.push(n),
       get: async ({ sessionID }) => sessionID === parent.id ? parent : readback?.(children.get(sessionID)) ?? children.get(sessionID),
@@ -212,6 +213,30 @@ test("timeout and cleanup release tickets, even when import finishes late", boun
     assert.equal(children.size, 1)
     assert.equal(notices.length, 2)
     assert.equal(notices[1].metadata.childID, undefined)
+  }
+})
+
+test("without a loaded Desktop bridge the handoff is skipped, not waited for", bounded, async t => {
+  // OpenCode 2.6.0 skips legacy .cjs GUI bundles, so this plugin is listed without the gui feature.
+  let lists = 0
+  const without = async () => { lists++; return { data: [{ id: "other", features: { gui: true } },
+    { id: "vibe-workflow", features: { server: true, rpc: true } }] } }
+  const { sessions, notices, events } = await harness(t, { plugins: without })
+  const started = Date.now()
+  await sessions.start(turn)(result)
+  await sessions.start(turn)(result)
+  assert.ok(Date.now() - started < 1000, "no 3 s claim wait")
+  assert.equal(events.length, 0)
+  assert.equal(lists, 1, "the plugin list is read once")
+  assert.deepEqual(notices.filter(n => n.metadata).map(n => [n.metadata.state, n.metadata.childID]),
+    [["completed", undefined], ["completed", undefined]])
+  // A host that lists the Desktop bridge, or cannot list plugins, keeps the handoff.
+  for (const plugins of [async () => [{ id: "vibe-workflow", features: { server: true, gui: true } }],
+    async () => { throw Error("unavailable") }]) {
+    const linked = await harness(t, { plugins })
+    await linked.sessions.start(turn)(result)
+    assert.equal(linked.imports.length, 1)
+    assert.ok(linked.notices.at(-1).metadata.childID)
   }
 })
 

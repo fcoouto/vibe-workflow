@@ -267,37 +267,27 @@ async function permissionProbe(t, decide, options = {}) {
   return { probe, calls }
 }
 
-test("read ENOTDIR explains only the reported refusal", { timeout: 10000 }, async t => {
+test("paths through a file are asked about like native requests", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const { directory } = fixture
   await writeFile(join(directory, "private-marker"), "")
-  const { probe, calls } = await permissionProbe(t, () => { throw new Error("denied") }, { fixture })
+  let deny = true
+  const { probe, calls } = await permissionProbe(t, () => { if (deny) throw new Error("denied") }, { fixture })
   const read = Path => ({ kind: "read", rawInput: { Path } })
   const blocked = read("private-marker/child")
-  const denied = read("private-marker")
-  const expected = { error: "agy_permission_invalid", operation: "read", reason: "path_component_not_directory" }
-  const result = await probe(blocked, true)
-  assert.equal(calls.length, 0)
-  assert.doesNotMatch(JSON.stringify(result), /private-marker|ENOTDIR/)
-  assert.deepEqual(hostChecks(blocked, directory, directory), expected)
-  for (const failure of [result, await probe([blocked, denied])]) {
-    assert.equal(failure.status, "error")
-    assert.equal(failure.error, expected.error)
-    assert.equal(failure.operation, expected.operation)
-    assert.equal(failure.reason, expected.reason)
-  }
-  for (const [tool, error] of [
-    [read(""), "agy_permission_invalid"],
-    [{ ...blocked, kind: "edit" }, "agy_permission_invalid"],
-    [[denied, blocked], "agy_permission_denied"],
-  ]) {
-    const failure = await probe(tool)
-    assert.equal(failure.error, error)
-    assert.ok(!("reason" in failure))
-  }
+  assert.deepEqual(hostChecks(blocked, directory, directory).checks,
+    [{ action: "read", resources: ["private-marker/child"], save: ["*"] }])
+  const denied = await probe(blocked, true)
+  assert.deepEqual(calls.map(c => [c.agent, c.action, c.resources]), [["explore", "read", ["private-marker/child"]]])
+  assert.equal(denied.error, "agy_permission_denied")
+  assert.ok(!("reason" in denied))
+  deny = false
+  assert.match((await probe({ ...blocked, kind: "edit" })).reply, /allow_once/)
+  assert.deepEqual(calls.map(c => [c.agent, c.action, c.resources]), [["general", "edit", ["private-marker/child"]]])
+  assert.equal((await probe(read(""))).error, "agy_permission_invalid")
 })
 
-test("read ENOTDIR does not override final replies, interruptions or changed approvals", { timeout: 10000 }, async t => {
+test("a path that becomes a file during approval keeps the same decision", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   const parent = join(fixture.directory, "parent")
   await mkdir(parent)
@@ -308,12 +298,10 @@ test("read ENOTDIR does not override final replies, interruptions or changed app
   }, { fixture })
   const read = { kind: "read", rawInput: { Path: "parent/child" } }
   const changed = await run({ prompt: `PROBE ${JSON.stringify(read)}` })
-  assert.equal(changed.error, "agy_permission_changed")
+  assert.match(changed.reply, /allow_once/)
   const interrupted = await run({ prompt: `INTERRUPT_PROBE ${JSON.stringify(read)}` })
   assert.equal(interrupted.error, "agy_incomplete_reply")
-  const recovered = await run({ prompt: `PROBE ${JSON.stringify([read, { kind: "read", rawInput: { Path: "parent" } }])}` })
-  assert.equal(recovered.status, "completed")
-  for (const result of [changed, interrupted, recovered]) assert.ok(!("reason" in result))
+  for (const result of [changed, interrupted]) assert.ok(!("reason" in result))
 })
 
 test("batch edits are single file decisions even when AGY sends multiple replacements", { timeout: 10000 }, async t => {
@@ -393,7 +381,7 @@ test("shell execution metadata leaves permission decisions to OpenCode", { timeo
   assert.equal(calls[1].save, undefined)
 
   for (const extra of [{ NotificationTimeoutSeconds: "120" }, { TimeoutMs: { Path: "file" } }, { items: 5 },
-    { Blocking: "false" }, { BypassSandbox: true }, { BypassSandbox: 0 }, { Path: "other" }, { Cwd: ".", workdir: "." }]) {
+    { Blocking: "false" }, { BypassSandbox: 0 }, { Path: "other" }, { Cwd: ".", workdir: "." }]) {
     assert.equal((await probe(tool(extra))).error, "agy_permission_invalid")
     assert.equal(calls.length, 0)
   }
@@ -482,7 +470,9 @@ test("links authorize named and resolved paths, never redirected approvals", { t
   await point("a")
   await probe(edit("link/file"))
   assert.deepEqual(calls[0].resources, ["link/file", "a/file"])
-  assert.equal((await probe(edit("link/../file"))).error, "agy_permission_invalid")
+  // `..` after a link leaves its target, as the file system does; both spellings are asked about.
+  await probe(edit("link/../file"))
+  assert.deepEqual(calls[0].resources, ["file"])
   const external = await fakeCommand(t)
   await point(external.directory)
   await probe(edit("link/new"))
@@ -636,6 +626,67 @@ test("plugin checks launches as the caller and forwarded requests as the native 
     location = undefined
     assert.equal((await run()).error, "invalid_session")
   }
+})
+
+test("AGY launches follow the native subagent depth limit", { timeout: 10000 }, async (t) => {
+  const { directory, command, log } = await fakeCommand(t)
+  const saved = process.env.VCW_TEST_HOME
+  process.env.VCW_TEST_HOME = directory
+  t.after(() => { if (saved === undefined) delete process.env.VCW_TEST_HOME; else process.env.VCW_TEST_HOME = saved })
+  // root ← child ← grandchild: native OpenCode 2.6.0 refuses a subagent from the grandchild at the default depth 2.
+  const sessions = { root: {}, child: { parentID: "root" }, grandchild: { parentID: "child" } }
+  const calls = []
+  const tools = new Map()
+  const cleanup = await plugin.setup({
+    location: { directory },
+    options: { agy_acp_command: [...command, `--session-prefix=${basename(directory)}-`], state_dir: directory },
+    tool: { transform: async (fn) => fn({ add: (tool) => tools.set(tool.name, tool), get: () => undefined }) },
+    skill: { transform: async () => {} },
+    session: { hook: async () => {}, get: async ({ sessionID }) => sessions[sessionID] && { ...sessions[sessionID], location: { directory } } },
+    permission: { assert: async (request) => { calls.push(request) } },
+  })
+  t.after(cleanup)
+  const run = async (sessionID, name = "agy_subagent") => {
+    try {
+      return JSON.parse((await tools.get(name).execute({ agent: "Vibe", description: "Depth check", model: "agy-acp/demo#high",
+        ...(name === "agy_subagent" && { agent: undefined }), prompt: "EDIT_FIRST" },
+      { sessionID, agent: "general", messageID: "msg", id: "call" })).content)
+    } catch (error) { return JSON.parse(error.message) }
+  }
+  const first = await run("child"); assert.equal(first.reply, "allow_once", JSON.stringify(first))
+  const launches = calls.length
+  const refused = await run("grandchild")
+  assert.equal(refused.status, "error")
+  assert.equal(refused.error, "agy_depth_limit")
+  assert.equal(calls.length, launches, "a refused launch asks OpenCode nothing")
+  assert.equal((await run("grandchild", "task")).error, "agy_depth_limit")
+  assert.equal((await readFile(log, "utf8")).match(/session\/new/g)?.length, 1)
+})
+
+test("forwarded requests keep native parity for sandbox escalation, web sites and odd paths", async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "agy-parity-")))
+  t.after(() => rm(directory, { recursive: true }))
+  await writeFile(join(directory, "file"), "x")
+  await mkdir(join(directory, "real", "inner"), { recursive: true })
+  await symlink(join(directory, "real", "inner"), join(directory, "link"))
+  const shell = rawInput => ({ kind: "execute", name: "run_command", rawInput })
+  // AGY retries a sandbox-blocked command with BypassSandbox: OpenCode's shell rule decides, as for a native subagent.
+  assert.deepEqual(hostChecks(shell({ CommandLine: "gh api x", BypassSandbox: true, WaitMsBeforeAsync: 5000 }), directory, directory).checks,
+    [{ action: "shell", resources: ["gh api x"] }])
+  assert.equal(hostChecks(shell({ CommandLine: "gh api x", BypassSandbox: "yes" }), directory, directory).error, "agy_permission_invalid")
+  // "Always allow" on a fetch proposes its site, like OpenCode's native webfetch.
+  const fetch = url => hostChecks({ kind: "fetch", name: "read_url_content", rawInput: { Url: url } }, directory, directory).checks
+  assert.deepEqual(fetch("https://example.com/docs?a=1"),
+    [{ action: "webfetch", resources: ["https://example.com/docs?a=1"], save: ["https://example.com", "https://example.com/*"] }])
+  assert.deepEqual(fetch("https://user@evil.example/x")[0].save, ["https://user@evil.example/x"])
+  const read = path => hostChecks({ kind: "read", name: "view_file", rawInput: { AbsolutePath: path } }, directory, directory)
+  // A path through a file is asked about like any other; the read itself then fails, as natively.
+  assert.deepEqual(read(join(directory, "file", "child")).checks, [{ action: "read", resources: ["file/child"], save: ["*"] }])
+  // `..` after a link resolves the way the file system does, and both spellings are checked.
+  const linked = read(`${directory}/link/../file`)
+  assert.equal(linked.error, undefined)
+  assert.deepEqual(linked.targets, [join(directory, "file"), join(directory, "real", "file")])
+  assert.deepEqual(linked.checks, [{ action: "read", resources: ["file", "real/file"], save: ["*"] }])
 })
 
 async function noticeHarness(t, synthetic, permission = () => {}, options = {}) {
@@ -948,11 +999,14 @@ test("OpenCode owns Always allow with native per-action and external project sco
   for (const [kind, rawInput] of [
     ["edit", { Path: "file?.js" }], ["read", { Path: "file" }],
     ["glob", { Pattern: "*.js" }], ["search", { Pattern: "test" }],
-    ["webfetch", { url: "https://example.org" }], ["websearch", { Query: "hello" }],
+    ["websearch", { Query: "hello" }],
   ]) {
     assert.match((await probe({ kind, rawInput })).reply, /allow_once/)
     assert.deepEqual(calls.map(c => c.save), [["*"]])
   }
+  // Like OpenCode's native webfetch, "Always allow" on a fetch saves its site, not every URL.
+  assert.match((await probe({ kind: "webfetch", rawInput: { url: "https://example.org" } })).reply, /allow_once/)
+  assert.deepEqual(calls.map(c => c.save), [["https://example.org", "https://example.org/*"]])
 })
 
 test("AGY notices follow dispatch and resume", { timeout: 10000 }, async (t) => {
