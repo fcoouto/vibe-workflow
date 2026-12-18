@@ -100,8 +100,9 @@ copy of the user's Smart Router state.
   and agy-client's sign-in is Google login (`oauth-personal` or `oauth-business`). The method is read from
   OpenCode's `agy-client` connection (external `oauth-personal` or `oauth-business`), or
   `ANTIGRAVITY_ACP_AUTH_METHOD` when no connection is active. A Gemini API key, `agent-platform` (Vertex),
-  a sign-in stored only in agy-client's own settings (unreadable to other plugins), or anything unknown
-  counts as metered. With no method, AGY is unavailable. "Installed but not signed in" and "metered sign-in"
+  or any other non-subscription connection or env method counts as metered; a sign-in stored only in
+  agy-client's own settings (unreadable to other plugins) counts as not subscription (reported as
+  `signed_out`). With no method, AGY is unavailable. "Installed but not signed in" and "metered sign-in"
   are distinct unavailable reasons with a notice.
 - **Cold start.** Only when agy-client is installed with Google login and its models are not listed yet, the
   model list waits for them, bounded (20 s, once per plugin instance) and cancelled by the request's abort

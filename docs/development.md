@@ -45,7 +45,7 @@ still listed is used as is; one still listed but filtered out (disabled, depreca
 the check without a pick. An unreadable or empty list stops it as `models_unavailable`. The check
 refuses to run unless `config/routes.json` lists each path once, every rule is billed as
 `included_subscription`, and every `AUTHORIZED` path is present. Other routes in that file (such as
-`google-ai-plan`, `openai`, `opencode-go` and `agy-acp`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
+`google-ai-plan`, `openai`, `opencode-go` and `agy-client`) are accepted but never probed, so a new route never extends the authorization. One that is gone is replaced
 by one level-1 Smart Router pick on its path, reported with its paid-overflow status
 (the pick sees only that plan's models; scores and account facts come from the user's state folder); a pick that fails, lands on
 another path or is not listed is reported as `could_not_select`, nothing runs and nothing is recorded.
@@ -552,7 +552,7 @@ The user takes precedence. Pass the original names or IDs, adding `provider/` an
 specified. A name can reach any subscription carrying that identity. The optional list takes 1–256
 nonblank entries of at most 256 printable characters each. Use the union, then apply exclusions.
 
-Matching uses discovered names, IDs and catalog keys. A concrete AGY ID retains its effort suffix.
+Matching uses discovered names, IDs and catalog keys; AGY models use their listed host IDs and variants without suffix folding.
 Provider-qualified IDs keep their namespace. A versionless shorthand must identify one model
 across the whole catalog, including exhausted routes. Ask which model the user meant on `ambiguous_model`;
 `candidates` lists up to five choices. `model_not_found` and `unsupported_effort` distinguish missing names
@@ -723,7 +723,8 @@ deadlines are neither ranking hints nor billing proof.
 
 Claude applies limits to account windows, families or models. Go applies
 workspace windows across models. Antigravity uses a zero per quota group and
-window from `agy usage` or a group limit from `agy acp`. Google AI and ChatGPT
+window from `agy usage` or a group limit from `session.step.failed` events on
+`agy-client` turns. Google AI and ChatGPT
 use their existing limit events. Google's queued-event comparisons use the
 same four hours; account ineligibility is a separate one-hour pause.
 
@@ -996,7 +997,7 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 - Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
   `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
 - `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent`, so `google-ai-plan`, `openai`,
-  `opencode-go` and `agy-acp` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. Adding `google-ai-plan` needs the user's authorization.
+  `opencode-go` and `agy-client` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. Adding `google-ai-plan` needs the user's authorization.
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
 
@@ -1010,8 +1011,10 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   `metered`, and `too_old`. Version comes from `ctx.plugin.list()`. Only Google subscription
   sign-ins (`oauth-personal` or `oauth-business`, from an external `ctx.integration.connection.active("agy-client")`
   credential or `ANTIGRAVITY_ACP_AUTH_METHOD` when no connection is active) count as `available`.
-  API keys, `oauth` connections, `env` connections, `agent-platform`, and sign-ins stored only in
-  `agy-client`'s own settings count as `metered`; key credentials and AGY tokens are never read.
+  API keys, `oauth` connections, `env` connections, `agent-platform`, and other non-subscription
+  `ANTIGRAVITY_ACP_AUTH_METHOD` values count as `metered`; a sign-in stored only in `agy-client`'s
+  own settings counts as not subscription (reported as `signed_out`). Key credentials and AGY tokens
+  are never read.
 - **Cold start (`index.js`).** When AGY is `available` and no `agy-client` model is listed yet,
   `models()` polls every 2 s up to 20 s at most once per plugin instance, stopping early on abort.
   Picks never wait when `agy-client` is absent or not signed in; rating passes `wait: false`.
@@ -1026,7 +1029,7 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   models for HTTP `429` with `insufficient_quota` or `rate_limit_exceeded`, looks up the
   assistant row's model via `ctx.session.context` (2 s timeout), maps `claude`/`gpt` to `claude`
   and `gemini` to `gemini-pro`, and calls `scripts/select.py --agy-limit` with `retry_after_seconds`
-  (rounded up from `retryAfterMs`, capped at `MAX_PAUSE_SECONDS`, 8 days).
+  (rounded up from `retryAfterMs`, omitted when it exceeds 8 days (`MAX_PAUSE_SECONDS`)).
 - **0.27.0 upgrade (`src/agy-upgrade.js`).** `noticeOldRuns` scans `<state>/agy-runs/` once after
   setup (owner, mode `0700`/`0600`, no symlinks), posts one `<background-result kind="subagent" state="error">`
   per matching location record, and deletes it. `missingNoticeOnce` shows `NOTICES.missing` once per
@@ -1112,11 +1115,11 @@ Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
 `admission`, `reservation` and `spend_permit` as false.
 
-Subagent-only plans. A path flagged `"subagent_only": true` in `config/routes.json` (only Antigravity, which cannot
-run the main session) multiplies its usage multiplier by 3/2, except the 4/5 penalty, so subagents spend it before
-plans that also run the main session. It needs no reading, so a reorder resting on it alone has no expiry. It never
-changes qualification, the near-price clause or the band, so the worst swing stays 15/8. It decides every exact tie
-with another plan's copy, ahead of the home rule. Design:
+Subagent-only plans. No shipped route in `config/routes.json` sets `"subagent_only": true` now (Antigravity dropped
+the flag when it moved to `agy-client`). The preference mechanism in `usage_balance.with_preference` stays in the
+runtime, unused by the shipped config: if a route sets the flag, it multiplies its usage multiplier by 3/2 (except
+the 4/5 penalty), needs no reading, never changes qualification or the 15/8 band, and decides exact ties ahead of
+the home rule. Design:
 `docs/superpowers/specs/2026-12-17-subagent-only-plan-preference-design.md`.
 
 Hints. Claude and Go hints come from the reads those accounts already make. ChatGPT hints come from one bounded
