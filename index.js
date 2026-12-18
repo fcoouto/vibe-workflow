@@ -105,6 +105,7 @@ const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_model
 // Resolves after `ms`, or at once when the signal aborts; the timer is cleared either way.
 function pause(ms, signal) {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
     const timer = setTimeout(done, ms)
     function done() { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve() }
     signal?.addEventListener("abort", done, { once: true })
@@ -417,27 +418,47 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
-    // The one cold-start wait of this instance: AGY available but no agy-client model listed, re-read every AGY_POLL_MS
-    // for at most AGY_WAIT_MS. The first pick that needs it starts it and owns its signal; a pick that arrives meanwhile
-    // joins it. Once it has ended (models appeared, the limit passed, or its owner aborted), no later pick waits again.
-    let coldStart = null
-    let coldStartEnded = false
-    function startColdStart(read, signal) {
-      if (!coldStart) {
-        coldStart = (async () => {
-          let list = null
-          try {
-            for (let waited = 0; waited < AGY_WAIT_MS && !closed; waited += AGY_POLL_MS) {
-              await pause(AGY_POLL_MS, signal)
-              if (closed || signal?.aborted) break
-              list = await read()
-              if (hasAgy(list)) break
-            }
-          } catch { list = null } finally { coldStartEnded = true }
-          return list
-        })()
+    // The cold-start wait of this instance: AGY available but no agy-client model listed, re-read every AGY_POLL_MS.
+    // Its polls are budgeted across every run of the wait: AGY_WAIT_MS / AGY_POLL_MS polls in all, or no poll at all once
+    // models appear. Picks waiting at the same time share one run, which no single caller's signal controls: a caller
+    // leaves its own wait through unlessAborted, and the run stops only when the plugin unloads or its last waiter leaves.
+    // A run stopped that way spends only the polls it started, so a later pick waits for the rest of the budget.
+    const COLD_POLLS = AGY_WAIT_MS / AGY_POLL_MS
+    let coldRun = null // AbortController that stops the running shared wait
+    let coldStart = null // promise of the running shared wait, or null
+    let coldStartEnded = false // the budget is spent, or models appeared
+    let coldPolls = 0
+    let coldWaiters = 0
+    function startColdRun(read) {
+      const run = new AbortController()
+      coldRun = run
+      coldStart = (async () => {
+        let list = null
+        try {
+          while (coldPolls < COLD_POLLS && !closed && !run.signal.aborted) {
+            coldPolls += 1
+            await pause(AGY_POLL_MS, run.signal)
+            if (closed || run.signal.aborted) break
+            list = await read()
+            if (hasAgy(list)) { coldStartEnded = true; break }
+          }
+        } catch { list = null } finally {
+          coldStart = null
+          if (coldPolls >= COLD_POLLS) coldStartEnded = true
+        }
+        return list
+      })()
+    }
+    // Joins the running shared wait, or starts it; resolves to its newest list, or undefined when this caller's signal aborts.
+    async function awaitCold(read, signal) {
+      coldWaiters += 1
+      if (!coldStart) startColdRun(read)
+      try {
+        return await unlessAborted(coldStart, signal)
+      } finally {
+        coldWaiters -= 1
+        if (coldWaiters === 0) coldRun?.abort()
       }
-      return coldStart
     }
     // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
     // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
@@ -451,8 +472,8 @@ export default {
         }
         let list = await read()
         const agyOn = await agyAvailable()
-        if (agyOn && wait && !coldStartEnded && !signal?.aborted && !hasAgy(list)) {
-          const waited = await unlessAborted(startColdStart(read, signal), signal)
+        if (agyOn && wait && !closed && !coldStartEnded && !signal?.aborted && !hasAgy(list)) {
+          const waited = await awaitCold(read, signal)
           if (waited) list = waited
         }
         return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
@@ -961,6 +982,7 @@ export default {
       if (closed) return
       closed = true
       subscription.abort()
+      coldRun?.abort()
       googleLimit.close()
       advice.close()
       titles.close()

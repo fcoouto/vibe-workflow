@@ -3258,6 +3258,78 @@ test("a cold start stops at once when the tool's signal aborts", async (t) => {
   assert.equal(lists, 2)
 })
 
+test("owner abort does not cut a concurrent caller's cold-start wait", { timeout: 5000 }, async (t) => {
+  let lists = 0
+  const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const controller = new AbortController()
+  const owner = f.execute(controller.signal, "ses_owner")
+  await until2(() => lists >= 1)
+  const joiner = f.execute(undefined, "ses_joiner")
+  await until2(() => lists >= 2)
+  t.mock.timers.tick(2000) // the shared wait's first poll
+  await flush()
+  controller.abort() // the owner gives up; the joiner is still waiting
+  t.mock.timers.tick(2000) // the shared wait's next poll, which must still run
+  const answers = await stepPolls(t, [owner, joiner], () => lists)
+  assert.equal(lists, 12, "two first reads and the shared wait's full 10 polls, not a wait cut by the owner")
+  assert.equal(JSON.parse(answers[1].content).state, "selected")
+})
+
+test("cold-start wait stops when every waiter aborts, and a later pick may wait for the rest", { timeout: 5000 }, async (t) => {
+  let lists = 0
+  const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const controller = new AbortController()
+  const owner = f.execute(controller.signal, "ses_only")
+  await until2(() => lists >= 1)
+  t.mock.timers.tick(2000)
+  await until2(() => lists >= 2)
+  controller.abort() // the only waiter leaves: the shared wait stops, with the 20 s window not yet spent
+  await owner
+  t.mock.timers.tick(20000)
+  await flush()
+  assert.equal(lists, 2, "nothing polls once the last waiter has gone")
+  await stepPolls(t, [f.execute(undefined, "ses_later")], () => lists)
+  assert.equal(lists, 11, "a later pick reads once, then waits the remaining 8 polls")
+})
+
+test("plugin unload clears a pending cold-start timer", { timeout: 5000 }, async (t) => {
+  let lists = 0
+  const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const pending = f.execute()
+  await until2(() => lists >= 1) // the wait's first poll is pending
+  await f.cleanup()
+  await pending // unload settles the pick without any timer firing
+  t.mock.timers.tick(20000)
+  await flush()
+  assert.equal(lists, 1, "no poll reads the list after unload")
+})
+
+test("pause returns at once for an already-aborted signal: no timer is set after the caller aborts mid-read", { timeout: 5000 }, async (t) => {
+  let lists = 0
+  const controller = new AbortController()
+  const f = await fixture(selected, () => {
+    lists++
+    if (lists === 2) controller.abort() // the caller gives up while the poll's read is in flight
+    return listed(info())
+  }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const timers = t.mock.method(globalThis, "setTimeout")
+  const pending = f.execute(controller.signal)
+  await until2(() => lists >= 1)
+  const armed = timers.mock.callCount() // the first poll's timer
+  t.mock.timers.tick(2000)
+  await pending
+  assert.equal(timers.mock.callCount(), armed, "no timer is armed after the caller has aborted")
+  assert.equal(lists, 2)
+})
+
 test("a missing, signed-out, metered or too old agy-client never makes a pick wait", async (t) => {
   withoutAgyEnv(t)
   for (const state of ["missing", "signed_out", "metered", "too_old"]) {
