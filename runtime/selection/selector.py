@@ -1,5 +1,6 @@
 """Compose the tested advisory flow; never dispatch, admit, reserve or retry."""
 from pathlib import Path
+from fractions import Fraction
 import copy
 import math
 import re
@@ -529,11 +530,12 @@ def _settle(ordered, pool, qualifies):
     return _confirm(survivors, pool, 3, qualifies, binding_wide=True)
 
 
-def _usage_refresh(group, pool, qualifies):
-    """Sorted plans with a due read among band routes beside another subscription; never changes the pick."""
+def _usage_refresh(group, pool, qualifies, *, band=True):
+    """Sorted plans with a due read among competing routes beside another subscription; never changes the pick."""
     try:
         changed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
-        found = _group([item for item in group if item['route'] not in changed], qualifies)
+        live = [item for item in group if item['route'] not in changed]
+        found = _group(live, qualifies) if band else (live if len({item['path'] for item in live}) >= 2 else None)
         due = getattr(pool['source'], 'usage_refresh_due', None)
         if found is None or not callable(due):
             return []
@@ -593,10 +595,51 @@ def _adjusted(pool, store, item, work_kind, size_group, anchor):
                 catalog_id=dict(key=key, creator=creator, family=family))
 
 
-def _named_fallback(ordered, candidates, pool, qualifies):
+def _is_author(item, pool, author):
+    return author is not None and review.is_author(
+        item, pool['keys'][item['route']], pool['labs'].get(item['route']), author)
+
+
+def _is_independent(chosen, pool, author):
+    return bool(chosen) and author is not None and author.lab is not None \
+        and pool['labs'].get(chosen[0]['route']) not in (None, author.lab)
+
+
+def _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies):
+    if not chosen or author is None or independent:
+        return None
+    if qualifies is None or not qualifies(chosen[0]):
+        return 'level'
+    if qualified_other and not other and not _is_author(chosen[0], pool, author):
+        return 'price'
+    return 'level'
+
+
+def _peer_prices(peers, pool):
+    now = _clock(pool)
+    prices = {}
+    for item in peers:
+        try:
+            value, _ = _multiplier(pool['source'], item, now)
+        except Exception:
+            value = Fraction(1)
+        value = usage_balance.with_preference(value, item.get('subagent_only'))
+        prices[item['route']] = review.effective(item['price'], value)
+    return prices
+
+
+def _named_fallback(ordered, candidates, pool, qualifies, *, author=None, peers=(), qualified_other=(), other=(),
+                    mark=None):
     """Keep the baseline model order. Only subscription copies of one identity compete on price."""
+    mark = len(pool['excluded']) if mark is None else mark
     groups = {}
-    for item in ordered + ([] if not qualifies else routing.strongest(candidates)):
+    if author is not None and qualifies is not None:
+        qualifying = [item for item in ordered if qualifies(item)]
+        sequence = [item for item in qualifying if not _is_author(item, pool, author)] \
+            + [item for item in qualifying if _is_author(item, pool, author)] + routing.strongest(candidates)
+    else:
+        sequence = ordered + ([] if not qualifies else routing.strongest(candidates))
+    for item in sequence:
         identity = item['key'], pool['creators'][item['route']]
         groups.setdefault(identity, {})[item['route']] = item
     by_route = {item['route']: item for item in candidates}
@@ -612,45 +655,72 @@ def _named_fallback(ordered, candidates, pool, qualifies):
             continue
         chosen = _settle(group, pool, _any_copy)
         if chosen:
-            return chosen, not qualifies or not qualifies(chosen[0]), False, group, _any_copy
-    return [], False, False, None, None
+            independent = _is_independent(chosen, pool, author)
+            basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies)
+            excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
+            surviving = [item for item in peers if item['route'] not in excluded_here] if author is not None else []
+            return chosen, not qualifies or not qualifies(chosen[0]), independent, group, _any_copy, basis, surviving
+    return [], False, False, None, None, None, []
 
 
 def _any_copy(item):
     return True  # Membership in a named fallback group, not a quality claim.
 
 
-def _choose(candidates, level, anchor, pool, reviewing, lab):
+def _choose(candidates, level, anchor, pool, reviewing, author):
     ordered = routing.order(candidates, level, anchor) if anchor is not None else []
     below = False
     if not ordered and candidates:
         ordered, below = routing.strongest(candidates), True
     qualifies = None if below else lambda item: item['score'] >= routing.bars(anchor)[level - 1] - routing.TOLERANCE
     independent, chosen, group = False, [], None  # `group`: the balanced decision group a usage read may serve
+    mark = len(pool['excluded'])
+    peers, qualified_other, other = [], [], []
     if reviewing is not None and not below:
-        other = [item for item in ordered if lab is not None and qualifies(item)
-                 and pool['labs'].get(item['route']) not in (None, lab)]
-        chosen = _settle(other, pool, qualifies)
-        independent = bool(chosen)
-        if chosen:
-            group = other
-        else:
-            failed = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
-            ordered = [item for item in ordered if item['route'] not in failed]
-    if pool.get('included') and not independent and (below or reviewing is not None):
-        return _named_fallback(ordered, candidates, pool, qualifies)
-    if not independent and reviewing is not None:
-        # A review with no qualified independent route keeps the original baseline order, never balanced.
+        qualifying = [item for item in ordered if qualifies(item)]
+        peers = [item for item in qualifying if not _is_author(item, pool, author)]
+        if author is not None and author.lab is not None \
+                and any(pool['labs'].get(item['route']) not in (None, author.lab) for item in peers):
+            qualified_other, other = review.split(peers, pool['labs'], author.lab, _peer_prices(peers, pool))
+        if other:
+            chosen = _settle(other, pool, qualifies)
+            independent = _is_independent(chosen, pool, author)
+            if chosen:
+                group = other
+        if pool.get('included') and not independent:
+            return _named_fallback(qualifying, candidates, pool, qualifies, author=author, peers=peers,
+                                   qualified_other=qualified_other, other=other, mark=mark)
+        if not chosen:
+            excluded_step6 = {entry['route'] for entry in pool['excluded'][mark:]}
+            peers_left = [item for item in peers if item['route'] not in excluded_step6]
+            if peers_left:
+                chosen = _settle(peers_left, pool, qualifies)
+                independent = _is_independent(chosen, pool, author)
+                if chosen:
+                    group = peers_left
+        if not chosen:
+            excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
+            chosen = _confirm([item for item in qualifying if item['route'] not in excluded_here], pool, 3, qualifies)
+            independent = _is_independent(chosen, pool, author)
+    elif pool.get('included') and below:
+        return _named_fallback(ordered, candidates, pool, qualifies, author=author, mark=mark)
+    elif reviewing is not None:
         chosen = _confirm(ordered, pool, 3, qualifies)
-    elif not independent:
+        independent = _is_independent(chosen, pool, author)
+    else:
         chosen, group = _settle(ordered, pool, qualifies), ordered
     if qualifies and not any(qualifies(item) for item in chosen):
         chosen = []
     if pool.get('included'):
         if not chosen and candidates:
-            return _named_fallback([], candidates, pool, qualifies)
+            return _named_fallback([], candidates, pool, qualifies, author=author, mark=mark)
         below = bool(chosen) and not qualifies(chosen[0])
-    return chosen, below, independent, group, qualifies
+    if reviewing is None:
+        return chosen, below, False, group, qualifies, None, []
+    excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
+    surviving = [item for item in peers if item['route'] not in excluded_here]
+    basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies)
+    return chosen, below, independent, group, qualifies, basis, surviving
 
 
 def _reconsider(pool, wanted, held, *, needs_more, cancelled):
@@ -692,7 +762,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     author = review_author(reviewing, request['models'], state_dir=state_dir) if reviewing is not None else None
     lab = author.lab if author is not None else None
     candidates = [_adjusted(pool, store, item, kind, size, anchor) for item in pool['candidates']]
-    chosen, below, independent, group, qualifies = _choose(candidates, level, anchor, pool, reviewing, lab)
+    chosen, below, independent, group, qualifies, basis, peers = _choose(
+        candidates, level, anchor, pool, reviewing, author)
     if held and (not chosen or below or lab is not None and not independent):
         withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
         floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
@@ -718,7 +789,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                 drifted = {entry['route'] for entry in pool['excluded'] if entry['reason'] == 'account_changed'}
                 candidates = [item for item in candidates if item['route'] not in drifted] + additions
                 pool['candidates'] = candidates
-                chosen, below, independent, group, qualifies = _choose(candidates, level, anchor, pool, reviewing, lab)
+                chosen, below, independent, group, qualifies, basis, peers = _choose(
+                    candidates, level, anchor, pool, reviewing, author)
     reason = None if chosen else pool['reason'] or _empty_reason(pool)
     details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), _clock(pool),
                                                          pool['excluded'], chosen))
@@ -732,7 +804,12 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
         answer['size_group'] = size
     if reviewing is not None:
         answer['reviewer_independent'] = independent and bool(chosen)
-    plans = _usage_refresh(group, pool, qualifies) if chosen and group is not None else []
+        if chosen and not independent and basis is not None:
+            answer['reviewer_basis'] = basis
+    if reviewing is not None:
+        plans = _usage_refresh(peers, pool, qualifies, band=False) if chosen else []
+    else:
+        plans = _usage_refresh(group, pool, qualifies) if chosen and group is not None else []
     if 'chatgpt' not in plans and _paused_usage_refresh(held, pool):
         plans = sorted(plans + ['chatgpt'])
     if plans:
