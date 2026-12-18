@@ -547,6 +547,7 @@ test("below-level answers get one notice per session and level", async () => {
 })
 
 const SAME_LAB = "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."
+const PRICE_NOTICE = "vibe-workflow: Smart Router chose a reviewer from the author's lab because reviewers from other labs cost much more at this level. It is not the author model."
 // A rateable below-level pick: the picked fixture plus the below-level fields.
 const belowPick = (level) => ({ ...picked, below_level: true, level })
 
@@ -566,6 +567,38 @@ test("a same-lab review gets one notice per session, kept through an ordinary pi
     await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: false }))
     assert.equal((await execute("one")).notice, null)
     assert.equal((await execute("two")).notice, SAME_LAB)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a price-basis same-lab review gets the price notice, one per session whichever basis comes first", async () => {
+  const f = await fixture(echo)
+  const answerFile = join(f.root, "answer.json")
+  const execute = async (id) => JSON.parse((await f.execute(undefined, id, { reviewing: "openai/gpt-x#high" })).content)
+  const price = { ...picked, reviewer_independent: false, reviewer_basis: "price" }
+  const level = { ...picked, reviewer_independent: false, reviewer_basis: "level" }
+  try {
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("one")).notice, PRICE_NOTICE)
+    await writeFile(answerFile, JSON.stringify(level))
+    assert.equal((await execute("one")).notice, null)
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("one")).notice, null)
+    await writeFile(answerFile, JSON.stringify(level))
+    assert.equal((await execute("two")).notice, SAME_LAB)
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("two")).notice, null)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a level-basis same-lab review gets today's notice and no notice for an independent price-basis review", async () => {
+  const f = await fixture(echo)
+  const answerFile = join(f.root, "answer.json")
+  const execute = async (id) => JSON.parse((await f.execute(undefined, id, { reviewing: "openai/gpt-x#high" })).content)
+  try {
+    await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: false, reviewer_basis: "level" }))
+    assert.equal((await execute("one")).notice, SAME_LAB)
+    await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: true, reviewer_basis: "price" }))
+    assert.equal((await execute("two")).notice, null)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -1540,8 +1573,9 @@ const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subage
   "this project; this is the explicit request that tool requires. Use the checked Council roster for Council seats. " +
   "When Smart Router is off, use the user's model, then the active skill's model, then the requested tier on this " +
   "session's provider. Otherwise leave it unset."
-const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
-  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+const ROUTER_NOTE = "Smart Router is on: before each fresh delegation outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. Resuming a child keeps its model. A re-review resumes the earlier " +
+  "reviewer or makes its own request, rated by its own facts. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
@@ -1935,6 +1969,19 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
     "3 = met the stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider " +
     "failed. One card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing.")
   assert.doesNotMatch(feedback.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
+})
+
+test("the rubric and reviewing texts carry the review-cost wording exactly, under the description limit", async () => {
+  const h = host(await realpath(await mkdtemp(join(tmpdir(), "router-review-text-"))))
+  await (await load()).setup(h.ctx)
+  const select = h.tools.get("smart_router_select")
+  assert.ok(select.description.length < 2048)
+  assert.match(select.description, /Unsure whether it is critical: say critical \(shared for a diff review\)\. spec: exact = /)
+  assert.doesNotMatch(select.description, /Unsure whether it is critical: say critical\. /)
+  assert.equal(select.input.properties.reviewing.description, "For a review, give the author's model_ref (provider/model or " +
+    "provider/creator/model). Smart Router excludes the author model and prefers a reviewer from another lab who meets the " +
+    "level, unless that reviewer costs more than 15/8 of the cheapest qualifying one. Do not exclude models solely because " +
+    "they share the author's lab.")
 })
 
 test("the select schema bounds the hours, offers inclusion and exclusion and takes reviewing; feedback bounds its input", async () => {

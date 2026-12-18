@@ -61,8 +61,9 @@ const MODEL_NOTE =
 // Smart Router's instruction rides on the same parameter: it reaches every provider from the first call, which the
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
-  "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
-  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+  "Smart Router is on: before each fresh delegation outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. Resuming a child keeps its model. A re-review resumes the earlier " +
+  "reviewer or makes its own request, rated by its own facts. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
@@ -141,8 +142,10 @@ const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", 
 
 const belowLevelAdvice = (level) => [`below_level_${level}`,
   `vibe-workflow: Smart Router could not confirm a level ${level} match for the selected model. Tell your human partner.`]
-const sameLabAdvice = ["same_lab_review",
-  "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
+// One same-lab notice per session, whichever basis comes first: both share the dedup key.
+const sameLabAdvice = (basis) => ["same_lab_review", basis === "price"
+  ? "vibe-workflow: Smart Router chose a reviewer from the author's lab because reviewers from other labs cost much more at this level. It is not the author model."
+  : "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
 // A selected pick without below_level ends the session's failure notices; below-level and same-lab notices last the session.
 const forgetFailures = (notices, sessionID) => {
   const seen = notices.get(sessionID)
@@ -199,7 +202,8 @@ const input = {
           "Use provider/name or name#effort only when specified. Exclusions win." } } },
     reviewing: { type: "string",
       description: "For a review, give the author's model_ref (provider/model or provider/creator/model). " +
-        "Smart Router prefers a reviewer from another lab who meets the requested level and falls back to the usual pick. " +
+        "Smart Router excludes the author model and prefers a reviewer from another lab who meets the level, unless that " +
+        "reviewer costs more than 15/8 of the cheapest qualifying one. " +
         "Do not exclude models solely because they share the author's lab." },
   },
 }
@@ -218,7 +222,7 @@ const definitions = "One request per delegated task unless quota exhaustion or e
   "a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a " +
   "revert, including config, flags, helpers or fixtures that feed such a path; shared = it changes code, data or " +
   "interfaces that other work depends on; reversible = local and undone by a revert. Unsure whether it is critical: " +
-  "say critical. spec: exact = this request is one task of a written plan that names its files, its expected behavior " +
+  "say critical (shared for a diff review). spec: exact = this request is one task of a written plan that names its files, its expected behavior " +
   "and the checks that tell success from failure, and leaves the builder nothing to decide; several plan tasks in one " +
   "request, or any open choice, is prose. Unsure whether it is exact: say prose. prose = described in words; open = " +
   "approach undecided. files: files changed; cross-system = changes " +
@@ -764,7 +768,7 @@ export default {
         const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
         if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
         if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
-          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice : failureAdvice(answer)
+          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis) : failureAdvice(answer)
           const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
           if (!seen.has(cause)) notice = message
           if (identified) {
