@@ -146,72 +146,12 @@ class AgySignInCliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        self.marker = self.root / "entered"
-        self.state = self.root / "unused-state"
-        self.env = dict(PATH=str(self.bin), HOME=str(self.root))
+        self.state = Path(self.tmp.name).resolve() / "unused-state"
 
-    def run_status(self, raw=b"{}", *flags):
-        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--state-dir", str(self.state), *flags,
-                               "--agy-sign-in"], input=raw, capture_output=True, timeout=12, env=self.env)
-        self.assertEqual(done.returncode, 0, done.stderr.decode())
-        self.assertFalse(done.stderr)
-        return json.loads(done.stdout)
-
-    def fake(self, reply, *, before_reply=""):
-        cli = self.bin / "agy"
-        cli.write_text(f"#!{sys.executable}\nimport sys\n"
-                       f"with open({str(self.marker)!r}, 'a') as marker:\n"
-                       "    marker.write(' '.join(sys.argv[1:]) + '\\n')\n"
-                       f"{before_reply}\nprint({reply!r})\n")
-        cli.chmod(0o700)
-
-    def test_agy_sign_in_reports_status_without_recording_usage(self):
-        from tests.runtime.test_readers import enable_agy
-
-        self.fake('{"status":"UNAUTHENTICATED"}')
-        self.assertEqual(self.run_status(), {"state": "off"})
-        self.assertFalse(self.marker.exists())
-        (self.bin / "agy").unlink()
-        grant = enable_agy(self.root)
-        self.assertEqual(self.run_status(), {"state": "not_found"})
-        self.assertFalse(self.marker.exists())
-
-        success = json.dumps(dict(status="SUCCESS", usage=dict(total_tokens=0),
-                                  command=dict(name="usage", data=dict(groups=[dict(buckets=[
-                                      dict(id="3p-weekly", window="weekly", remaining_fraction=0.75)
-                                  ])])), private="DO NOT RETURN"))
-        for reply, state in ((success, "signed_in"), ('{"status":"UNAUTHENTICATED"}', "signed_out"),
-                             ("unreadable reply", "unknown")):
-            with self.subTest(state=state):
-                self.fake(reply)
-                self.assertEqual(self.run_status(), {"state": state})
-        self.assertEqual(grant.read_bytes(), b"true\n")
-        self.fake(success, before_reply=f"open({str(grant)!r}, 'w').write('false\\n')")
-        self.assertEqual(self.run_status(), {"state": "off"})
-        self.assertEqual(self.marker.read_text().splitlines(), ["usage --json"] * 4)
-        self.assertFalse(self.state.exists())
-
-    def test_agy_sign_in_rejects_input_and_combined_modes(self):
-        from tests.runtime.test_readers import enable_agy
-
-        grant = enable_agy(self.root)
-        self.fake('{"status":"UNAUTHENTICATED"}')
-        for raw in (b"", b"[]", b'{"command":["agy"]}', b"{}{}",
-                    b"{}" + b" " * 65536):
-            with self.subTest(raw=raw[:64]):
-                self.assertEqual(self.run_status(raw), {"state": "unknown"})
-        for flag in ("--allow-fetch", "--check-setup", "--refresh", "--chatgpt-limit", "--claude-limit",
-                     "--council-roster", "--council-pick", "--feedback", "--google-limit", "--google-limit-clear",
-                     "--agy-limit"):
-            with self.subTest(flag=flag):
-                self.assertEqual(self.run_status(b"{}", flag), {"state": "unknown"})
-        self.assertEqual(self.run_status(b'{"plans":["antigravity"]}', "--usage-refresh"), {"state": "failed"})
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.state.exists())
-        self.assertEqual(grant.read_bytes(), b"true\n")
+    def test_agy_sign_in_flag_rejected(self):
+        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--state-dir", str(self.state),
+                               "--agy-sign-in"], input=b"{}", capture_output=True, timeout=12)
+        self.assertNotEqual(done.returncode, 0)
 
 
 class UsageRefreshCliTest(unittest.TestCase):
@@ -296,16 +236,16 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
         self.assertEqual(self.usage()["ok"], True)
 
-    def test_mixed_refresh_without_consent_only_reads_chatgpt(self):
+    def test_mixed_refresh_reads_each_plan_once_without_consent_file(self):
         self.tool("agy", AGY % (sys.executable, str(self.entered), "2100-01-01T00:00:00Z"))
         self.bind(self.state, "antigravity")
         states = json.loads(self.run_cli(b'{"plans":["chatgpt","antigravity"]}'))["states"]
         self.assertEqual(states["chatgpt"], "stored")
-        self.assertEqual(self.entered.read_text().splitlines(), ["entered"])
+        self.assertEqual(states["antigravity"], "stored")
+        self.assertEqual(self.entered.read_text().splitlines(), ["entered", "agy"])
+        self.assertFalse((self.root / ".local/state/vibe-workflow/agy-cli/enabled.json").exists())
 
     def test_both_plans_run_once_each(self):
-        from tests.runtime.test_readers import enable_agy
-        enable_agy(self.root)
         self.tool("agy", AGY % (sys.executable, str(self.entered),
                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))))
         self.bind(self.state, "antigravity")
@@ -356,8 +296,6 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertNotIn("antigravity_usage", stored)  # not even a start record
 
     def test_an_unbound_or_unsafe_state_answers_without_a_read(self):
-        from tests.runtime.test_readers import enable_agy
-        enable_agy(self.root)
         missing = self.root / "missing"
         self.assertEqual(self.run_cli(CHATGPT_ONLY, state=missing), b'{"states":{"chatgpt":"unbound"}}\n')
         self.assertEqual(self.run_cli(b'{"plans": ["antigravity"]}'), b'{"states":{"antigravity":"unbound"}}\n')
@@ -371,8 +309,6 @@ class UsageRefreshCliTest(unittest.TestCase):
         self.assertFalse(self.entered.exists())
 
     def test_the_test_home_refuses_the_read(self):
-        from tests.runtime.test_readers import enable_agy
-        enable_agy(self.root)
         self.tool("agy", AGY % (sys.executable, str(self.entered), "2100-01-01T00:00:00Z"))
         self.bind(self.state, "antigravity")
         self.env["VCW_TEST_HOME"] = str(self.root)
@@ -439,6 +375,15 @@ class GoogleLimitCliTest(unittest.TestCase):
         self.assertEqual(self.run_cli(agy_ok, "--agy-limit").stdout, b'{"state":"unbound"}\n')
         agy_bad = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="unknown")).encode()
         self.assertEqual(self.run_cli(agy_bad, "--agy-limit").stdout, b'{"state":"failed"}\n')
+
+    def test_agy_limit_accepts_the_handler_payload_shape_and_rejects_an_opencode_event_id(self):
+        # The handler sends a fresh 32-hex event_id, never the OpenCode event id ("evt_..."), which is refused.
+        handler = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="3f9c2e7a1b4d6f80a2c5e8b1d4f7a9c0", group="gemini-pro",
+                                  retry_after_seconds=90)).encode()
+        self.assertEqual(self.run_cli(handler, "--agy-limit").stdout, b'{"state":"unbound"}\n')
+        opencode = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="evt_agy_1", group="gemini-pro",
+                                   retry_after_seconds=90)).encode()
+        self.assertEqual(self.run_cli(opencode, "--agy-limit").stdout, b'{"state":"failed"}\n')
 
     def test_malformed_mark_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),

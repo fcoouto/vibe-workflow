@@ -48,6 +48,17 @@ test("procedure keeps the approval, Python-first and backup rules", async () => 
   assert.ok(!procedure.includes("npx skills add"))
 })
 
+test("workspace setup offers the optional AGY client only after confirmation and explains sign-in", async () => {
+  const [, skill] = await registered()
+  const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
+  const flat = procedure.replace(/\s+/g, " ")
+  assert.match(flat, /opencode-agy-client/)
+  assert.match(flat, /offers it only after the user confirms, then adds it at user scope/)
+  assert.match(flat, /`\/connect`/)
+  assert.match(flat, /Google login/)
+  assert.match(flat, /vibe-workflow's notices inside OpenCode/)
+})
+
 test("workspace setup sends optional project skills through project setup", async () => {
   const [, skill] = await registered()
   const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")

@@ -5,7 +5,6 @@ import math
 import os
 from pathlib import Path
 import selectors
-import stat
 import subprocess
 import sys
 import time
@@ -35,34 +34,6 @@ def _iso(value):
         return int(moment.timestamp()) if moment.tzinfo is not None else None
     except (ValueError, OverflowError, OSError):
         return None
-
-
-def enabled(environ=None):
-    """Read the same private grant as src/agy-consent.js, never the project's router state."""
-    env = os.environ if environ is None else environ
-    try:
-        root = Path(env.get('XDG_STATE_HOME') or Path(env.get('HOME', '')) / '.local/state')
-        if not root.is_absolute() or '..' in root.parts:
-            return False
-        folder = root / 'vibe-workflow'
-        for parent in (root, folder):
-            info = parent.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-                return False
-        path = folder / 'agy-cli/enabled.json'
-        if stat.S_IMODE(storage.private(path.parent, True).st_mode) != 0o700:
-            return False
-        info = storage.private(path)
-        if stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != 5:
-            return False
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            actual = os.fstat(fd)
-            return os.path.samestat(info, actual) and actual.st_nlink == 1 and os.read(fd, 7) == b'true\n'
-        finally:
-            os.close(fd)
-    except (OSError, ValueError, TypeError, RuntimeError):
-        return False
 
 
 def _command(environ):
@@ -180,16 +151,12 @@ def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
     environ = os.environ if environ is None else environ
     started = math.floor(time.time())
     try:
-        if not enabled(environ):
-            return None, {}, {}, set(), started, started
         if 'VCW_TEST_HOME' in environ:
             return False, {}, {}, set(), started, started
         command, env = command or _command(environ), _env(environ)
         guarded = [sys.executable, '-I', '-B', '-S', '-c', processes.GUARD,
                    repr(timeout + processes.STOP_GRACE), *command]
         started = math.floor(time.time())
-        if not enabled(environ):
-            return None, {}, {}, set(), started, started
         answer = _exchange(guarded, env, timeout)
         received = math.ceil(time.time())
         proven, meters, exhausted, confirmed = parse_usage(answer, started, received)
@@ -197,23 +164,6 @@ def read_usage(*, timeout=TIMEOUT, environ=None, command=None):
     except (processes.ReadError, OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
         refused = isinstance(error, processes.ReadError) and str(error) == 'agy_unavailable'
         return False if refused else None, {}, {}, set(), started, math.ceil(time.time())
-
-
-def sign_in_status(*, environ=None):
-    """Report only sign-in status, without updating account or quota state."""
-    env = os.environ if environ is None else environ
-    if not enabled(env):
-        return 'off'
-    if 'VCW_TEST_HOME' in env:
-        return 'unknown'
-    try:
-        command = _command(env)
-    except processes.ReadError:
-        return 'not_found'
-    proven, *_ = read_usage(environ=env, command=command)
-    if not enabled(env):
-        return 'off'
-    return {True: 'signed_in', False: 'signed_out', None: 'unknown'}[proven]
 
 
 def read_meters(*, timeout=TIMEOUT, environ=None, command=None):
@@ -351,7 +301,7 @@ def record_account(settings_path, held, environ, timeout, *, agy_command=None):
         key = account._digest('agy-acp', home)
         account._transition(settings_path, 'antigravity', continuity._observe(key, held))
         generation = held['observed']
-        record = dict(key=key, generation=generation, observed_at=int(time.time()), source=route.PROVIDER)
+        record = dict(key=key, generation=generation, observed_at=int(time.time()), source=route.SOURCE)
 
         def publish(part):
             if continuity._proved(part, key) != generation:
@@ -379,7 +329,7 @@ def due(settings_path, candidate, now, *, marker):
     """Whether a current Antigravity candidate needs a background `agy usage --json` read."""
     from runtime.accounts import opencode_account as account, routing_observations as observations, subscription_billing
     try:
-        if not enabled() or account.family(candidate) != 'antigravity' or candidate.get('pool') != account.POOLS['antigravity'] \
+        if account.family(candidate) != 'antigravity' or candidate.get('pool') != account.POOLS['antigravity'] \
                 or type(marker) is not str or route.group_of(candidate.get('model_id')) not in ('claude', 'gemini-pro'):
             return False
         part = account._part(observations._read(account._store(settings_path)), 'antigravity')
@@ -397,7 +347,7 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
     """Store one bounded `agy usage --json` attempt for the current proved binding."""
     from runtime.accounts import continuity, opencode_account as account, routing_observations as observations, subscription_billing
     try:
-        if not enabled(environ) or cancelled() or (deadline is not None and time.monotonic() >= deadline):
+        if cancelled() or (deadline is not None and time.monotonic() >= deadline):
             return 'failed'
         if not isinstance(settings_path, Path) or not settings_path.is_absolute():
             return 'failed'
@@ -420,7 +370,7 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                 if record is None or mismatch or not account._usage_due(usage, now, paused=paused):
                     skip.append('unbound' if record is None or mismatch else 'not_due')
                     raise ValueError('skipped')
-                if cancelled() or not enabled(environ) or (deadline is not None and time.monotonic() >= deadline):
+                if cancelled() or (deadline is not None and time.monotonic() >= deadline):
                     skip.append('failed')
                     raise ValueError('skipped')
                 bound.update(key=record['key'], generation=record['generation'], started=now, finished=None,
@@ -438,8 +388,7 @@ def refresh(settings_path, *, environ=None, command=None, paused=False, deadline
                 return 'failed'
             proven, found, exhausted, confirmed, read_started, finished = read_usage(
                 timeout=read_timeout, environ=environ, command=command)
-            # Revocation is not a failed sign-in. Keep the binding for turns still reporting quota.
-            if cancelled() or not enabled(environ):
+            if cancelled():
                 return 'failed'
 
             def publish(part):

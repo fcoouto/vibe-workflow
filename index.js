@@ -1,7 +1,6 @@
 // OpenCode V2's structural server-plugin contract; no SDK dependency is needed.
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { realpathSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
@@ -12,16 +11,16 @@ import { appendNote, registerAdvice } from "./src/advice.js"
 import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
-import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
+import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
-import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
-import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity, sameProcess, sharedBackgroundRuns, sharedLatestRuns } from "./src/agy-runs.js"
+import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
+import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
+import { createAgyLimitHandler } from "./src/agy-limit-events.js"
+import { createAgyNotes } from "./src/agy-notes.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
@@ -33,6 +32,9 @@ const MAX_PICKS = 64
 const PICK_TTL_MS = 48 * 3600 * 1000
 const MAX_STORED_PICKS = 2000
 const STORAGE_OP_TIMEOUT_MS = 5000
+// A cold start with AGY signed in but no AGY model listed yet re-lists every poll, for at most the wait.
+const AGY_POLL_MS = 2000
+const AGY_WAIT_MS = 20000
 const SIZE_GROUPS = ["short", "long"]
 const blocked = () => ({
   state: "blocked", reason: "selector_unavailable", route: null, excluded: [],
@@ -67,8 +69,7 @@ const ROUTER_NOTE =
   "reviewer or makes its own request, rated by its own facts. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
-  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
+  "Pass route.model_ref to `subagent`. " +
   "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
@@ -105,6 +106,25 @@ function boundedAnswer(answer) {
   return content
 }
 const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_models" })
+// Resolves after `ms`, or at once when the signal aborts; the timer is cleared either way.
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve() }
+    signal?.addEventListener("abort", done, { once: true })
+  })
+}
+// Resolves to the promise's value, or to undefined as soon as the signal aborts; the caller's own signal only.
+function unlessAborted(promise, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(undefined)
+    const stop = () => resolve(undefined)
+    signal?.addEventListener("abort", stop, { once: true })
+    promise.then((value) => { signal?.removeEventListener("abort", stop); resolve(value) })
+  })
+}
+const hasAgy = (rows) => rows.some((m) => m?.providerID === AGY_PROVIDER)
 const sessionHash = (sessionID) => createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
 // A route or alternative as a ref, or null when its catalog_id is missing or unusable.
 function refOf(entry) {
@@ -180,13 +200,12 @@ function offeredRefs(answer) {
 // A subagent's model as provider/model, its #effort dropped; null when there is no model.
 const refOfModel = (model) => typeof model === "string" ? model.split("#")[0] || null : null
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
-// Picks on `agy-acp` carry `runner: "agy_subagent"` so callers dispatch them through the local `agy acp` tool.
 const modelRef = (pick) => {
   if (!pick || typeof pick !== "object") return pick
   const { provider, model, effort } = pick
   if (typeof provider !== "string" || !provider || typeof model !== "string" || !model) return pick
   const variant = typeof effort === "string" && effort ? `#${effort}` : ""
-  return { ...pick, model_ref: `${provider}/${model}${variant}`, ...(provider === AGY_PROVIDER && { runner: AGY_RUNNER }) }
+  return { ...pick, model_ref: `${provider}/${model}${variant}` }
 }
 function withModelRef(answer) {
   return { ...answer, ...(answer.route !== undefined && { route: modelRef(answer.route) }),
@@ -239,93 +258,11 @@ const definitions = "One request per delegated task unless quota exhaustion or e
   "an exact plan stays at level 1 unless cross-system; its reviews carry the risk. To review a design or plan, use " +
   "work_kind planning. To review a diff, give the risk and files of the work reviewed, spec exact if it was built from " +
   "an exact plan, otherwise prose."
-const agySubagentInput = {
-  type: "object", additionalProperties: false, required: [],
-  properties: {
-    prompt: { type: "string", minLength: 1, maxLength: 65536, description: "Self-contained task brief for the subagent." },
-    description: { type: "string", maxLength: 100, description: "Short public task label for chat notices. Omit on follow-up to reuse it. Never include private details." },
-    model: { type: "string", description: "Model ref from Smart Router or Council (agy-acp/<model>#<effort>)." },
-    effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Thinking level when the model ref omits it." },
-    read_only: { type: "boolean", description: "True selects OpenCode Explore and AGY sandboxed plan mode for reviews, exploration, and Council seats. Explore may allow shell commands that write files. AGY controls automatic workspace reads." },
-    cwd: { type: "string", description: "Absolute working directory within this session's directory; defaults to the session directory." },
-    session_id: { type: "string", description: "Optional session_id from a previous agy_subagent call to resume that session." },
-    cancel: { type: "boolean", description: "True with session_id stops that run. Its result is not delivered." },
-  },
-}
-const agySubagentDescription = "Run a delegated subagent through the local Antigravity CLI (`agy acp`). " +
-  "Use for Smart Router or Council picks with runner `agy_subagent` (provider `agy-acp`). " +
-  "Set `read_only: true` for reviews, exploration, and Council seats. Pass `session_id` to resume an earlier run. " +
-  "The call returns at once with `session_id`; the result arrives later as a <background-result kind=\"subagent\"> message. " +
-  "Pass `session_id` with `cancel: true` to stop a run."
-const { prompt, model, effort, read_only, cwd, description: label } = agySubagentInput.properties
-const agyTaskInput = {
-  ...agySubagentInput, required: ["agent", "description", "prompt", "model"],
-  properties: {
-    prompt, model: { ...model, minLength: 1 }, effort, read_only, cwd,
-    agent: { type: "string", enum: ["Vibe"] },
-    description: { ...label, minLength: 1, description: "Short public task label on one line. Use single spaces. Never include private details." },
-    sessionID: { type: "string", minLength: 1, description: "Latest sessionID returned by this Vibe task. Omit for a new task." },
-  },
-}
-
-// The started answer names the way back: the result arrives as a message, and cancel stops the run.
-const BACKGROUND_NOTE = "The subagent is working in the background. You will receive a <background-result kind=\"subagent\"> " +
-  "message when it finishes. Cancel it with agy_subagent { session_id, cancel: true }."
-// Sent to a recovered turn: the continuation of an interrupted one, and the repeat of an answer that was not delivered.
-const CONTINUE_PROMPT = "OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."
-const REPEAT_PROMPT = "Your final answer was not delivered. Repeat your final answer exactly. Do no other work."
-// The directory a run works in: a requested one as its real path (the launch already checked it), else the session's.
-// The permission source a recovered request is asked with: the tool type and only the string identifiers the launch saved.
-function savedSource(saved) {
-  if (!saved || typeof saved !== "object") return undefined
-  const source = { type: "tool" }
-  for (const key of ["messageID", "id"]) if (typeof saved[key] === "string") source[key] = saved[key]
-  return source
-}
-function launchCwd(request, dir) {
-  if (typeof request?.cwd !== "string" || !request.cwd) return dir
-  try { return realpathSync(request.cwd) } catch { return dir }
-}
-// OpenCode 2.6.0's default `experimental.subagent_depth`. Plugins cannot read a configured override.
-const SUBAGENT_DEPTH = 2
-// Whether another generation of children would exceed the depth, as native `subagent` decides (SubagentDepth.reached).
-// An ancestor that cannot be read throws, so the caller refuses the launch as native `subagent` does.
-async function depthReached(ctx, session) {
-  let current = session
-  for (let depth = 0; depth < SUBAGENT_DEPTH; depth++) {
-    if (typeof current?.parentID !== "string" || !current.parentID) return false
-    current = await ctx.session.get({ sessionID: current.parentID })
-    if (!current) return false
-  }
-  return true
-}
-
-// Inspect only which targets to ask about. OpenCode decides the effect and rule precedence.
-async function launchTargets(ctx, agent, session, role) {
-  const both = [role, AGY_RUNNER]
-  if (!agent || !ctx.agent?.get) return both
-  const matches = (pattern, target) => {
-    if (typeof pattern !== "string") return true
-    const glob = pattern.replace(/ \*$/, "").replace(/\*+/g, "*")
-    return /^[a-z_?*]+$/.test(glob) && new RegExp(`^${glob.replaceAll("*", ".*").replaceAll("?", ".")}$`).test(target)
-  }
-  try {
-    const response = await ctx.agent.get({ agentID: agent })
-    const rules = (response?.data ?? response)?.permissions
-    if (!Array.isArray(rules)) return both
-    for (const rule of [...rules, ...(session.permissions ?? [])]) {
-      if (rule.resource !== "*" && matches(rule.action, "subagent") && matches(rule.resource, AGY_RUNNER)) return both
-    }
-    return [role]
-  } catch { return both }
-}
-
 const description = "When Smart Router is on, call smart_router_select before ordinary delegation and wait for its result. " +
   "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
   "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
-  Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " For runner `agy_subagent` use direct `task` (agent: Vibe) only if its description identifies Vibe Workflow, else `agy_subagent`; otherwise use `subagent`."
+  Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions
 
 export default {
   id: "vibe-workflow",
@@ -441,66 +378,34 @@ export default {
     }
     // Subagent links and ready marks for the rating reminder; memory only.
     const reminder = createRatingReminder({ open: openPick })
-    const agentSessions = await createAgentSessions(ctx)
-    // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
-    // link one when it completes afterwards.
-    // Turns this process runs and has not finished, by AGY session ID, shared by every plugin instance in the process.
-    const background = sharedBackgroundRuns()
-    // Launches still in setup, before a session ID exists; a deleted parent cancels them as well.
-    const launching = new Set()
-    // The delivery ID of each session's newest turn. Only that turn owns the session's durable record and reminder.
-    // Shared per process, so a reloaded instance's older turn never owns a newer turn's record.
-    const latestRun = sharedLatestRuns()
-    const runs = createAgyRuns({ dir: join(state, "agy-runs") })
+    const agy = createAgyClient(ctx)
+    async function agyState() { return agy.status() }
+    async function agyAvailable() { return (await agyState()).state === "available" }
     // The open picks a run's model may be linked to, oldest first, as the rating reminder reads them.
     const candidatesFor = (sessionID, ref) => ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
       .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
       .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
         voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
-    // Stops a run this process runs, or removes a stored run that no process runs here. Only the caller's own runs count.
-    const cancelRun = (request, sessionID) => {
-      const sessionId = typeof request.session_id === "string" ? request.session_id.trim() : ""
-      const invalid = { status: "error", error: "invalid_session" }
-      if (!sessionId) return invalid
-      const running = background.get(sessionId)
-      if (running) {
-        if (running.parent !== sessionID) return invalid
-        background.delete(sessionId)
-        running.cancelled = true
-        running.controller.abort()
-        running.drop()
-        return { status: "cancelled", session_id: sessionId }
+    // Notes for agy-client sessions: the primary-checkout note (editNote, defined below) when the session may edit, and
+    // the Creative Tim foundation when it is on. Both are read only when a prompt arrives, after setup defines them.
+    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit }) => {
+      const notes = []
+      if (canEdit) {
+        const note = await editNote.note(sessionID)
+        if (note) notes.push(note)
       }
-      const stored = runs.list().find((record) => record.sessionId === sessionId && record.parent === sessionID)
-      if (!stored) return invalid
-      // Another live OpenCode process runs this turn: its record is left to that process.
-      if (stored.owner.pid !== process.pid && ownerAlive(stored.owner)) {
-        return { status: "error", error: "agy_run_elsewhere", session_id: sessionId }
-      }
-      runs.remove(sessionId)
-      return { status: "cancelled", session_id: sessionId }
-    }
-    // A deleted parent's running turns are cancelled and its records removed: nothing is delivered to it.
-    const forgetRuns = (sessionID) => {
-      for (const launch of launching) if (launch.parent === sessionID) launch.controller.abort()
-      for (const [sessionId, entry] of background) {
-        if (entry.parent !== sessionID) continue
-        background.delete(sessionId)
-        entry.cancelled = true
-        entry.controller.abort()
-        entry.drop()
-      }
-      for (const record of runs.list()) if (record.parent === sessionID) runs.remove(record.sessionId)
-    }
+      try { if (await creativeTimOn()) notes.push(CREATIVE_TIM_FOUNDATION) } catch {}
+      return notes
+    } })
+    // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
+    // link one when it completes afterwards.
     const forgetSession = (sessionID) => {
       for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
       dispatchNotes.forget(sessionID)
       reminder.forgetSession(sessionID)
-      agentSessions.forget(sessionID)
-      forgetRuns(sessionID)
+      agyNotes.forget(sessionID)
     }
     let closed = false
-    let agyCalls = 0
     const project = createProjectSettings(directory)
     // The only read of Smart Router's setting: observing off forgets picks here, so no path can skip it.
     const inspectRouter = async () => {
@@ -527,61 +432,103 @@ export default {
     // Only an ordinary pick's list of known plans starts it, as one child for all of them; the pick never waits,
     // and the read's state is not used.
     let readingUsage = false
-    function usageLater(wanted, signal) {
+    async function usageLater(wanted, signal) {
       if (!Array.isArray(wanted) || readingUsage || closed || signal?.aborted) return
-      const plans = ["antigravity", "chatgpt"].filter((name) => wanted.includes(name) &&
-        (name !== "antigravity" || agyEnabled()))
-      if (!plans.length) return
+      const candidates = ["antigravity", "chatgpt"].filter((name) => wanted.includes(name))
+      if (!candidates.length) return
       readingUsage = true
-      runRouter({ plans }, { directory, stateDir: state, operation: "usage_refresh" })
-        .catch(() => {}).finally(() => { readingUsage = false })
+      try {
+        const plans = candidates.includes("antigravity") && !(await agyAvailable())
+          ? candidates.filter((name) => name !== "antigravity") : candidates
+        if (!plans.length || closed || signal?.aborted) return
+        await runRouter({ plans }, { directory, stateDir: state, operation: "usage_refresh" })
+      } catch {} finally { readingUsage = false }
     }
     // Host fields are coerced, not trusted: one odd model must not fail the whole request.
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
-    const testOptions = Object.hasOwn(process.env, "VCW_TEST_HOME") ? ctx.options : null
-    await registerAgyCommand(ctx)
-    const agyModels = createAgyModels({ command: testOptions?.agy_models_command })
-    async function models() {
-      const host = (async () => {
-        if (!ctx.model) return []
+    // The cold-start wait of this instance: AGY available but no agy-client model listed, re-read every AGY_POLL_MS.
+    // Its polls are budgeted across every run of the wait: AGY_WAIT_MS / AGY_POLL_MS polls in all, or no poll at all once
+    // models appear. Picks waiting at the same time share one run, which no single caller's signal controls: a caller
+    // leaves its own wait through unlessAborted, and the run stops only when the plugin unloads or its last waiter leaves.
+    // A run stopped that way spends only the polls it started, so a later pick waits for the rest of the budget.
+    const COLD_POLLS = AGY_WAIT_MS / AGY_POLL_MS
+    let coldRun = null // AbortController that stops the running shared wait
+    let coldStart = null // promise of the running shared wait, or null
+    let coldStartEnded = false // the budget is spent, or models appeared
+    let coldPolls = 0
+    let coldWaiters = 0
+    function startColdRun(read) {
+      const run = new AbortController()
+      coldRun = run
+      coldStart = (async () => {
+        let list = null
         try {
-          // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
+          while (coldPolls < COLD_POLLS && !closed && !run.signal.aborted) {
+            coldPolls += 1
+            await pause(AGY_POLL_MS, run.signal)
+            if (closed || run.signal.aborted) break
+            list = await read()
+            if (hasAgy(list)) { coldStartEnded = true; break }
+          }
+        } catch { list = null } finally {
+          coldStart = null
+          if (coldPolls >= COLD_POLLS) coldStartEnded = true
+        }
+        return list
+      })()
+    }
+    // Joins the running shared wait, or starts it; resolves to its newest list, or undefined when this caller's signal aborts.
+    async function awaitCold(read, signal) {
+      coldWaiters += 1
+      if (!coldStart) startColdRun(read)
+      try {
+        return await unlessAborted(coldStart, signal)
+      } finally {
+        coldWaiters -= 1
+        if (coldWaiters === 0) coldRun?.abort()
+      }
+    }
+    // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
+    // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
+    async function models({ signal, wait = true } = {}) {
+      if (!ctx.model) return []
+      try {
+        // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
+        const read = async () => {
           const raw = await ctx.model.list()
-          const list = Array.isArray(raw) ? raw : raw?.data
-          return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-            && m.providerID !== AGY_PROVIDER && text(m.id) && !m.id.includes("#")
-            && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
-            model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
-            variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
-              .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
-            // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
-            context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
-              : Math.floor(m.time.released / 1000) }))
-        } catch { return [] }
-      })()
-      const localAgy = (async () => {
-        try {
-          const list = await agyModels.list()
-          return list.filter((m) => text(m.id) && routable(m.provider, m.id))
-        } catch { return [] }
-      })()
-      const [fromHost, fromAgy] = await Promise.all([host, localAgy])
-      if (fromAgy.length && !agyEnabled()) return fromHost
-      return [...fromHost, ...fromAgy].slice(0, 512)
+          return Array.isArray(raw) ? raw : raw?.data
+        }
+        let list = await read()
+        const agyOn = await agyAvailable()
+        if (agyOn && wait && !closed && !coldStartEnded && !signal?.aborted && !hasAgy(list)) {
+          const waited = await awaitCold(read, signal)
+          if (waited) list = waited
+        }
+        return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
+          && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
+          && text(m.id) && !m.id.includes("#")
+          && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+          model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
+          variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
+            .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
+          // The host's release time is in milliseconds; OpenRouter's, used beside it, is in seconds.
+          context: amount(m.limit?.context), released: amount(m.time?.released) === null ? null
+            : Math.floor(m.time.released / 1000) }))
+      } catch { return [] }
     }
     async function runRouter(request, { directory, stateDir, signal, operation, allowFetch }) {
       const setup = operation === "check_setup", council = operation === "council", pick = operation === "council_pick"
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
       const googleMark = operation === "google_limit", googleClear = operation === "google_limit_clear"
-      const agyLimit = operation === "agy_limit", agySignIn = operation === "agy_sign_in"
-      const fallback = () => agySignIn ? { state: "unknown" } : council || pick || rate || claude || usage || agyLimit ?
+      const agyLimit = operation === "agy_limit"
+      const fallback = () => council || pick || rate || claude || usage || agyLimit ?
         { state: "failed" } : setup ? { state: "setup_needed", reason: "selector_unavailable" } : blocked()
       let raw
       try { raw = setup ? "" : JSON.stringify(request) } catch { return fallback() }
-      if ((closed && !(agyLimit && agyCalls)) || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
+      if (closed || signal?.aborted || typeof directory !== "string" || !isAbsolute(directory)
         || typeof stateDir !== "string" || !isAbsolute(stateDir) || typeof raw !== "string"
         || Buffer.byteLength(raw) > MAX_BYTES) return fallback()
       return new Promise((resolve) => {
@@ -603,18 +550,15 @@ export default {
           if (googleMark) args.push("--google-limit")
           if (googleClear) args.push("--google-limit-clear")
           if (agyLimit) args.push("--agy-limit")
-          if (agySignIn) args.push("--agy-sign-in")
           if (council) args.push("--council-roster")
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
           if (usage) args.push("--usage-refresh")
-          child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"],
-            ...(agySignIn && { env: { ...cleanEnv(), XDG_STATE_HOME: process.env.XDG_STATE_HOME,
-              VCW_TEST_HOME: process.env.VCW_TEST_HOME } }) })
+          child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"] })
         } catch { resolve(fallback()); return }
-        if (!agyLimit) active.add(stop)
+        active.add(stop)
         signal?.addEventListener("abort", stop, { once: true })
-        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit || agySignIn ? 10000
+        timer = setTimeout(stop, refresh || claude || usage ? 15000 : mark || rate || googleMark || googleClear || agyLimit ? 10000
           : setup ? (allowFetch ? 10000 : 5000) : 60000)
         child.stdin.on("error", stop)
         child.stdout.on("data", (chunk) => {
@@ -632,10 +576,6 @@ export default {
             if (failed || code !== 0) throw Error()
             if (refresh || mark || claude || usage || googleMark || googleClear || agyLimit) return resolve(null)
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-            if (agySignIn) {
-              if (!["off", "not_found", "signed_in", "signed_out", "unknown"].includes(value?.state)) throw Error()
-              return resolve({ state: value.state })
-            }
             if (setup) {
               if (value.state === "ready" && value.reason === null) return resolve({ state: "ready", reason: null })
               if (value.state !== "setup_needed" || !["scores_unavailable", "selector_unavailable"].includes(value.reason)) throw Error()
@@ -685,6 +625,10 @@ export default {
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
       enabled: async () => (await inspectRouter()).state === "on",
       probe: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "claude_limit" }) })
+    // agy-client quota errors, marked in the AGY cooldown; the same stop signal as the probe above.
+    const agyLimit = createAgyLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
+      enabled: async () => (await inspectRouter()).state === "on" && await agyAvailable(),
+      mark: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "agy_limit" }) })
     // Google AI plan pauses and recoveries; the worker's stop signal is the handler's own.
     const googleLimit = createGoogleLimitHandler({ stateDir: state, enabled: async () => (await inspectRouter()).state === "on",
       run: (operation, payload, signal) => runRouter(payload, { directory, stateDir: state, signal, operation }) })
@@ -694,6 +638,7 @@ export default {
         const error = event?.data?.error ?? event?.error ?? event?.properties?.error
         if (error?.type === "provider.chatgpt-limit") markLimit()
         claudeLimit(event)
+        agyLimit(event)
       }
     })().catch(() => {})
     // The fresh-dispatch note for a model, or null: only while Smart Router is on, and only once per model per session.
@@ -756,7 +701,7 @@ export default {
         }
         const { models: _ignored, ...own } = request ?? {}
         const included = own.constraints?.included_models
-        const list = await models()
+        const list = await models({ signal })
         let answer = noModels()
         if (!list.length) {
           // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
@@ -777,13 +722,20 @@ export default {
             { directory, stateDir: state, signal, operation: "select" })
           answer = rest
           refreshLater(refresh)
-          usageLater(usageRefresh, signal)
+          void usageLater(usageRefresh, signal)
         }
         const after = answer.state === "selected" ? await inspectRouter() : null
-        if (answer.route?.provider === AGY_PROVIDER && !agyEnabled()) answer = noModels()
-        if (Array.isArray(answer.alternatives) && answer.alternatives.some(r => r?.provider === AGY_PROVIDER) && !agyEnabled()) {
-          answer.alternatives = answer.alternatives.filter(r => r?.provider !== AGY_PROVIDER)
+        const hasAgyRoute = answer.route?.provider === AGY_PROVIDER
+        const hasAgyAlt = Array.isArray(answer.alternatives) && answer.alternatives.some((r) => r?.provider === AGY_PROVIDER)
+        const namedAgy = Array.isArray(included) && included.some((name) => typeof name === "string" && name.startsWith(`${AGY_PROVIDER}/`))
+        const agyStatus = hasAgyRoute || hasAgyAlt || namedAgy ? (await agyState()).state : "available"
+        if ((hasAgyRoute || hasAgyAlt) && agyStatus !== "available") {
+          if (hasAgyRoute) answer = noModels()
+          else answer.alternatives = answer.alternatives.filter((r) => r?.provider !== AGY_PROVIDER)
         }
+        // A named AGY model with AGY off cannot be selected: the answer names the AGY state instead of "no model".
+        const agyNamedOff = namedAgy && agyStatus !== "available" && answer.state !== "selected" ? agyStatus : null
+        if (agyNamedOff !== null) answer = { ...noModels(), reason: `agy_${agyNamedOff}` }
         let notice = null
         const identified = typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256
         const belowLevel = answer.state === "selected" && answer.below_level === true && Number.isSafeInteger(answer.level)
@@ -791,7 +743,8 @@ export default {
         const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
         if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
         if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
-          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis) : failureAdvice(answer)
+          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis)
+            : agyNamedOff !== null ? [`agy_${agyNamedOff}`, AGY_NOTICES[agyNamedOff]] : failureAdvice(answer)
           const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
           if (!seen.has(cause)) notice = message
           if (identified) {
@@ -800,6 +753,10 @@ export default {
             notices.set(sessionID, seen)
             if (notices.size > MAX_NOTICE_SESSIONS) notices.delete(notices.keys().next().value)
           }
+        }
+        if (notice === null && !closed && !signal?.aborted && hasOldConsent() &&
+            (await agyState()).state === "missing" && missingNoticeOnce()) {
+          notice = AGY_NOTICES.missing
         }
         // Every selected answer gets a pick_id; one made in this session, while Smart Router stays on, is remembered
         // even when it is not rateable, so its card can say why it is ignored.
@@ -870,7 +827,7 @@ export default {
       if (rater?.providerID === ref.provider && rater.id === ref.model) return refused("self_rating")
       let rater_entry = null
       if (rater) {
-        const found = (await models()).find((m) => m.provider === rater.providerID && m.id === rater.id)
+        const found = (await models({ wait: false })).find((m) => m.provider === rater.providerID && m.id === rater.id)
         if (found) { const { name: _name, ...entry } = found; rater_entry = entry }
       }
       // Turning the router off while the lookups ran forgot the pick; a card for it must not be written.
@@ -920,200 +877,6 @@ export default {
     const securityReview = createProjectSettings(directory, "security_review", { atProject: true })
     const creativeTim = createProjectSettings(directory, "creative_tim_ui", { atProject: true })
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
-    const agySubagent = createAgySubagent({
-      command: testOptions?.agy_acp_command,
-      sessionMaps: sharedAgySessionMaps(),
-      permission: async ({ toolCall, directory, cwd, assert, active }) => {
-        const worktree = ctx.location.directory === directory ? ctx.location.project?.directory : undefined
-        const inspect = () => hostChecks(toolCall, directory, cwd, worktree)
-        const decision = inspect()
-        if (decision.error) return decision.error
-        for (const check of decision.checks) {
-          if (!active()) return false
-          await assert(check)
-        }
-        return JSON.stringify(inspect()) === JSON.stringify(decision) || "agy_permission_changed"
-      },
-      onQuotaError: async ({ group, retry_after_seconds }) => {
-        if (!agyCalls || (await inspectRouter()).state !== "on") return
-        if (group === "claude" || group === "gemini-pro") {
-          await runRouter({ observed_at_ms: Date.now(), event_id: randomBytes(16).toString("hex"), group, retry_after_seconds },
-            { directory, stateDir: state, operation: "agy_limit" }).catch(() => {})
-        }
-      },
-      primaryNote: async (_sessionID, cwd) => {
-        const gw = await gitWorkflow.inspect()
-        if (gw?.state !== "on" || typeof gw.project !== "string") return null
-        const info = await defaultCheckout(cwd)
-        return info?.top === gw.project ? primaryCheckoutNote(gw.project, { subagent: true }) : null
-      },
-      creativeTimNote: async () => (await creativeTimOn()) ? CREATIVE_TIM_FOUNDATION : null,
-    })
-    let agyRetiring = false
-    const retireAgy = () => {
-      if (!closed || agyCalls || agyRetiring) return
-      agyRetiring = true
-      void agySubagent.drain().finally(() => {
-        agentSessions.close()
-        agyModels.clear()
-      }).catch(() => {})
-    }
-    const releaseAgyCall = () => {
-      agyCalls--
-      retireAgy()
-    }
-    // Delivers a finished background turn, launched or recovered, under its delivery ID, then clears its record. A turn its
-    // parent cancelled or deleted delivers nothing. A later turn on the session owns the record and reminder, so this one
-    // leaves them alone. Never rejects.
-    async function settleRun(run, { answer, error }) {
-      const { entry, sessionId, deliveryID, parent, session, label, modelRef, offer } = run
-      const owns = () => latestRun.get(sessionId) === deliveryID
-      try {
-        if (entry.cancelled) return
-        const result = answer ?? { status: "error", error: "agy_acp_failed", session_id: sessionId, model_ref: modelRef }
-        // Only a finished answer is marked: an error stays running, so a failed delivery continues the turn next start.
-        if (owns() && result?.status === "completed") try { runs.mark(sessionId, "delivering") } catch {}
-        // The entry stays registered during the handoff, so a cancel that lands in it still reaches this turn.
-        const delivered = await agentSessions.deliver({ parent: { ...session, id: parent }, label, deliveryID, sessionId,
-          answer: result, model: agyModels.snapshotModel(result.model_ref), offer, cancelled: () => entry.cancelled })
-        if (!delivered || !owns()) return
-        runs.remove(sessionId)
-        reminder.finished(`agy:${sessionId}`)
-      } catch {} finally {
-        if (background.get(sessionId) === entry) background.delete(sessionId)
-        if (owns()) latestRun.delete(sessionId)
-      }
-    }
-    const reloadingAgy = { status: "error", error: "agy_plugin_reloading" }
-    await ctx.tool.transform(editor => {
-      const executeAgy = nativeLaunch => async (request, context = {}) => {
-        const reject = answer => {
-          // A direct call rejected before dispatch must not leave a successful Started row.
-          if (nativeLaunch) {
-            const { status, error, hint, model_ref, work_started, stop_reason } = answer
-            throw new Error(JSON.stringify({ status, error, hint, model_ref, work_started, stop_reason }))
-          }
-          return { content: JSON.stringify(answer) }
-        }
-        if (closed) return reject(reloadingAgy)
-        if (!request || typeof request !== "object") return reject({ status: "error", error: "invalid_request" })
-        // Desktop uses the raw input for the launch, so it must match the public outcome label.
-        if (nativeLaunch && (request?.agent !== "Vibe" || "session_id" in request ||
-            typeof request.model !== "string" || !request.model.trim() ||
-            !request.description || request.description !== agyLabel(request.description) ||
-            (request.sessionID !== undefined && (typeof request.sessionID !== "string" || !request.sessionID.trim())))) {
-          return reject({ status: "error", error: "invalid_request" })
-        }
-        const { sessionID, agent, messageID, id, signal } = context
-        if (typeof sessionID !== "string" || !sessionID) {
-          return reject({ status: "error", error: "agy_permission_unavailable" })
-        }
-        // Stopping a run needs no launch checks: native `cancel` needs none of them either.
-        if (!nativeLaunch && request.cancel === true) return reject(cancelRun(request, sessionID))
-        if (!agyEnabled()) return reject(agyDisabled())
-        if (typeof ctx.permission?.assert !== "function") {
-          return reject({ status: "error", error: "agy_permission_unavailable" })
-        }
-        let session
-        try { session = await ctx.session.get({ sessionID }) } catch {}
-        if (closed) return reject(reloadingAgy)
-        const dir = session?.location?.directory
-        if (typeof dir !== "string" || !isAbsolute(dir)) {
-          return reject({ status: "error", error: "invalid_session" })
-        }
-        let deep
-        try { deep = await depthReached(ctx, session) } catch {
-          return reject(closed ? reloadingAgy : { status: "error", error: "invalid_session" })
-        }
-        if (deep) return reject({ status: "error", error: "agy_depth_limit" })
-        if (closed) return reject(reloadingAgy)
-        const role = request.read_only === true ? "explore" : "general"
-        const ownerScope = JSON.stringify([session.projectID ?? null, dir, session.location.workspaceID ?? null])
-        const source = { type: "tool", messageID, id }
-        const resources = await launchTargets(ctx, agent, session, role)
-        if (closed) return reject(reloadingAgy)
-        if (!agyEnabled()) return reject(agyDisabled())
-        await ctx.permission.assert({ sessionID, agent, source, action: "subagent", resources, save: [role] })
-        if (closed) return reject(reloadingAgy)
-        // The parent can be deleted while the permission is being asked; then nothing starts.
-        if (agentSessions.isForgotten(sessionID)) return reject({ status: "error", error: "invalid_session" })
-        const assert = (check) => ctx.permission.assert({ sessionID, agent: role, source, ...check })
-        let label, resumed, link, startedAt
-        const onDispatch = (isResumed, dispatchLabel, linkChild) => {
-          resumed = isResumed
-          label = dispatchLabel
-          link = linkChild
-          startedAt = Date.now()
-          agentSessions.start({ parent: { ...session, id: sessionID }, role, label, resumed, nativeLaunch, prompt: request.prompt })
-        }
-        // The tool's signal stops the launch only until the prompt is sent; a started run belongs to the background.
-        const controller = new AbortController()
-        const stopLaunch = () => controller.abort(signal?.reason)
-        signal?.addEventListener("abort", stopLaunch, { once: true })
-        if (signal?.aborted) controller.abort(signal.reason)
-        const unlinkLaunch = () => signal?.removeEventListener("abort", stopLaunch)
-        const deliveryID = newMessageID()
-        let begin
-        const begun = new Promise(resolve => { begin = resolve })
-        agyCalls++
-        const launch = { parent: sessionID, controller }
-        launching.add(launch)
-        const ended = agySubagent.run(request, { signal: controller.signal, sessionID, directory: dir, ownerScope, assert, onDispatch,
-          // The tool's signal stops nothing once the turn has started, even before this promise's continuation runs.
-          onStarted: info => { unlinkLaunch(); begin({ info }) }, nativeLaunch, childID: nativeLaunch ? request.sessionID : undefined,
-          beginEvidence: cwd => titles.beginRun?.({ sessionID, cwd, readOnly: role === "explore" }) })
-          .then(answer => ({ answer }), error => ({ error }))
-        const first = await Promise.race([begun, ended]).finally(() => launching.delete(launch))
-        if (!first.info) {
-          // Failed before the prompt was sent, or cancelled first: nothing runs in the background.
-          unlinkLaunch()
-          releaseAgyCall()
-          if (first.error) throw first.error
-          return reject(first.answer)
-        }
-        const { sessionId, modelRef, worker } = first.info
-        unlinkLaunch()
-        const entry = { controller, parent: sessionID, cancelled: false, drop: () => runs.remove(sessionId) }
-        background.set(sessionId, entry)
-        // The parent was deleted during setup: the turn is cancelled, and it records and reminds nothing.
-        const deleted = agentSessions.isForgotten(sessionID)
-        if (deleted) {
-          entry.cancelled = true
-          controller.abort()
-        } else {
-          latestRun.set(sessionId, deliveryID)
-          try {
-            runs.save({ created: startedAt, state: "running", location: ctx.location.directory, parent: sessionID, ownerScope,
-              cwd: launchCwd(request, dir), readOnly: role === "explore", role, sessionId, modelRef, label, nativeLaunch,
-              deliveryID, source, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } })
-          } catch {}
-          const ref = typeof modelRef === "string" ? modelRef.split("#")[0] : null
-          reminder.dispatched(sessionID, ref, `agy:${sessionId}`, candidatesFor(sessionID, ref), resumed)
-        }
-        // Delivery and cleanup run after the launch has returned, through the same path as a recovered turn.
-        const complete = outcome => settleRun({ entry, sessionId, deliveryID, parent: sessionID, session, label, modelRef,
-          offer: { role, prompt: request.prompt, started: startedAt, link: nativeLaunch ? link : undefined } }, outcome)
-          .finally(releaseAgyCall)
-        void ended.then(complete)
-        if (deleted) return reject({ status: "cancelled", session_id: sessionId, model_ref: modelRef })
-        // A fresh launch whose model no pick offered gets the note inside the JSON's note string, so the content stays JSON.
-        const dispatchNote = resumed ? null : await freshNote(sessionID, refOfModel(modelRef))
-        const launched = { status: "started", session_id: sessionId, model_ref: modelRef,
-          note: dispatchNote ? `${BACKGROUND_NOTE} ${dispatchNote}` : BACKGROUND_NOTE }
-        return nativeLaunch ? { content: JSON.stringify(launched), metadata: { runner: AGY_RUNNER } }
-          : { content: JSON.stringify(launched) }
-      }
-      editor.add({ name: AGY_RUNNER, description: agySubagentDescription, input: agySubagentInput, execute: executeAgy(false) })
-      if (typeof editor.get !== "function" || editor.get("task")) return
-      editor.add({
-        name: "task", options: { codemode: false }, input: agyTaskInput, execute: executeAgy(true),
-        description: "Vibe Workflow's direct task for runner `agy_subagent` only. Use agent Vibe and the selected AGY model. " +
-          "Set read_only: true for reviews, exploration and Council. Resume with the latest sessionID and same read_only and cwd. " +
-          "If only session_id was returned, resume with agy_subagent instead. " +
-          "The call returns at once; the result arrives later as a <background-result kind=\"subagent\"> message. " +
-          "Cancel it with agy_subagent { session_id, cancel: true }.",
-      })
-    })
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
@@ -1156,12 +919,11 @@ export default {
     () => titles.registered ? { state: "ready", reason: null } : { state: "setup_needed", reason: "events_unavailable" },
     () => gitWorkflow.inspect(),
     checkSecurityPartners,
-     securityGate,
-     (signal) => runRouter({}, { directory: "/", stateDir: "/", signal, operation: "agy_sign_in" }))
+    securityGate)
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
-    await registerCouncil(ctx, { roster: createRoster({ models, routable,
+    await registerCouncil(ctx, { roster: createRoster({ models, routable, agyAvailable,
       check: async (entries, signal) => {
         await googleLimit.settle(signal)
         return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })
@@ -1232,6 +994,12 @@ export default {
         }
       } catch {}
     })
+    // agy-client clears input.system in its own context hook, so AGY sessions get their notes through the session's
+    // instruction entry, written on each prompt. Other sessions keep the context hook above.
+    // A host without this hook keeps the plugin loaded; only the AGY notes on each prompt are lost.
+    try {
+      await ctx.session.hook("prompt", agyNotes.onPrompt)
+    } catch {}
     // HTTP transport fallback; the websocket transport only reports through the event above.
     await ctx.session.hook("http.response", async (event) => {
       const provider = event?.providerID ?? event?.model?.providerID
@@ -1261,104 +1029,18 @@ export default {
     await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })
     // The startup prune is queued behind any storage call; setup never waits for it.
     enqueue((op) => pruneStoredPicks(op, writes))
-    // Continues the turns an earlier process left running, one claimed record at a time, after setup. A claimed record
-    // is registered at once, so a cancel or a deleted parent reaches it while it waits its turn.
-    async function recoverRuns() {
-      // Yields a macrotask, so the folder reads and owner checks run after setup's caller has had its turn, and an
-      // unload right after setup returns is seen before any record is claimed.
-      await new Promise(resolve => setImmediate(resolve))
+    // One-time notice for any open 0.27.0 AGY run records in this location, run after setup yields.
+    void (async () => {
+      await new Promise((resolve) => setImmediate(resolve))
       if (closed) return
-      const waiting = []
-      for (const record of await runs.orphans(directory)) {
-        if (background.has(record.sessionId)) continue
-        const entry = { controller: new AbortController(), parent: record.parent, cancelled: false,
-          drop: () => runs.remove(record.sessionId) }
-        background.set(record.sessionId, entry)
-        waiting.push({ record, entry })
-      }
-      const release = ({ record, entry }) => {
-        if (background.get(record.sessionId) === entry) background.delete(record.sessionId)
-      }
-      for (const [index, item] of waiting.entries()) {
-        // A closing plugin hands the rest back to their dead owner, so the next start continues them.
-        if (closed) {
-          for (const left of waiting.slice(index)) {
-            release(left)
-            if (!left.entry.cancelled) try { runs.release(left.record.sessionId) } catch {}
-          }
-          break
-        }
-        agyCalls++
-        try {
-          await recoverRun(item.record, item.entry)
-        } catch {} finally {
-          release(item)
-          releaseAgyCall()
-        }
-      }
-    }
-    // One claimed record: its parent must still exist in the same scope. Its old worker stops, then the turn continues,
-    // or its final answer repeats, under the record's own role and permission source.
-    async function recoverRun(record, entry) {
-      const { sessionId, parent } = record
-      const label = record.label === undefined ? undefined : agyLabel(record.label)
-      let session = null
-      try { session = await ctx.session.get({ sessionID: parent }) } catch {}
-      // A cancel or a deleted parent already removed the record. A closing plugin hands an unstarted record back to its
-      // dead owner, so the next start claims it.
-      if (entry.cancelled) return
-      if (closed) return void runs.release(sessionId)
-      // A launch or resume registered its own run for this session while the lookup ran: that run keeps its entry and record.
-      if (background.get(sessionId) !== entry) return
-      const scope = session ? JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
-        session.location?.workspaceID ?? null]) : null
-      if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
-      // A newer turn of this process owns the session's record and reminder: this recovery leaves them and gives its claim back.
-      if (latestRun.has(sessionId)) return void runs.release(sessionId)
-      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label, modelRef: record.modelRef }
-      // Nothing else owns the session here (checked above, with no await since), so this recovery owns its delivery.
-      if (!agyEnabled()) { latestRun.set(sessionId, record.deliveryID); return settleRun(run, { answer: agyDisabled() }) }
-      // The launch refused without a permission service; a recovered turn refuses the same way, with no AGY traffic.
-      if (typeof ctx.permission?.assert !== "function") {
-        latestRun.set(sessionId, record.deliveryID)
-        return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
-      }
-      // A launch without its own cwd ran in the session's directory as given, so it resumes under that same path.
-      const sameDirectory = record.cwd === session.location.directory
-      let cwd = record.cwd
-      try { cwd = realpathSync(record.cwd) } catch {}
-      // Registers the session first: a session another owner in this process holds is left to that owner, untouched.
-      if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd: sameDirectory ? record.cwd : cwd,
-        readOnly: record.readOnly === true })) return
-      latestRun.set(sessionId, record.deliveryID)
-      // Only a worker provably the recorded process is stopped; an unknown or reused PID never is.
-      if (sameProcess(record.worker)) {
-        try { process.kill(-record.worker.pid, "SIGTERM") } catch {}
-      }
-      const delivering = record.state === "delivering"
-      const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
-        model: record.modelRef ?? undefined, read_only: record.readOnly, cwd: sameDirectory ? undefined : record.cwd,
-        description: label },
-      { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
-        // The saved source is the launch's; it gets the type the launch asserted with, and the role the launch's read-only mode gave.
-        assert: check => ctx.permission.assert({ sessionID: parent, agent: record.readOnly === true ? "explore" : "general",
-          source: savedSource(record.source), ...check }),
-        // Every recovery needs the turn's history: a repeat on an empty session would invent an answer.
-        requireHistory: true, planMode: delivering,
-        onStarted: ({ worker }) => {
-          if (entry.cancelled) return
-          try { runs.save({ ...record, worker: { pid: worker.pid, start: ownerIdentity(worker.pid) } }) } catch {}
-        } })
-        .then(value => ({ answer: value }), reason => ({ error: reason }))
-      await settleRun(run, { answer, error })
-    }
-    void recoverRuns().catch(() => {})
+      await noticeOldRuns(ctx, { dir: join(state, "agy-runs"), directory })
+    })().catch(() => {})
     return () => {
       if (closed) return
       closed = true
       subscription.abort()
+      coldRun?.abort()
       googleLimit.close()
-      retireAgy()
       advice.close()
       titles.close()
       notices.clear()

@@ -140,7 +140,7 @@ def agy_limit_mark(state_dir, raw):
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
 USAGE_PLANS = ("chatgpt", "antigravity")  # the order the reads run in
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
-               "council_pick", "feedback", "google_limit", "google_limit_clear", "agy_limit", "agy_sign_in")
+               "council_pick", "feedback", "google_limit", "google_limit_clear", "agy_limit")
 
 
 def _members(pairs):
@@ -192,22 +192,15 @@ def main():
     parser.add_argument("--google-limit", action="store_true")
     parser.add_argument("--google-limit-clear", action="store_true")
     parser.add_argument("--agy-limit", action="store_true")
-    parser.add_argument("--agy-sign-in", action="store_true")
     args = parser.parse_args()
-    # The worker and sign-in modes report their own fixed state for conflicting flags.
-    if args.allow_fetch and not (args.check_setup or args.usage_refresh or args.agy_sign_in):
+    # The worker mode reports its own fixed state for conflicting flags.
+    if args.allow_fetch and not (args.check_setup or args.usage_refresh):
         parser.error("--allow-fetch needs --check-setup")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
         if args.usage_refresh:  # first: a combined invocation fails here, before any other mode's work
             answer = usage_refresh(args, sys.stdin.buffer.read(MAX_BYTES + 1))
-        elif args.agy_sign_in:
-            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-            if any(getattr(args, mode) for mode in OTHER_MODES if mode != "agy_sign_in") \
-                    or len(raw) > MAX_BYTES or json.loads(raw) != {}:
-                raise ValueError()
-            answer = dict(state=agy.sign_in_status())
         elif args.chatgpt_limit:
             answer = chatgpt_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.claude_limit:
@@ -230,8 +223,7 @@ def main():
             answer = call(json.loads(raw), state_dir=Path(args.state_dir), **options)
         encoded = encode(answer)
     except (Exception, KeyboardInterrupt):
-        answer = dict(state="unknown") if args.agy_sign_in and not args.usage_refresh else \
-            dict(state="failed") if args.usage_refresh or args.chatgpt_limit or args.claude_limit \
+        answer = dict(state="failed") if args.usage_refresh or args.chatgpt_limit or args.claude_limit \
             or args.google_limit or args.google_limit_clear or args.agy_limit or args.council_roster \
             or args.council_pick or args.feedback else \
             dict(state="setup_needed", reason="selector_unavailable") if args.check_setup \

@@ -56,6 +56,17 @@ not on it is out of scope: report it, never install it.
    - On failure: report the row with its reason and next action. Do not claim
       success without the observation, and do not retry the same way.
 
+## Optional: opencode-agy-client
+
+This optional plugin lets Vibe Workflow reach Antigravity CLI (AGY) models through
+OpenCode. Its row prints the plugin line to add. The prepare flow offers it only
+after the user confirms, then adds it at user scope with the step 4 backup. The check
+never edits config.
+
+Sign-in is separate. In OpenCode, the user runs `/connect` and chooses Google login.
+This check runs outside OpenCode, so it cannot see the sign-in; vibe-workflow's
+notices inside OpenCode report it.
+
 ## Project skills
 
 The frontend pair (Impeccable and Vercel React Best Practices) is managed in the

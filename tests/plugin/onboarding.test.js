@@ -300,102 +300,14 @@ const inLinked = async (root) => {
   return nested
 }
 
-async function agyFixture(t, prepare) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), "vibe-agy-onboarding-")))
-  t.after(() => rm(home, { recursive: true }))
-  const bin = join(home, "bin"), state = join(home, "state")
-  const marker = join(home, "invoked")
-  const grant = join(state, "vibe-workflow/agy-cli/enabled.json")
-  await mkdir(bin)
-  for (const command of ["git", "python3"]) {
-    const executable = execFileSync("/usr/bin/which", [command], { encoding: "utf8", timeout: 5000 }).trim()
-    await symlink(executable, join(bin, command))
+test("agy_cli is not a feature", async (t) => {
+  const { execute, tool } = await fixture(t)
+  const schema = tool.get("vibe_workflow_onboard")
+  assert.ok(!schema.input.properties.feature.enum.includes("agy_cli"))
+  assert.doesNotMatch(schema.description, /agy_cli/)
+  for (const op of ["preview", "inspect", "apply"]) {
+    assert.equal((await execute({ feature: "agy_cli", op })).reason, "invalid_request", op)
   }
-  const environment = { HOME: home, XDG_STATE_HOME: state, PATH: bin, VCW_TEST_HOME: undefined }
-  const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]))
-  const setEnv = (values) => {
-    for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  }
-  setEnv(environment)
-  t.after(() => setEnv(previous))
-  const project = await fixture(t, undefined, prepare)
-  const response = `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marker}"\nprintf '%s\\n' '{"status":"UNAUTHENTICATED"}'\n`
-  return { ...project, bin, home, marker, grant, response,
-    async enable() {
-      await mkdir(join(grant, ".."), { mode: 0o700, recursive: true })
-      await writeFile(grant, "true\n", { mode: 0o600 })
-    },
-    call(op, extra, invocation) {
-      return project.execute({ feature: "agy_cli", op, ...extra }, invocation)
-    } }
-}
-
-test("AGY onboarding preview reads permission and PATH without invoking the CLI", async (t) => {
-  const { call, home, bin, root, path, write, marker, grant, enable, response } = await agyFixture(t, inLinked)
-  const relativeBin = join(home, "relative")
-  await mkdir(relativeBin)
-  await writeFile(join(relativeBin, "agy"), response, { mode: 0o700 })
-  process.env.PATH = `${relative(process.cwd(), relativeBin)}:${bin}`
-  assert.deepEqual(await call("preview"), {
-    client: "opencode", state: "preview", installed: false, enabled: false, onboarded: false,
-  })
-
-  const executable = join(bin, "agy")
-  await writeFile(executable, response, { mode: 0o600 })
-  assert.equal((await call("preview")).installed, false)
-  await chmod(executable, 0o700)
-  assert.deepEqual(await call("preview"), {
-    client: "opencode", state: "preview", installed: true, enabled: false, onboarded: false,
-  })
-  assert.equal((await call("apply", { enabled: true, expected_snapshot: "0".repeat(64) })).reason, "invalid_request")
-  assert.equal((await call("preview", { enabled: true })).reason, "invalid_request")
-  await assert.rejects(stat(grant), { code: "ENOENT" })
-  await assert.rejects(stat(path), { code: "ENOENT" })
-  await write({ version: 1, features: [{ smart_router: { enabled: false } }] })
-  await enable()
-  assert.deepEqual(await call("preview"), {
-    client: "opencode", state: "preview", installed: true, enabled: true, onboarded: true,
-  })
-  await writeFile(path, "invalid settings")
-  assert.equal((await call("preview")).onboarded, null)
-  await assert.rejects(stat(join(root, "linked", ".vibe-workflow")), { code: "ENOENT" })
-  await assert.rejects(stat(marker), { code: "ENOENT" })
-  assert.equal(await readFile(grant, "utf8"), "true\n")
-})
-
-test("AGY onboarding inspect requires the private grant and returns only a fixed state", async (t) => {
-  const { call, bin, marker, grant, enable, response, invocation } = await agyFixture(t)
-  await writeFile(join(bin, "agy"), response, { mode: 0o700 })
-  assert.deepEqual(await call("inspect"), { client: "opencode", state: "off" })
-  await enable()
-  assert.equal((await call("inspect", { expected_snapshot: "0".repeat(64) })).reason, "invalid_request")
-  assert.equal((await call("inspect", {}, { ...invocation, signal: AbortSignal.abort() })).reason,
-    "project_settings_cancelled")
-  await assert.rejects(stat(marker), { code: "ENOENT" })
-  assert.deepEqual(await call("inspect"), { client: "opencode", state: "signed_out" })
-  assert.equal(await readFile(marker, "utf8"), "usage --json\n")
-
-  const python = join(bin, "python3")
-  await unlink(python)
-  const inherited = process.env.VIBE_TEST_PRIVATE
-  process.env.VIBE_TEST_PRIVATE = "not-for-the-worker"
-  t.after(() => {
-    if (inherited === undefined) delete process.env.VIBE_TEST_PRIVATE
-    else process.env.VIBE_TEST_PRIVATE = inherited
-  })
-  // Like the real worker, read through EOF before replying so the parent's write cannot race our exit.
-  const worker = `#!/bin/sh
-[ "$(/bin/cat)" = '{}' ] || exit 1
-[ -z "\${VIBE_TEST_PRIVATE+x}" ] || exit 1
-`
-  await writeFile(python, `${worker}printf '%s\\n' '{"state":"signed_in","account":"hidden"}'\n`, { mode: 0o700 })
-  assert.deepEqual(await call("inspect"), { client: "opencode", state: "signed_in" })
-  await writeFile(python, `${worker}printf '%s\\n' 'invalid output'\n`)
-  assert.deepEqual(await call("inspect"), { client: "opencode", state: "unknown" })
-  assert.equal(await readFile(grant, "utf8"), "true\n")
 })
 
 test("frontend setup distinguishes a worktree onboarding save from primary-checkout eligibility", async (t) => {
@@ -592,7 +504,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
   const questions = text.split(/^### \d+\. /m).slice(1).map((block) => block.split(/^## /m)[0])
-  assert.equal(questions.length, 8)
+  assert.equal(questions.length, 7)
   for (const block of questions) {
     const field = (name) => block.match(new RegExp(`^- ${name}: (.+)$`, "m"))?.[1]
     assert.ok(field("Header") && field("Header").length <= 30, field("Header"))
@@ -645,7 +557,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     "For `false`, that gives Leave titles alone (Current) first and Show progress (Recommended) second.",
     "Use each Header, Question and choice label exactly as written, apart from the markers and the saved choice's place.",
     "If blocked, explain the fixed reason and stop. Otherwise, before question 1, write the opening line",
-    "**Project: <project>. Client: <client>. Up to eight short questions.**",
+    "**Project: <project>. Client: <client>. Up to seven short questions.**",
     "never import or run the plugin's files outside the tool, and never write the settings file yourself",
     "\"feature\":\"git_workflow\",\"enabled\":true,\"agent_merge\":false,\"worktree_cleanup\":false",
     "\"feature\":\"session_titles\",\"enabled\":true"]) {
@@ -669,8 +581,6 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   assert.equal(questions[2].match(/^- Question: (.+)$/m)[1], "Clean up after a pull request is merged in this project?")
   assert.equal(questions[3].match(/^- Question: (.+)$/m)[1], "Delete merged branches on GitHub automatically?")
   assert.equal(questions[4].match(/^- Question: (.+)$/m)[1], "Show task progress in the session title?")
-  assert.equal(questions[7].match(/^- Question: (.+)$/m)[1], "Use Antigravity CLI on this machine?")
-  assert.match(questions[7], /Leave it off \(Recommended\).*Show enable command/s)
   assert.doesNotMatch(text, /Save both\?|Save onboarding choices|one confirmation/)
   assert.doesNotMatch(text, /`\[(READY|BLOCKED)\]`/)
 })
@@ -678,7 +588,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
 test("the procedure fixes the flow: up-front count, one report format, recovery and how to change later", async (t) => {
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
-  for (const phrase of ["Up to eight short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
+  for (const phrase of ["Up to seven short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
     "Session titles: Off — titles are left alone.",
     "Session titles: On — updated at the end of each turn.",
     "Session titles: On · Setup needed — this OpenCode does not deliver session events.",
@@ -704,22 +614,12 @@ test("the procedure fixes the flow: up-front count, one report format, recovery 
   }
 })
 
-test("the AGY procedure offers the command without granting access or probing on repeats", async (t) => {
+test("the onboarding procedure carries no AGY question, sign-in check or command handoff", async (t) => {
   const { skills } = await fixture(t)
   const skill = skills.get("vibe-onboard-project")
-  assert.match(skill.description, /Antigravity CLI sign-in/)
+  assert.doesNotMatch(skill.description, /Antigravity/)
   const text = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
-  const flat = text.replace(/\s+/g, " ")
-  for (const phrase of ['"op":"preview","feature":"agy_cli"', '"op":"inspect","feature":"agy_cli"',
-    "Antigravity CLI will stay enabled for all projects on this machine.",
-    "when `enabled` is `false` and `installed` is `true`",
-    "when `onboarded` is exactly `false` and `installed` is `true`",
-    "both after Nothing to change and after settings are saved",
-    "Skip this handoff if onboarding was cancelled or native file-edit permission was denied",
-    "Never run the command on the user's behalf"]) {
-    assert.ok(flat.includes(phrase), phrase)
-  }
-  assert.doesNotMatch(text, /"op":"apply","feature":"agy_cli"/)
+  assert.doesNotMatch(text, /agy_cli|Antigravity|vibe-agy-cli|agy was not found/)
 })
 
 // One numbered step of the procedure, as a single line of text.
@@ -1144,8 +1044,8 @@ test("only apply with enabled true lets the setup check fetch scores", async (t)
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
-    "src/agent-sessions.js", "src/agent-desktop.cjs", "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
+  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "skills/vibe-onboard-project/SKILL.md",
+    "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     await mkdir(join(root, name, ".."), { recursive: true })
     await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name))
   }

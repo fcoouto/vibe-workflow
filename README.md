@@ -66,13 +66,9 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
 
-**Antigravity CLI is off by default, including after an upgrade.** If onboarding
-finds `agy`, it offers the enable command. Run `/vibe-agy-cli on` to let Vibe
-Workflow list models, check quota and delegate tasks through `agy` across all
-your projects on this machine. Check permission with `/vibe-agy-cli`, or ask
-Vibe Workflow to check Antigravity CLI sign-in after enabling it. Run
-`/vibe-agy-cli off` to block new calls and resumes. Running tasks can finish.
-OpenCode’s `google-ai-plan` works independently.
+**Antigravity (AGY) models run through `opencode-agy-client`.** Install
+`opencode-agy-client` and sign in with Google through `/connect`; Smart Router
+then offers AGY models. Only Google subscription sign-ins are used.
 
 <details>
 <summary><strong>Guardrails</strong></summary>
@@ -267,11 +263,10 @@ Open your project and ask:
 
 > Use `vibe-onboard-project`.
 
-Answer up to eight short questions. Choose project settings for Smart Router,
+Answer up to seven short questions. Choose project settings for Smart Router,
 Security Review, merges, cleanup, Title Sync and Creative Tim UI. Review these
-in the settings file before merging. The optional Antigravity CLI choice applies
-across projects and uses its own command. Run onboarding again anytime to
-change your project choices.
+in the settings file before merging. Run onboarding again anytime to change your
+project choices.
 
 In onboarded projects, agents run affected tests per task and the full suite once
 per branch. Local full runs wait in a queue.

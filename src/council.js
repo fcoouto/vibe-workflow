@@ -1,5 +1,4 @@
-import { PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./agy-acp.js"
-import { agyEnabled as userEnabled } from "./agy-consent.js"
+import { isOrchestrator, PROVIDER as AGY_PROVIDER } from "./agy-client.js"
 import { registerSkill, registerSkillCommand } from "./onboarding.js"
 
 const NO_AUTHORITY = { admission: false, reservation: false, spend_permit: false }
@@ -70,8 +69,7 @@ function pickedRows(answer, list, count) {
       || !(s.creator === null || (typeof s.creator === "string" && CREATOR.test(s.creator)))) return null
     seen.add(`${hit.provider}/${hit.id}`)
     rows.push({ seat: seatName(hit, taken), model: `${hit.provider}/${hit.id}`, name: hit.name ?? null, variant: s.variant,
-      status: "ok", paid_overflow: s.paid_overflow, candidates: [], score: s.score, creator: s.creator,
-      ...(hit.provider === AGY_PROVIDER && { runner: AGY_RUNNER }) })
+      status: "ok", paid_overflow: s.paid_overflow, candidates: [], score: s.score, creator: s.creator })
   }
   return rows
 }
@@ -105,8 +103,9 @@ function retryDetails(at) {
     ? { quota_retry_at: at } : {}
 }
 
-export function createRoster({ models, check, pick, providers, agyEnabled = userEnabled, routable = (provider) => providers.has(provider) }) {
+export function createRoster({ models, check, pick, providers, agyAvailable = async () => false, routable = (provider) => providers.has(provider) }) {
   const answer = (ready, reason, seats) => ({ ready, reason, seats, ...NO_AUTHORITY })
+  const usable = (list) => list.filter((m) => !(m.provider === AGY_PROVIDER && isOrchestrator(m.id)))
   async function listed() {
     try {
       const list = await models()
@@ -116,12 +115,14 @@ export function createRoster({ models, check, pick, providers, agyEnabled = user
   async function picked(count, signal) {
     const list = await listed()
     if (list.length === 0) return answer(false, "models_unavailable", [])
+    const pool = usable(list)
+    if (pool.length === 0) return answer(false, "no_models", [])
     let got
-    try { got = await pick(list.map(({ name, ...entry }) => entry), count, signal) } catch { got = null }
-    let rows = pickedRows(got, list, count)
+    try { got = await pick(pool.map(({ name, ...entry }) => entry), count, signal) } catch { got = null }
+    let rows = pickedRows(got, pool, count)
     if (!rows) return answer(false, "roster_unavailable", [])
-    if (rows.some(row => row.runner === AGY_RUNNER) && !agyEnabled()) {
-      rows = rows.filter(row => row.runner !== AGY_RUNNER)
+    if (rows.some((row) => row.model.startsWith(`${AGY_PROVIDER}/`)) && !(await agyAvailable())) {
+      rows = rows.filter((row) => !row.model.startsWith(`${AGY_PROVIDER}/`))
       return { ...answer(false, rows.length ? "fewer_seats" : "no_models", rows), attribution: got.attribution }
     }
     return { ...answer(rows.length === count, got.reason, rows), attribution: got.attribution,
@@ -132,19 +133,19 @@ export function createRoster({ models, check, pick, providers, agyEnabled = user
     if (count !== null) return picked(count, signal)
     if (!valid(request)) return answer(false, "invalid_request", [])
     const list = await listed()
-    const disabled = () => request.seats.some(s => s.model.startsWith(`${AGY_PROVIDER}/`)) && !agyEnabled()
-    const unavailable = () => answer(false, "agy_disabled", request.seats.map(s => ({ ...s, name: null,
-      status: s.model.startsWith(`${AGY_PROVIDER}/`) ? "agy_disabled" : "unchecked", paid_overflow: null, candidates: [] })))
-    if (disabled()) return unavailable()
+    const agyUnavailable = async () => request.seats.some((s) => s.model.startsWith(`${AGY_PROVIDER}/`)) && !(await agyAvailable())
+    const unavailable = () => answer(false, "agy_unavailable", request.seats.map((s) => ({ ...s, name: null,
+      status: s.model.startsWith(`${AGY_PROVIDER}/`) ? "agy_unavailable" : "unchecked", paid_overflow: null, candidates: [] })))
+    if (await agyUnavailable()) return unavailable()
     if (list.length === 0) return answer(false, "models_unavailable", request.seats.map((s) => ({ seat: s.seat, model: s.model,
       name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] })))
+    const pool = usable(list)
     const rows = request.seats.map((s) => {
       const { provider, id } = split(s.model)
-      const row = { seat: s.seat, model: s.model, name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [],
-        ...(provider === AGY_PROVIDER && { runner: AGY_RUNNER }) }
+      const row = { seat: s.seat, model: s.model, name: null, variant: s.variant, status: "unchecked", paid_overflow: null, candidates: [] }
       if (!routable(provider, id)) return { row: { ...row, status: "provider_not_on_plan" } }
-      const hit = list.find((m) => m.provider === provider && m.id === id)
-      if (!hit) return { row: { ...row, status: "unknown_model", candidates: candidates(list, provider, id) } }
+      const hit = pool.find((m) => m.provider === provider && m.id === id)
+      if (!hit) return { row: { ...row, status: "unknown_model", candidates: candidates(pool, provider, id) } }
       row.name = hit.name ?? null
       if (s.variant !== null && !hit.variants?.includes(s.variant)) return { row: { ...row, status: "unknown_variant" } }
       const { name, ...sent } = hit
@@ -155,7 +156,7 @@ export function createRoster({ models, check, pick, providers, agyEnabled = user
     if (sent.length === 0) return answer(rowsOnly.every((r) => r.status === "ok"), null, rowsOnly)
     let checked
     try { checked = await check(sent, signal) } catch { checked = null }
-    if (disabled()) return unavailable()
+    if (await agyUnavailable()) return unavailable()
     if (!lined(checked, sent)) return answer(false, "roster_unavailable", rowsOnly)
     let at = 0
     for (const r of rows) if (r.sent) {

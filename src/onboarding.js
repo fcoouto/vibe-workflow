@@ -1,8 +1,6 @@
 import { readFile, realpath } from "node:fs/promises"
 import { relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { findAgy } from "./agy-acp.js"
-import { agyEnabled } from "./agy-consent.js"
 import { creativeTimReadiness, frontendSkillsReadiness, QUESTION_GUIDANCE } from "./skill-advice.js"
 
 const name = "vibe-onboard-project"
@@ -37,7 +35,7 @@ export async function registerSkillCommand(ctx, { name, description, line }) {
   }))
 }
 
-const features = ["smart_router", "git_workflow", "session_titles", "security_review", "creative_tim_ui", "frontend_skills", "agy_cli"]
+const features = ["smart_router", "git_workflow", "session_titles", "security_review", "creative_tim_ui", "frontend_skills"]
 const hasSavedChoice = ({ enabled, others }) => typeof enabled === "boolean" || others.length > 0
 
 async function previewFrontendSkills(ctx, { inspectCheckout, inspectProject }) {
@@ -51,21 +49,12 @@ async function previewFrontendSkills(ctx, { inspectCheckout, inspectProject }) {
     project_onboarded: projectResolved && hasSavedChoice(primary), readiness: await frontendSkillsReadiness(ctx, root) }
 }
 
-async function previewAgy({ inspectCheckout, inspectProject }) {
-  const [checkout, primary] = await Promise.all([inspectCheckout(), inspectProject()])
-  const primaryKnown = primary.state !== "blocked" && primary.root === checkout.project
-  const hasChoice = hasSavedChoice(checkout) || (primaryKnown && hasSavedChoice(primary))
-  const onboarded = hasChoice || (checkout.state === "blocked" || !primaryKnown ? null : false)
-  return { state: "preview", enabled: agyEnabled(), installed: Boolean(findAgy()), onboarded }
-}
-
-export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate, checkAgySignIn) {
+export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {
   await registerSkill(ctx, name)
   await ctx.tool.transform((editor) => editor.add({
     name: toolName,
     description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, security review, or Creative Tim UI. ` +
       `The frontend_skills feature is a read-only project setup preview. ` +
-      `For agy_cli, preview reads machine-wide permission and PATH without invoking AGY; inspect checks sign-in only when enabled. ` +
       `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
     input: {
       type: "object", additionalProperties: false, required: ["v", "op"],
@@ -85,14 +74,6 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
       }
       const { signal } = invocation, project = projects[feature]
       if (signal?.aborted) return output(blocked("project_settings_cancelled"))
-      if (feature === "agy_cli") {
-        if (request.op === "apply" || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
-        if (request.op === "preview") return output(await previewAgy(projects.frontend_skills))
-        if (!agyEnabled()) return output({ state: "off" })
-        const status = await checkAgySignIn(signal)
-        if (signal?.aborted) return output(blocked("project_settings_cancelled"))
-        return output(agyEnabled() ? status : { state: "off" })
-      }
       if (feature === "frontend_skills") {
         if (request.op !== "preview" || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
         return output(await previewFrontendSkills(ctx, project))

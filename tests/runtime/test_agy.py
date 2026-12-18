@@ -13,7 +13,7 @@ from unittest import mock
 from runtime import storage
 from runtime.accounts import opencode_account, subscription_billing
 import runtime.plans.antigravity.agy as agy
-from tests.runtime.test_readers import enable_agy, reached_barrier
+from tests.runtime.test_readers import reached_barrier
 
 NOW = int(time.time())
 
@@ -37,56 +37,32 @@ class AgyTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.root))
-        self.grant = enable_agy(self.root)
         patch = mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.root / '.local/state'))
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_private_grant_only(self):
-        self.assertTrue(agy.enabled(self.env))
-        for root in ('relative', str(self.root / '../state')):
-            self.assertFalse(agy.enabled(dict(self.env, XDG_STATE_HOME=root)))
-        self.assertFalse(agy.enabled({}))
-        with mock.patch('os.getuid', return_value=-1):
-            self.assertFalse(agy.enabled(self.env))
-        for raw in (b'false\n', b'true', b'true\n' + b' ' * 8192):
-            self.grant.write_bytes(raw)
-            self.assertFalse(agy.enabled(self.env))
-        self.grant.write_bytes(b'true\n')
-        self.grant.chmod(0o644)
-        self.assertFalse(agy.enabled(self.env))
-        self.grant.chmod(0o600)
-        other = self.root / 'other'
-        os.link(self.grant, other)
-        self.assertFalse(agy.enabled(self.env))
-        self.grant.unlink()
-        self.assertFalse(agy.enabled(self.env))
-        self.grant.symlink_to(other)
-        self.assertFalse(agy.enabled(self.env))
+    def test_usage_needs_no_consent_file(self):
+        self.assertFalse((self.root / '.local/state/vibe-workflow/agy-cli/enabled.json').exists())
+        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+        proven, found, *_ = agy.read_usage(environ=self.env, command=command)
+        self.assertIs(proven, True)
+        self.assertEqual(set(found), KEYS)
 
-    def test_disabled_ignores_cached_proof_and_queued_refresh(self):
+    def test_refresh_runs_without_consent_file(self):
         self.assertEqual(self.prove(), 'stored')
-        settings = self.root / 'router.json'
-        self.grant.write_bytes(b'false\n')
-        with mock.patch('time.time', return_value=NOW):
-            self.assertEqual(agy.record_limit(settings, group='claude', observed_at_ms=NOW * 1000)['state'], 'marked')
-        before = opencode_account._store(settings).read_bytes()
-        marker = self.root / 'called'
-        command = self.fake(f'open({str(marker)!r}, "w").close()')
-        opencode_account.refresh(settings, families=('antigravity',), environ=self.env, force=True, agy_command=command)
-        agy.refresh(settings, environ=self.env, command=command, paused=True)
-        agy.read_usage(environ=self.env, command=command)
-        self.assertFalse(marker.exists())
-        self.assertEqual(before, opencode_account._store(settings).read_bytes())
+        command = self.fake('print(' + repr(json.dumps(SAMPLE)) + ')')
+        with mock.patch('time.time', return_value=NOW + 600):
+            self.assertEqual(agy.refresh(self.root / 'router.json', environ=self.env, command=command, paused=True),
+                             'stored')
+        self.assertFalse((self.root / '.local/state/vibe-workflow/agy-cli/enabled.json').exists())
 
-    def test_revocation_during_refresh_preserves_active_turn_quota_recording(self):
+    def test_account_record_keeps_agy_acp_source(self):
         self.assertEqual(self.prove(), 'stored')
-        settings = self.root / 'router.json'
-        opencode_account._transition(settings, 'antigravity', lambda part: {agy.FIELD: None})
-        command = self.fake(f'open({str(self.grant)!r}, "w").write("false\\n")\nraise SystemExit(1)')
-        self.assertEqual(agy.refresh(settings, environ=self.env, command=command), 'failed')
-        self.assertFalse(agy.enabled(self.env))
-        self.assertEqual(agy.record_limit(settings, group='claude', observed_at_ms=NOW * 1000)['state'], 'marked')
+        record = opencode_account._account(self.root / 'router.json', 'antigravity', NOW)
+        self.assertIsNotNone(record)
+        self.assertEqual(record['source'], 'agy-acp')
+        self.assertEqual(json.loads(opencode_account._store(self.root / 'router.json').read_text())
+                         ['antigravity']['account']['source'], 'agy-acp')
 
     def fake(self, body):
         path = self.root / 'fake'
@@ -101,7 +77,7 @@ class AgyTest(unittest.TestCase):
                                             environ=self.env, agy_command=command)['state']
 
     def candidate(self, model='claude-opus-5-5'):
-        return dict(route=f'agy-acp-subscription:{model}', provider='agy-acp',
+        return dict(route=f'agy-acp-subscription:{model}', provider='agy-client',
                     pool='agy-acp-subscription', account='agy-acp-account', model_id=model)
 
     def marker(self, now=NOW, model='claude-opus-5-5'):

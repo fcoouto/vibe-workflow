@@ -1,5 +1,4 @@
-"""Protect the local `agy acp` route fold: effort-suffixed ids from `agy models` (and pre-folded base entries)
-become one route per backend model, scored by its own OpenRouter entry under its own lab."""
+"""Protect the `agy-client` route: each host model is its own route, scored by its own OpenRouter entry under its own lab."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,11 +7,6 @@ from runtime.plans.antigravity import route as antigravity
 from runtime.selection import routing, routing_paths, scores, selector
 from tests.runtime import test_selector as sel
 
-OBSERVED = [f"{base}-{effort}" for base, efforts in (
-    ("claude-opus-5-5", ("low", "medium", "high")), ("claude-sonnet-5-5", ("low", "medium", "high")),
-    ("gemini-4-carbon", ("low", "medium", "high")), ("gemini-4-neon", ("low", "medium", "high", "xhigh")),
-    ("gemini-4-hydrogen", ("low", "medium", "high", "xhigh")),
-) for effort in efforts]
 VARIANTS = {"claude-opus-5-5": ["low", "medium", "high"], "claude-sonnet-5-5": ["low", "medium", "high"],
             "gemini-4-carbon": ["low", "medium", "high"], "gemini-4-neon": ["low", "medium", "high", "xhigh"],
             "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"]}
@@ -26,31 +20,19 @@ BODY = sel.body(*(row for creator, key, score, low, high in SCORED.values() for 
 
 
 def model(name, **extra):
-    return sel.model("agy-acp", name, **dict(dict(variants=[], released=0), **extra))
+    return sel.model("agy-client", name, **dict(dict(variants=[], released=0), **extra))
 
 
 def observed():
-    return [model(name) for name in OBSERVED]
+    return [model(name, variants=list(VARIANTS[name])) for name in VARIANTS]
 
 
 def route_of(base):
     return f"{antigravity.PATH}:{base}"
 
 
-class SplitTest(unittest.TestCase):
-    def test_split(self):
-        self.assertEqual(antigravity.split("claude-opus-5-5-high"), ("claude-opus-5-5", "high"))
-        self.assertEqual(antigravity.split("gemini-4-hydrogen-xhigh"), ("gemini-4-hydrogen", "xhigh"))
-        self.assertEqual(antigravity.split("gemini-4-neon"), ("gemini-4-neon", None))
-        self.assertEqual(antigravity.split("x-1-max"), ("x-1", "max"))
-        self.assertEqual(antigravity.split("x-1-ultra"), ("x-1-ultra", None))
-        self.assertEqual(antigravity.split("high"), ("high", None))
-        self.assertIsNone(antigravity.split(""))
-        self.assertIsNone(antigravity.split(None))
-
-    def test_base_creator_and_group(self):
-        self.assertEqual(antigravity.base_of("gemini-4-hydrogen-high"), "gemini-4-hydrogen")
-        self.assertIsNone(antigravity.base_of(""))
+class LabTest(unittest.TestCase):
+    def test_creator_and_group(self):
         self.assertEqual([antigravity.creator_of(base) for base in (
             "claude-opus-5-5", "gemini-4-neon", "gemma-9", "gpt-oss-200b", "gpt-6-2-sol", "mystery-1")],
             ["anthropic", "google", "google", "openai", None, None])
@@ -59,55 +41,39 @@ class SplitTest(unittest.TestCase):
             ["claude", "claude", "gemini-pro", None, None])
 
 
-class FoldTest(unittest.TestCase):
-    def test_rule_is_the_agy_acp_rule(self):
-        rule = next(rule for rule in routing_paths.load_rules()["paths"] if rule["provider"] == "agy-acp")
+class RouteTest(unittest.TestCase):
+    def test_provider_is_agy_client(self):
+        self.assertEqual((antigravity.PROVIDER, antigravity.SOURCE, antigravity.PATH),
+                         ("agy-client", "agy-acp", "agy-acp-subscription"))
+
+    def test_excluded_orchestrator(self):
+        self.assertTrue(antigravity.excluded("gemini-pro-orchestrator-neon"))
+        self.assertTrue(antigravity.excluded("Gemini-ORCHESTRATOR-4"))
+        self.assertFalse(antigravity.excluded("gemini-4-neon"))
+
+    def test_rule_is_the_agy_client_rule(self):
+        rule = next(rule for rule in routing_paths.load_rules()["paths"] if rule["provider"] == "agy-client")
         self.assertEqual(rule, {
-            "path": "agy-acp-subscription", "provider": "agy-acp",
+            "path": "agy-acp-subscription", "provider": "agy-client",
             "harness": "agy acp via vibe-workflow", "billing_class": "included_subscription",
             "account": "agy-acp-account", "pool": "agy-acp-subscription", "windows": ["5h", "7d"],
-            "window_unit": "utilization_thousandths", "demand_scope": "per_group", "subagent_only": True})
+            "window_unit": "utilization_thousandths", "demand_scope": "per_group"})
         self.assertEqual((antigravity.PATH, antigravity.PROVIDER), (rule["path"], rule["provider"]))
-        self.assertEqual([r["path"] for r in routing_paths.load_rules()["paths"] if "subagent_only" in r], [rule["path"]])
         self.assertFalse(any(r["provider"] == "google" for r in routing_paths.load_rules()["paths"]))
 
-    def test_fold_observed_catalog(self):
+    def test_observed_catalog_routes_each_model(self):
         routes = routing_paths.routes(observed())
         self.assertEqual([(item["model_id"], item["variants"]) for item in routes],
-                         [(base, VARIANTS[base]) for base in (
-                             "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-carbon", "gemini-4-neon",
-                             "gemini-4-hydrogen")])
+                         [(base, VARIANTS[base]) for base in VARIANTS])
         for item in routes:
             base = item["model_id"]
             self.assertEqual((item["path"], item["provider"], item["model"], item["route"]),
-                             (antigravity.PATH, "agy-acp", base, route_of(base)))
+                             (antigravity.PATH, "agy-client", base, route_of(base)))
             self.assertEqual((item["family"], item["demand"], item["released"]), (None, None, 0))
-            self.assertEqual(sorted(item["targets"]), sorted(VARIANTS[base]))
-        hydrogen = routes[4]
-        self.assertEqual(hydrogen["targets"]["high"], "gemini-4-hydrogen-high")
-        self.assertEqual(antigravity.concrete(hydrogen), hydrogen["members"])
-        self.assertEqual(antigravity.target(hydrogen, "low"), "gemini-4-hydrogen-low")
-        self.assertEqual(sum(len(item["members"]) for item in routes), len(OBSERVED))
+            self.assertNotIn("targets", item)
+            self.assertNotIn("members", item)
 
-    def test_fold_preserves_pre_folded_variants(self):
-        found = routing_paths.routes([model("gemini-4-neon", variants=["high", "low", "xhigh"])])
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["model"], "gemini-4-neon")
-        self.assertEqual(found[0]["variants"], ["low", "high", "xhigh"])
-        self.assertEqual(found[0]["targets"]["xhigh"], "gemini-4-neon-xhigh")
-
-    def test_fold_groups_context_and_ignores_plain_google(self):
-        found = routing_paths.routes([
-            model("x-1-low", context=2000), model("x-1-high", context=1000),
-            model("y-2-low", context=500), model("y-2-high"),
-            sel.model("openai", "gpt-x"), sel.model("google", "gemini-4-neon")])
-        self.assertEqual([(item["route"], item["context_limit"]) for item in found],
-                         [("opencode-chatgpt-subscription:gpt-x", None), (route_of("x-1"), 1000),
-                          (route_of("y-2"), None)])
-        self.assertEqual(found[1]["members"], ["x-1-low", "x-1-high"])
-        self.assertNotIn("targets", found[0])
-
-    def test_fold_respects_cap(self):
+    def test_host_list_cap(self):
         many = [model(f"x-{n}-high") for n in range(513)]
         with self.assertRaisesRegex(ValueError, "invalid_request"):
             routing_paths.routes(many)
@@ -144,7 +110,7 @@ class CoverageTest(unittest.TestCase):
 
 class UnrecognisedBaseTest(unittest.TestCase):
     """A base whose leading token names no lab has no creator to bound a borrowed score, so it never borrows one."""
-    MODELS = ("mystery-2-high", "claude-opus-5-6-high")
+    MODELS = ("mystery-2", "claude-opus-5-6")
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
