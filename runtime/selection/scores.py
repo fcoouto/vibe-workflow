@@ -176,21 +176,33 @@ def load(state_dir):
     return value
 
 
+def version_key(key):
+    # Date segments (8+ digits) and one trailing tier (-batch, -fast, -free) name no new version.
+    parts = [part for part in key.split('-') if not (part.isascii() and part.isdigit() and len(part) >= 8)]
+    if parts and parts[-1] in ('batch', 'fast', 'free'):
+        parts.pop()
+    return '-'.join(parts)
+
+
 def anchor(cache):
-    """Third-highest lab's best own score (lowest lab's when fewer than three); None when nothing is scored."""
+    """The ANCHOR_RANK-th best score among (lab, version) identities, the lowest when fewer; None when nothing is scored."""
     best = {}
     for entry in cache.get('models', {}).values():
-        creator, score = entry.get('creator'), entry.get('score')
-        if type(creator) is not str or type(score) not in (int, float) or not 0 <= score <= 100:
+        creator, score, key = entry.get('creator'), entry.get('score'), entry.get('key')
+        if type(creator) is not str or type(score) not in (int, float) or not 0 <= score <= 100 \
+                or type(key) is not str:
             continue
         lab = creator.removeprefix('~')
         if lab in ('', 'openrouter'):
             continue
-        best[lab] = max(best.get(lab, score), score)
+        name = version_key(key)
+        if not name:
+            continue
+        best[(lab, name)] = max(best.get((lab, name), score), score)
     ranked = sorted(best.values(), reverse=True)
     if not ranked:
         return None
-    return ranked[2] if len(ranked) >= 3 else ranked[-1]
+    return ranked[routing.ANCHOR_RANK - 1] if len(ranked) >= routing.ANCHOR_RANK else ranked[-1]
 
 
 def _scored(cache, key):

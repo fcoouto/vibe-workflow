@@ -436,14 +436,35 @@ wording is "not ready yet", with a separate hint for the second.
 ## Levels and reviews
 
 Level bars come from the public score catalog, not a fixed model list. `scores.anchor(cache)`
-takes the third-highest per-lab best score; `routing.bars(anchor)` turns it into the level 1,
-2 and 3 floors (0.55, 0.80 and 1 times the anchor). When the anchor has
-fewer than three labs it is the lowest lab's best score; with no scores it is `None` and selection
+takes the fifth-best score (`ANCHOR_RANK = 5` in `routing.py`) among distinct model versions, counted
+per (lab, version key) whatever the lab. The version key drops every 8+-digit date segment and one
+trailing `-batch`, `-fast` or `-free`, so those copies and dated releases count once. With fewer than
+five versions the anchor is the lowest version's score. `routing.bars(anchor)` turns it into the level 1,
+2 and 3 floors (0.55, 0.80 and 1 times the anchor). With no scores it is `None` and selection
 falls back to the strongest available. `below_level: true` marks that strongest-available fallback
 (an ordinary near-clause pick can score slightly below the bar without setting it), and `index.js` shows that notice once per session
-per level. Design and plan reviews are sized to the stakes. The specs are
+per level. Accepted residual: a lab that lists several near-top versions can lift the level-3 bar.
+Design and plan reviews are sized to the stakes. The specs are
 `docs/superpowers/specs/2026-11-23-router-levels-design.md` and
 `docs/superpowers/specs/2026-11-23-stakes-sized-reviews-design.md`.
+
+Reviews never pick the author model when another model qualifies for the level. The author is matched
+by version key, or by its exact route. Among the other qualifying models, a reviewer from another lab
+is preferred while its effective price (list price ÷ quota multiplier × subagent-only preference) is at
+most 15/8 times the cheapest qualifying non-author's. Otherwise the pick is the ranked pick among
+non-author models. A same-lab pick carries `reviewer_basis`: `"price"` when an other-lab reviewer was
+out of band, `"level"` when none qualified. `index.js` shows the same-lab notice once per session,
+whichever basis comes first. Paused routes follow the same rule, priced at multiplier 1.
+After the other-lab step confirms nothing, the fallback among the remaining peers reorders by quota only
+within the list-price band, so a quota-penalized other-lab peer can still be picked when it is the only one left.
+`reviewer_independent` describes the final pick's lab, so a below-level pick from another lab can be true;
+the below-level notice still applies.
+
+Fresh dispatches get a one-time note. When a fresh `subagent` (or a direct `task` or `agy_subagent`
+start with no resume id) runs a model that matches no Smart Router pick or council seat offered in
+that session, the plugin adds the advisory note once per model per session. The record is memory only,
+so an OpenCode restart clears it. The note never appears on a resume, on an AGY error, or with Smart
+Router off, and it never blocks the dispatch.
 
 Observed live (OpenCode 2.3.2, 23 November 2026, branch at 02fb0c8, `scripts/live_check.py --prompt`, Smart Router on):
 in three prompts asking the agent to call `smart_router_select` once per delegation it would make, with no edits

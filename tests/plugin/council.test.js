@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createRoster } from "../../src/council.js"
+import { createRoster, registerCouncil } from "../../src/council.js"
 
 const entry = (provider, id, over = {}) => ({ provider, id, model: id, family: "gpt", variants: ["high"], context: 1000,
   released: 100, name: id.toUpperCase(), ...over })
@@ -316,4 +316,35 @@ test("a pick with no models never reaches the pick", async () => {
   const { roster, calls } = pickSetup({ list: [], answer: picked([]) })
   assert.deepEqual(await roster({ v: 1 }), { ready: false, reason: "models_unavailable", seats: [], ...FALSE })
   assert.equal(calls.length, 0)
+})
+
+test("registerCouncil passes the session and each ok seat's model to onRoster", async () => {
+  const tools = new Map()
+  const ctx = {
+    tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) },
+    skill: { transform: async (callback) => callback({ add: () => {} }) },
+  }
+  const seen = []
+  const answer = { ready: false, reason: null, admission: false, reservation: false, spend_permit: false, seats: [
+    { seat: "Ada", model: "openai/gpt-x", status: "ok" },
+    { seat: "Bo", model: "claude-agent/other", status: "quota_exhausted" },
+    { seat: "Cy", model: "agy-acp/gemini", status: "ok" },
+  ] }
+  await registerCouncil(ctx, { roster: async () => answer,
+    onRoster: async (sessionID, refs) => { seen.push([sessionID, refs]) } })
+  await tools.get("vibe_council_roster").execute({ v: 1, seats: [{ seat: "Ada", model: "openai/gpt-x", variant: null }] },
+    { sessionID: "ses_1", signal: new AbortController().signal })
+  assert.deepEqual(seen, [["ses_1", ["openai/gpt-x", "agy-acp/gemini"]]])
+})
+
+test("a throwing onRoster never fails the roster answer", async () => {
+  const tools = new Map()
+  const ctx = {
+    tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) },
+    skill: { transform: async (callback) => callback({ add: () => {} }) },
+  }
+  await registerCouncil(ctx, { roster: async () => ({ seats: [] }), onRoster: async () => { throw new Error("boom") } })
+  const result = await tools.get("vibe_council_roster").execute({ v: 1, seats: [{ seat: "Ada", model: "openai/gpt-x", variant: null }] },
+    { sessionID: "ses_1", signal: new AbortController().signal })
+  assert.deepEqual(JSON.parse(result.content), { seats: [] })
 })

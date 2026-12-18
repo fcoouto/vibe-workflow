@@ -118,7 +118,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         files = {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()}
         expected = {"index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/council.js",
-                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "src/agent-sessions.js", "src/agent-desktop.cjs", "package.json", "README.md", "LICENSE", "assets/logo.png",
+                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "src/agent-sessions.js", "src/agent-desktop.cjs", "package.json", "README.md", "LICENSE", "assets/logo.png",
                     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -140,8 +140,8 @@ class PackageTest(unittest.TestCase):
         expected |= {"runtime/" + name + ".py" for name in [
             "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
             "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
-            "selection/scores", "selection/feedback", "accounts/__init__", "accounts/opencode_account",
-            "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
+            "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
+            "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
             "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
             "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
             "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/go/__init__", "plans/go/usage",

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeRoutable } from "../../src/routes.js"
+import { DISPATCH_NOTE } from "../../src/dispatch-note.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -267,7 +268,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
     "src/agent-sessions.js", "src/agent-desktop.cjs", "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -547,6 +548,7 @@ test("below-level answers get one notice per session and level", async () => {
 })
 
 const SAME_LAB = "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."
+const PRICE_NOTICE = "vibe-workflow: Smart Router chose a reviewer from the author's lab because reviewers from other labs cost much more at this level. It is not the author model."
 // A rateable below-level pick: the picked fixture plus the below-level fields.
 const belowPick = (level) => ({ ...picked, below_level: true, level })
 
@@ -566,6 +568,38 @@ test("a same-lab review gets one notice per session, kept through an ordinary pi
     await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: false }))
     assert.equal((await execute("one")).notice, null)
     assert.equal((await execute("two")).notice, SAME_LAB)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a price-basis same-lab review gets the price notice, one per session whichever basis comes first", async () => {
+  const f = await fixture(echo)
+  const answerFile = join(f.root, "answer.json")
+  const execute = async (id) => JSON.parse((await f.execute(undefined, id, { reviewing: "openai/gpt-x#high" })).content)
+  const price = { ...picked, reviewer_independent: false, reviewer_basis: "price" }
+  const level = { ...picked, reviewer_independent: false, reviewer_basis: "level" }
+  try {
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("one")).notice, PRICE_NOTICE)
+    await writeFile(answerFile, JSON.stringify(level))
+    assert.equal((await execute("one")).notice, null)
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("one")).notice, null)
+    await writeFile(answerFile, JSON.stringify(level))
+    assert.equal((await execute("two")).notice, SAME_LAB)
+    await writeFile(answerFile, JSON.stringify(price))
+    assert.equal((await execute("two")).notice, null)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a level-basis same-lab review gets today's notice and no notice for an independent price-basis review", async () => {
+  const f = await fixture(echo)
+  const answerFile = join(f.root, "answer.json")
+  const execute = async (id) => JSON.parse((await f.execute(undefined, id, { reviewing: "openai/gpt-x#high" })).content)
+  try {
+    await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: false, reviewer_basis: "level" }))
+    assert.equal((await execute("one")).notice, SAME_LAB)
+    await writeFile(answerFile, JSON.stringify({ ...picked, reviewer_independent: true, reviewer_basis: "price" }))
+    assert.equal((await execute("two")).notice, null)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -1540,8 +1574,9 @@ const MODEL_NOTE = "vibe-workflow: your human partner asks you to set the subage
   "this project; this is the explicit request that tool requires. Use the checked Council roster for Council seats. " +
   "When Smart Router is off, use the user's model, then the active skill's model, then the requested tier on this " +
   "session's provider. Otherwise leave it unset."
-const ROUTER_NOTE = "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
-  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+const ROUTER_NOTE = "Smart Router is on: before each fresh delegation outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. Resuming a child keeps its model. A re-review resumes the earlier " +
+  "reviewer or makes its own request, rated by its own facts. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
@@ -1935,6 +1970,19 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
     "3 = met the stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider " +
     "failed. One card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing.")
   assert.doesNotMatch(feedback.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
+})
+
+test("the rubric and reviewing texts carry the review-cost wording exactly, under the description limit", async () => {
+  const h = host(await realpath(await mkdtemp(join(tmpdir(), "router-review-text-"))))
+  await (await load()).setup(h.ctx)
+  const select = h.tools.get("smart_router_select")
+  assert.ok(select.description.length < 2048)
+  assert.match(select.description, /Unsure whether it is critical: say critical \(shared for a diff review\)\. spec: exact = /)
+  assert.doesNotMatch(select.description, /Unsure whether it is critical: say critical\. /)
+  assert.equal(select.input.properties.reviewing.description, "For a review, give the author's model_ref (provider/model or " +
+    "provider/creator/model). Smart Router excludes the author model and prefers a reviewer from another lab who meets the " +
+    "level, unless that reviewer costs more than 15/8 of the cheapest qualifying one. Do not exclude models solely because " +
+    "they share the author's lab.")
 })
 
 test("the select schema bounds the hours, offers inclusion and exclusion and takes reviewing; feedback bounds its input", async () => {
@@ -3377,6 +3425,144 @@ print(Path("answer.json").read_text())
     assert.match(text, expected)
   } finally {
     // A failed assertion must not leave the gated run holding its worker open.
+    gate.resolve()
+    await f.cleanup?.()
+    await rm(f.root, { recursive: true })
+  }
+})
+
+// Fresh-dispatch note: the execute.after hooks run for a completed subagent call; returns the result they leave.
+async function afterSubagent(r, { sessionID = "ses_parent", input = {}, child = "ses_child", status = "completed" } = {}) {
+  const event = { tool: "subagent", status, sessionID, input,
+    result: { content: [{ type: "text", text: `Started subagent.\nsessionID: ${child}` }] } }
+  for (const handler of r.after) await handler(event)
+  return event.result
+}
+const dispatchNoted = (result) => result.content.at(-1).text === `\n\n${DISPATCH_NOTE}`
+
+test("a fresh subagent with no matching pick gets the dispatch note once per model; a resume, an error and no model do not repeat it", async () => {
+  const r = await reminded()
+  try {
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" } })))
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" }, child: "ses_again" })), "once per model")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/other#high", sessionID: "ses_child" } })), "a resume")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/failed#high" }, status: "error" })), "an error")
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: {} })), "no model counts as one model")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "" } })), "an empty model is the same missing model")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a fresh subagent on an offered pick model, unrateable pick included, gets no dispatch note", async () => {
+  const r = await reminded()
+  try {
+    // A pick with no catalog_id on its route: unrateable, yet its models still count as offered.
+    await writeFile(join(r.root, "answer.json"), JSON.stringify({ ...picked, route: { provider: "openai", model: "gpt-x", effort: "high" },
+      size_group: null }))
+    assert.match(JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id, /^[0-9a-f]{16}$/)
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-x#high" } })), "the route")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/other#high" } })), "an alternative")
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-y#high" } })), "a model no pick offered")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a council seat that the roster checked gets no fresh dispatch note", async () => {
+  const after = []
+  const f = await fixture(checkedSelect, listed(info()), { tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } } })
+  try {
+    const answer = JSON.parse((await f.h.tools.get("vibe_council_roster").execute(seatsRequest,
+      { signal: new AbortController().signal, sessionID: "ses_council" })).content)
+    assert.equal(answer.seats[0].status, "ok")
+    const event = { tool: "subagent", status: "completed", sessionID: "ses_council", input: { model: "openai/gpt-x#high" },
+      result: { content: [{ type: "text", text: "Started subagent.\nsessionID: ses_child" }] } }
+    for (const handler of after) await handler(event)
+    assert.ok(!dispatchNoted(event.result))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a council roster answer while Smart Router is off records no seat", async () => {
+  const after = []
+  const f = await fixture(checkedSelect, listed(info()), { tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } } })
+  try {
+    await preference(f.root, false)
+    await f.h.tools.get("vibe_council_roster").execute(seatsRequest, { signal: new AbortController().signal, sessionID: "ses_council" })
+    await preference(f.root, true)
+    const event = { tool: "subagent", status: "completed", sessionID: "ses_council", input: { model: "openai/gpt-x#high" },
+      result: { content: [{ type: "text", text: "Started subagent.\nsessionID: ses_child" }] } }
+    for (const handler of after) await handler(event)
+    assert.ok(dispatchNoted(event.result), "the seat was not recorded")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("turning Smart Router off gives no dispatch note and forgets the offered models", async () => {
+  const r = await reminded()
+  try {
+    await writeFile(join(r.root, "answer.json"), JSON.stringify(picked))
+    await r.execute(undefined, "ses_parent")
+    await preference(r.root, false)
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" } })), "off gives no note")
+    await preference(r.root, true)
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-x#high" } })), "the offer was forgotten while off")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+const AGY_PICK = { state: "selected", reason: null, size_group: "short", below_level: false,
+  route: { provider: "agy-acp", model: "gemini-4-neon", effort: "high", catalog_id: { key: "gemini-4-neon", creator: "google", family: "gemini" } },
+  alternatives: [], admission: false, reservation: false, spend_permit: false }
+for (const tool of ["agy_subagent", "task"]) test(`${tool} fresh launch gets the dispatch note in valid JSON only without a matching pick`, { timeout: 10000 }, async t => {
+  await enableAgy(t)
+  const gate = Promise.withResolvers()
+  let broken = false
+  const acp = `import sys,json
+n = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
+            sessionUpdate="agent_message_chunk", content="ok")))), flush=True)
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(stopReason="end_turn"))), flush=True)
+    elif m == "session/new":
+        n += 1
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(sessionId=f"note-{n}"))), flush=True)
+    elif "id" in msg:
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(protocolVersion=1))), flush=True)`
+  const f = await fixture(`from pathlib import Path
+print(Path("answer.json").read_text())
+`, listed(info()), { editorGet: true, options: { agy_acp_command: ["python3", "-c", acp] }, permission: { assert: async () => {} },
+    session: { get: async () => (broken ? {} : { location: { directory: f.root } }),
+      synthetic: async (notice) => { if (notice.metadata?.source === "subagent") await gate.promise } } })
+  try {
+    const call = (input) => f.h.tools.get(tool).execute(input, { sessionID: `ses_note_${tool}`, agent: "build" })
+    const launch = (model, extra = {}) => tool === "task"
+      ? { agent: "Vibe", description: "Review", prompt: "review", model, ...extra }
+      : { prompt: "review", model, read_only: true, ...extra }
+    const fresh = JSON.parse((await call(launch("agy-acp/gemini-9#high"))).content)
+    assert.equal(fresh.status, "started")
+    assert.ok(fresh.note.startsWith("The subagent is working in the background."))
+    assert.ok(fresh.note.endsWith(` ${DISPATCH_NOTE}`), "the note joins the background note inside the JSON")
+
+    await writeFile(join(f.root, "answer.json"), JSON.stringify(AGY_PICK))
+    await f.execute(undefined, `ses_note_${tool}`)
+    const matched = JSON.parse((await call(launch("agy-acp/gemini-4-neon#high"))).content)
+    assert.equal(matched.status, "started")
+    assert.ok(!matched.note.includes(DISPATCH_NOTE), "an offered model gets no note")
+
+    // A direct task resumes by the desktop child it was linked to, which this host does not create; the resumed flag
+    // is the same for both tools, so the agy_subagent resume covers the note's resume rule.
+    if (tool === "agy_subagent") {
+      const resumed = JSON.parse((await call({ prompt: "continue", session_id: fresh.session_id, read_only: true })).content)
+      assert.equal(resumed.status, "started")
+      assert.ok(!resumed.note.includes(DISPATCH_NOTE), "a resume gets no note")
+    }
+
+    broken = true
+    const failure = tool === "task"
+      ? await call(launch("agy-acp/gemini-9#high")).then(() => assert.fail("expected a tool error"), (error) => JSON.parse(error.message))
+      : JSON.parse((await call(launch("agy-acp/gemini-9#high"))).content)
+    broken = false
+    assert.deepEqual(failure, { status: "error", error: "invalid_session" })
+  } finally {
     gate.resolve()
     await f.cleanup?.()
     await rm(f.root, { recursive: true })
