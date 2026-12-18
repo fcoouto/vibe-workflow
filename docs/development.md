@@ -1055,6 +1055,8 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   setup (owner, mode `0700`/`0600`, no symlinks), posts one `<background-result kind="subagent" state="error">`
   per matching location record, and deletes it. `missingNoticeOnce` shows `NOTICES.missing` once per
   process on `smart_router_select` when `agy-cli/enabled.json` exists and `agy-client` is `missing`.
+  Keep it until npm users have had a release after 0.27.0 (the last npm release that ran `agy acp`);
+  only then remove `src/agy-upgrade.js`, its calls in `index.js`, and its tests.
 - **Plan-internal labels and quota groups.** Route path `agy-acp-subscription` and account/digest
   label `agy-acp` stay as-is with no stored-data migration (ratings are keyed by creator). The
   runtime (`runtime/plans/antigravity/agy.py`) still reads `agy usage --json` (zero-token) for
