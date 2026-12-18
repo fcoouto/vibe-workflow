@@ -23,6 +23,7 @@ test("registers the workspace skill after onboarding with its bundled files", as
     ["vibe-council", "vibe-council"],
     ["vibe-project-layout", "vibe-project-layout"],
     ["vibe-security-review", "vibe-security-review"],
+    ["smart-router", "smart-router"],
   ])
   const skill = skills[1]
   assert.match(skill.path, /skills\/vibe-prepare-my-workspace\/SKILL\.md$/)
@@ -57,6 +58,19 @@ test("workspace setup offers the optional AGY client only after confirmation and
   assert.match(flat, /`\/connect`/)
   assert.match(flat, /Google login/)
   assert.match(flat, /vibe-workflow's notices inside OpenCode/)
+})
+
+test("workspace setup names the launcher, offers no shell allow rule, and explains why", async () => {
+  const [, skill] = await registered()
+  const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
+  const agySection = procedure.split("## Optional: opencode-agy-client")[1]?.split("\n## ")[0] ?? ""
+  const flat = agySection.replace(/\s+/g, " ")
+  assert.match(flat, /\$\{XDG_STATE_HOME:-~\/\.local\/state\}\/vibe-workflow\/smart-router\/orchestrator\/vibe-select/)
+  assert.doesNotMatch(agySection, /"effect":\s*"allow"/)
+  assert.doesNotMatch(agySection, /"action":\s*"shell"/)
+  assert.match(flat, /default policy already allows shell commands/)
+  assert.match(flat, /`<launcher path> \*` allow rule is not recommended/)
+  assert.match(flat, /commands chained after it/)
 })
 
 test("workspace setup sends optional project skills through project setup", async () => {

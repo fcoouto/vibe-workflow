@@ -67,8 +67,9 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 - Getting a suggestion is free. It makes no extra AI call.
 
 **Antigravity (AGY) models run through `opencode-agy-client`.** Install
-`opencode-agy-client` and sign in with Google through `/connect`; Smart Router
-then offers AGY models. Only Google subscription sign-ins are used.
+`opencode-agy-client` and sign in with Google through `/connect`. Smart Router
+can then suggest AGY models, and an AGY session can also lead work and ask
+Smart Router for subagent picks. Only Google subscription sign-ins are used.
 
 <details>
 <summary><strong>Guardrails</strong></summary>

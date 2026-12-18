@@ -20,7 +20,8 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createAgyLimitHandler } from "./src/agy-limit-events.js"
-import { createAgyNotes } from "./src/agy-notes.js"
+import { createAgyNotes, routerNote } from "./src/agy-notes.js"
+import { startEndpoint } from "./src/orchestrator-endpoint.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
@@ -29,6 +30,8 @@ const ROOT = dirname(fileURLToPath(import.meta.url))
 const MAX_BYTES = 65536
 const MAX_NOTICE_SESSIONS = 128
 const MAX_PICKS = 64
+// The most picks an endpoint answer lists as owed a rating: the newest ones, since the caller rates as it goes.
+const PENDING_MAX = 8
 const PICK_TTL_MS = 48 * 3600 * 1000
 const MAX_STORED_PICKS = 2000
 const STORAGE_OP_TIMEOUT_MS = 5000
@@ -101,6 +104,11 @@ function boundedAnswer(answer) {
       else high = middle - 1
     }
     answer = cut(low)
+    content = JSON.stringify(answer)
+  }
+  // Pending ratings come newest first: the oldest go first, from the end, until the answer fits.
+  while (answer.pending_ratings?.length && Buffer.byteLength(content) > MAX_BYTES) {
+    answer = { ...answer, pending_ratings: answer.pending_ratings.slice(0, -1) }
     content = JSON.stringify(answer)
   }
   return content
@@ -388,13 +396,24 @@ export default {
         voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
     // Notes for agy-client sessions: the primary-checkout note (editNote, defined below) when the session may edit, and
     // the Creative Tim foundation when it is on. Both are read only when a prompt arrives, after setup defines them.
-    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit }) => {
+    // The orchestrator endpoint, once it has started: null until then, and when it cannot start at all.
+    let endpoint = null
+    let endpointStart = null
+    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel }) => {
       const notes = []
       if (canEdit) {
         const note = await editNote.note(sessionID)
         if (note) notes.push(note)
       }
       try { if (await creativeTimOn()) notes.push(CREATIVE_TIM_FOUNDATION) } catch {}
+      // Top-level sessions only, and only while Smart Router is on; subagents never see the launcher, and only a
+      // top-level prompt starts the endpoint.
+      try {
+        if (topLevel && (await inspectRouter()).state === "on") {
+          const started = await ensureEndpoint()
+          if (started && !closed) notes.push(routerNote(started.launcher))
+        }
+      } catch {}
       return notes
     } })
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
@@ -687,100 +706,117 @@ export default {
         } catch {}
       }
     })().catch(() => {})
+    // This session's picks the caller still owes a rating: open ones only, newest first, at most PENDING_MAX.
+    function pendingRatings(sessionID) {
+      const book = picks.get(sessionID)
+      if (!book) return []
+      return [...book.keys()].reverse().filter((pickID) => openPick(sessionID, pickID)).slice(0, PENDING_MAX)
+        .map((pickID) => ({ pick_id: pickID, model_refs: [...book.get(pickID).refs.keys()],
+          work_kind: book.get(pickID).work_kind }))
+    }
+    // The select answer's text, shared by the tool and the orchestrator endpoint. Only the endpoint passes `pending`,
+    // which adds the picks its caller still owes a rating.
+    async function selectAnswer(request, { signal, sessionID }, { pending = false } = {}) {
+      const started = generation
+      const preference = await inspectRouter()
+      if (preference.state !== "on") {
+        const reason = preference.state === "off" ? "project_disabled" :
+          preference.state === "not_onboarded" ? "project_not_onboarded" : "project_settings_invalid"
+        const refusal = { ...blocked(), state: "no_selection", reason, notice: null }
+        // Tool answers keep their exact bytes; only the endpoint's carries the pending list, bounded like the rest.
+        if (!pending) return JSON.stringify(refusal)
+        return boundedAnswer({ ...refusal, pending_ratings: pendingRatings(sessionID) })
+      }
+      const { models: _ignored, ...own } = request ?? {}
+      const included = own.constraints?.included_models
+      const list = await models({ signal })
+      let answer = noModels()
+      if (!list.length) {
+        // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
+        const raw = own.constraints?.excluded_models
+        if ((raw !== undefined && !validEntries(raw)) || (included !== undefined && !validInclusions(included))) {
+          answer = { ...blocked(), reason: "invalid_request" }
+        } else {
+          if (typeof own.reviewing === "string") answer.reviewer_independent = false
+          if (raw?.length) answer.unmatched = [...new Set(raw)]
+          if (included) answer.unmatched_included = [...new Set(included)]
+        }
+      }
+      if (list.length) {
+        // A limit this process just observed must be visible to this pick, even when its worker is still running.
+        await googleLimit.settle(signal)
+        const { refresh, usage_refresh: usageRefresh, ...rest } = await runRouter(
+          { ...own, models: included ? list : list.map(({ name, ...entry }) => entry) },
+          { directory, stateDir: state, signal, operation: "select" })
+        answer = rest
+        refreshLater(refresh)
+        void usageLater(usageRefresh, signal)
+      }
+      const after = answer.state === "selected" ? await inspectRouter() : null
+      const hasAgyRoute = answer.route?.provider === AGY_PROVIDER
+      const hasAgyAlt = Array.isArray(answer.alternatives) && answer.alternatives.some((r) => r?.provider === AGY_PROVIDER)
+      const namedAgy = Array.isArray(included) && included.some((name) => typeof name === "string" && name.startsWith(`${AGY_PROVIDER}/`))
+      const agyStatus = hasAgyRoute || hasAgyAlt || namedAgy ? (await agyState()).state : "available"
+      if ((hasAgyRoute || hasAgyAlt) && agyStatus !== "available") {
+        if (hasAgyRoute) answer = noModels()
+        else answer.alternatives = answer.alternatives.filter((r) => r?.provider !== AGY_PROVIDER)
+      }
+      // A named AGY model with AGY off cannot be selected: the answer names the AGY state instead of "no model".
+      const agyNamedOff = namedAgy && agyStatus !== "available" && answer.state !== "selected" ? agyStatus : null
+      if (agyNamedOff !== null) answer = { ...noModels(), reason: `agy_${agyNamedOff}` }
+      let notice = null
+      const identified = typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256
+      const belowLevel = answer.state === "selected" && answer.below_level === true && Number.isSafeInteger(answer.level)
+      // The below-level notice wins; a same-lab review gets its own notice only when no below-level one applies.
+      const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
+      if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
+      if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
+        const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis)
+          : agyNamedOff !== null ? [`agy_${agyNamedOff}`, AGY_NOTICES[agyNamedOff]] : failureAdvice(answer)
+        const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
+        if (!seen.has(cause)) notice = message
+        if (identified) {
+          seen.add(cause)
+          notices.delete(sessionID)
+          notices.set(sessionID, seen)
+          if (notices.size > MAX_NOTICE_SESSIONS) notices.delete(notices.keys().next().value)
+        }
+      }
+      if (notice === null && !closed && !signal?.aborted && hasOldConsent() &&
+          (await agyState()).state === "missing" && missingNoticeOnce()) {
+        notice = AGY_NOTICES.missing
+      }
+      // Read before this answer's own pick is remembered, so the answer never lists it.
+      const pendingList = pending ? pendingRatings(sessionID) : null
+      // Every selected answer gets a pick_id; one made in this session, while Smart Router stays on, is remembered
+      // even when it is not rateable, so its card can say why it is ignored.
+      let pickFields = null
+      if (answer.state === "selected") {
+        const pickID = randomBytes(8).toString("hex")
+        pickFields = { pick_id: pickID }
+        if (identified && !closed && generation === started && after.state === "on") {
+          // A size group the selector does not name is never guessed. A below-level pick is a fallback, not the
+          // model's level, so its card would lower the model unfairly. Neither kind is rateable.
+          const refs = pickRefs(answer)
+          const sized = SIZE_GROUPS.includes(answer.size_group)
+          const pick = { s: sessionHash(sessionID), t: Date.now(), work_kind: own.work_kind,
+            size_group: sized ? answer.size_group : null,
+            rateable: sized && answer.below_level !== true && refs.size > 0, refs }
+          remember(sessionID, pickID, pick)
+          storePick(pickID, { v: 1, ...pick, refs: [...refs] })
+          dispatchNotes.offered(sessionID, offeredRefs(answer))
+          // In memory only, after the stored record was built: a reloaded pick never carries it.
+          pick.local = true
+        }
+      }
+      return boundedAnswer({ ...withModelRef(answer), ...pickFields, notice,
+        ...(pendingList && { pending_ratings: pendingList }) })
+    }
     await ctx.tool.transform((editor) => editor.add({
       name: "smart_router_select",
       description,
       input,
-      execute: async (request, { signal, sessionID }) => {
-        const started = generation
-        const preference = await inspectRouter()
-        if (preference.state !== "on") {
-          const reason = preference.state === "off" ? "project_disabled" :
-            preference.state === "not_onboarded" ? "project_not_onboarded" : "project_settings_invalid"
-          return { content: JSON.stringify({ ...blocked(), state: "no_selection", reason, notice: null }) }
-        }
-        const { models: _ignored, ...own } = request ?? {}
-        const included = own.constraints?.included_models
-        const list = await models({ signal })
-        let answer = noModels()
-        if (!list.length) {
-          // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
-          const raw = own.constraints?.excluded_models
-          if ((raw !== undefined && !validEntries(raw)) || (included !== undefined && !validInclusions(included))) {
-            answer = { ...blocked(), reason: "invalid_request" }
-          } else {
-            if (typeof own.reviewing === "string") answer.reviewer_independent = false
-            if (raw?.length) answer.unmatched = [...new Set(raw)]
-            if (included) answer.unmatched_included = [...new Set(included)]
-          }
-        }
-        if (list.length) {
-          // A limit this process just observed must be visible to this pick, even when its worker is still running.
-          await googleLimit.settle(signal)
-          const { refresh, usage_refresh: usageRefresh, ...rest } = await runRouter(
-            { ...own, models: included ? list : list.map(({ name, ...entry }) => entry) },
-            { directory, stateDir: state, signal, operation: "select" })
-          answer = rest
-          refreshLater(refresh)
-          void usageLater(usageRefresh, signal)
-        }
-        const after = answer.state === "selected" ? await inspectRouter() : null
-        const hasAgyRoute = answer.route?.provider === AGY_PROVIDER
-        const hasAgyAlt = Array.isArray(answer.alternatives) && answer.alternatives.some((r) => r?.provider === AGY_PROVIDER)
-        const namedAgy = Array.isArray(included) && included.some((name) => typeof name === "string" && name.startsWith(`${AGY_PROVIDER}/`))
-        const agyStatus = hasAgyRoute || hasAgyAlt || namedAgy ? (await agyState()).state : "available"
-        if ((hasAgyRoute || hasAgyAlt) && agyStatus !== "available") {
-          if (hasAgyRoute) answer = noModels()
-          else answer.alternatives = answer.alternatives.filter((r) => r?.provider !== AGY_PROVIDER)
-        }
-        // A named AGY model with AGY off cannot be selected: the answer names the AGY state instead of "no model".
-        const agyNamedOff = namedAgy && agyStatus !== "available" && answer.state !== "selected" ? agyStatus : null
-        if (agyNamedOff !== null) answer = { ...noModels(), reason: `agy_${agyNamedOff}` }
-        let notice = null
-        const identified = typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256
-        const belowLevel = answer.state === "selected" && answer.below_level === true && Number.isSafeInteger(answer.level)
-        // The below-level notice wins; a same-lab review gets its own notice only when no below-level one applies.
-        const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
-        if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
-        if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
-          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis)
-            : agyNamedOff !== null ? [`agy_${agyNamedOff}`, AGY_NOTICES[agyNamedOff]] : failureAdvice(answer)
-          const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
-          if (!seen.has(cause)) notice = message
-          if (identified) {
-            seen.add(cause)
-            notices.delete(sessionID)
-            notices.set(sessionID, seen)
-            if (notices.size > MAX_NOTICE_SESSIONS) notices.delete(notices.keys().next().value)
-          }
-        }
-        if (notice === null && !closed && !signal?.aborted && hasOldConsent() &&
-            (await agyState()).state === "missing" && missingNoticeOnce()) {
-          notice = AGY_NOTICES.missing
-        }
-        // Every selected answer gets a pick_id; one made in this session, while Smart Router stays on, is remembered
-        // even when it is not rateable, so its card can say why it is ignored.
-        let pickFields = null
-        if (answer.state === "selected") {
-          const pickID = randomBytes(8).toString("hex")
-          pickFields = { pick_id: pickID }
-          if (identified && !closed && generation === started && after.state === "on") {
-            // A size group the selector does not name is never guessed. A below-level pick is a fallback, not the
-            // model's level, so its card would lower the model unfairly. Neither kind is rateable.
-            const refs = pickRefs(answer)
-            const sized = SIZE_GROUPS.includes(answer.size_group)
-            const pick = { s: sessionHash(sessionID), t: Date.now(), work_kind: own.work_kind,
-              size_group: sized ? answer.size_group : null,
-              rateable: sized && answer.below_level !== true && refs.size > 0, refs }
-            remember(sessionID, pickID, pick)
-            storePick(pickID, { v: 1, ...pick, refs: [...refs] })
-            dispatchNotes.offered(sessionID, offeredRefs(answer))
-            // In memory only, after the stored record was built: a reloaded pick never carries it.
-            pick.local = true
-          }
-        }
-        return { content: boundedAnswer({ ...withModelRef(answer), ...pickFields, notice }) }
-      },
+      execute: async (request, context) => ({ content: await selectAnswer(request, context) }),
     }))
     // The session's model, or null when the host cannot name it; never throws.
     async function ratedModel(sessionID) {
@@ -845,20 +881,22 @@ export default {
       }
       return answer
     }
+    // The rating card's text, shared by the tool and the orchestrator endpoint.
+    async function feedbackAnswer(request, context) {
+      const answer = await rateCard(request, context ?? {})
+      const pickID = typeof request?.pick_id === "string" ? request.pick_id : null
+      const sessionID = context?.sessionID
+      // A failed card keeps its pick in the reminder; every other answer settles it.
+      if (typeof sessionID === "string" && pickID !== null && ["recorded", "refused", "ignored"].includes(answer.state)) {
+        settle(sessionID, pickID)
+      }
+      return JSON.stringify(answer)
+    }
     await ctx.tool.transform((editor) => editor.add({
       name: "smart_router_feedback",
       description: feedbackDescription,
       input: feedbackInput,
-      execute: async (request, context) => {
-        const answer = await rateCard(request, context ?? {})
-        const pickID = typeof request?.pick_id === "string" ? request.pick_id : null
-        const sessionID = context?.sessionID
-        // A failed card keeps its pick in the reminder; every other answer settles it.
-        if (typeof sessionID === "string" && pickID !== null && ["recorded", "refused", "ignored"].includes(answer.state)) {
-          settle(sessionID, pickID)
-        }
-        return { content: JSON.stringify(answer) }
-      },
+      execute: async (request, context) => ({ content: await feedbackAnswer(request, context) }),
     }))
     const gitWorkflow = createProjectSettings(directory, "git_workflow", { atProject: true })
     // The session's own folder and parent, read the way session titles read them.
@@ -946,6 +984,60 @@ export default {
       description: "Run a full security review of this project.",
       line: "Use the vibe-security-review skill for a full review.",
     })
+    await registerSkill(ctx, "smart-router")
+    // The endpoint's schemas: the tools' own, with the bounds only the endpoint enforces.
+    const endpointSchemas = (() => {
+      const select = structuredClone(input)
+      select.properties.reviewing.maxLength = 256
+      Object.assign(select.properties.constraints.properties.excluded_models,
+        { maxItems: 256, items: { type: "string", minLength: 1, maxLength: 256 } })
+      const rate = structuredClone(feedbackInput)
+      Object.assign(rate.properties.pick_id, { minLength: 1, maxLength: 256 })
+      Object.assign(rate.properties.model_ref, { minLength: 1, maxLength: 256 })
+      return { select, rate }
+    })()
+    // The session the endpoint checks: its folder and model provider, or null when the host cannot say or the session is
+    // a child (it has a parent), so the endpoint refuses it.
+    async function endpointSession(sessionID) {
+      try {
+        const info = await ctx.session.get({ sessionID })
+        const folder = info?.location?.directory
+        const providerID = info?.model?.providerID
+        if (typeof info?.parentID === "string") return null
+        return typeof folder === "string" && typeof providerID === "string" ? { directory: folder, providerID } : null
+      } catch { return null }
+    }
+    // Started on first need, never at setup: OpenCode lists no plugins until setup has finished, so an earlier check
+    // reads none. Concurrent callers share one start; a start that found nothing is not kept, so the next call tries
+    // again. Closing the plugin closes the endpoint, including one that starts after it; after close, nothing starts.
+    function ensureEndpoint() {
+      if (closed) return Promise.resolve(null)
+      if (endpoint) return Promise.resolve(endpoint)
+      endpointStart ??= startOnce().then((started) => {
+        endpointStart = null
+        if (closed) {
+          started?.close()
+          return null
+        }
+        endpoint = started
+        return started
+      })
+      return endpointStart
+    }
+    // Only an installed opencode-agy-client starts it, at any version or sign-in state. The launcher comes from this
+    // plugin's own copy.
+    async function startOnce() {
+      try {
+        if (!(await agy.installed())) return null
+        const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
+        if (closed) return null
+        return await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,
+          session: endpointSession,
+          handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer } })
+      } catch {
+        return null
+      }
+    }
     // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
     // note; the session ID is read inside the same guard.
     function readyLine(event) {
@@ -1047,6 +1139,8 @@ export default {
       picks.clear()
       reminder.clear()
       for (const stop of active) stop()
+      endpoint?.close()
+      endpoint = null
     }
   },
 }

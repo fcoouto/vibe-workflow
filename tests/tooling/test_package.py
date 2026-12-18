@@ -118,7 +118,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         files = {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()}
         expected = {"index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/council.js",
-                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/request-check.js", "src/orchestrator-endpoint.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
                     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -136,7 +136,8 @@ class PackageTest(unittest.TestCase):
                     "skills/vibe-security-review/references/full-review.md", "skills/vibe-security-review/references/reviewer-brief.md",
                     "skills/vibe-security-review/references/report-storage.md",
                     "skills/vibe-security-review/scripts/store_report.py",
-                    "scripts/select.py", "scripts/run_queued.py", "config/routes.json"}
+                    "skills/smart-router/SKILL.md",
+                    "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json"}
         expected |= {"runtime/" + name + ".py" for name in [
             "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
             "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
@@ -172,7 +173,8 @@ await plugin.setup({
 assert.deepEqual(tools.sort(), ['smart_router_feedback', 'smart_router_select', 'vibe_council_roster', 'vibe_workflow_onboard'])
 assert.deepEqual(skills.map(({id, name}) => [id, name]), [['vibe-onboard-project', 'vibe-onboard-project'],
   ['vibe-prepare-my-workspace', 'vibe-prepare-my-workspace'], ['vibe-pull-requests', 'vibe-pull-requests'], ['vibe-council', 'vibe-council'],
-  ['vibe-project-layout', 'vibe-project-layout'], ['vibe-security-review', 'vibe-security-review']])
+  ['vibe-project-layout', 'vibe-project-layout'], ['vibe-security-review', 'vibe-security-review'],
+  ['smart-router', 'smart-router']])
 assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(skills[0].path)), 'utf8'),
   /Use Smart Router for this project\\?/)
 """, str(output / "index.js")], env=self.env, cwd=self.root, capture_output=True, text=True, timeout=10)

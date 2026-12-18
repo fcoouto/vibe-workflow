@@ -11,7 +11,7 @@ RUNTIME = (  # paths under runtime/, without .py
 )
 FILES = (
     "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/council.js",
-    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/request-check.js", "src/orchestrator-endpoint.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -28,6 +28,7 @@ FILES = (
     "skills/vibe-security-review/references/full-review.md", "skills/vibe-security-review/references/reviewer-brief.md",
     "skills/vibe-security-review/references/report-storage.md",
     "skills/vibe-security-review/scripts/store_report.py",
-    "scripts/select.py", "scripts/run_queued.py", "config/routes.json",
+    "skills/smart-router/SKILL.md",
+    "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json",
     *(f"runtime/{name}.py" for name in RUNTIME),
 )

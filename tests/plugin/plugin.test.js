@@ -3,13 +3,14 @@ import { test } from "node:test"
 import { ChildProcess, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync } from "node:fs"
-import { mkdtemp, mkdir, writeFile, readFile, copyFile, realpath, rm, symlink } from "node:fs/promises"
+import { mkdtemp, mkdir, writeFile, readFile, readdir, copyFile, realpath, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeRoutable } from "../../src/routes.js"
 import { NOTICES as AGY_NOTICES } from "../../src/agy-client.js"
 import { DISPATCH_NOTE } from "../../src/dispatch-note.js"
+import { ENTRY_KEY, routerNote } from "../../src/agy-notes.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -324,12 +325,13 @@ test("a host without models returns no authority without creating state", async 
 
 const task = { files: "1-2", spec: "exact", risk: "reversible" }
 
+// `extra` may be a function of the project root, for hosts that name the root (the endpoint's sessions must).
 async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "skills/vibe-onboard-project/SKILL.md",
-    "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+    "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
     await copyFile(new URL(`../../${name}`, import.meta.url), target)
@@ -337,7 +339,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   await writeFile(join(root, "scripts", "select.py"), body)
   await preference(root, true)
   const plugin = (await import(pathToFileURL(join(root, "index.js")))).default
-  const h = host(root, { state_dir: join(root, "state") }, models, extra)
+  const h = host(root, { state_dir: join(root, "state") }, models, typeof extra === "function" ? extra(root) : extra)
   const cleanup = await plugin.setup(h.ctx)
   return { root, h, cleanup, execute: (signal = new AbortController().signal, sessionID = "ses_test", extra = {}) =>
     h.tools.get("smart_router_select").execute({ v: 2, work_kind: "review", task, ...extra }, { signal, sessionID }) }
@@ -3749,4 +3751,439 @@ test("turning Smart Router off gives no dispatch note and forgets the offered mo
     await preference(r.root, true)
     assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-x#high" } })), "the offer was forgotten while off")
   } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+// --- Orchestrator endpoint and the Smart Router note (build 2, task 5) ---
+
+const AGY_MODEL = { id: "gemini-4-neon", providerID: "agy-client" }
+// The session the endpoint and the notes read: an agy-client session on this project, with `over` merged in.
+const agySession = (root, over = {}) => async ({ sessionID }) => ({ id: sessionID, agent: "build",
+  location: { directory: root }, model: AGY_MODEL, ...over })
+// Extra host members for a fixture: opencode-agy-client listed but signed out, so no AGY model is ever awaited.
+function orchestrated(root, { session = {}, ...extra } = {}) {
+  return { ...agyHost("signed_out"), ...extra, session: { get: agySession(root), ...session } }
+}
+const noteEntries = (entries) => ({ entry: {
+  put: async (input) => { entries.push(["put", input]) },
+  remove: async (input) => { entries.push(["remove", input]) },
+} })
+const endpointFolder = (root) => join(root, "state", "orchestrator", "endpoints")
+const listEndpoints = (root) => readdir(endpointFolder(root)).then((names) => names.filter((name) => !name.startsWith(".")),
+  () => [])
+// The endpoint file of an instance, once its background start has written it (the file is written after listen).
+async function endpointOf(root) {
+  for (let tries = 0; tries < 500; tries += 1) {
+    const [name] = await listEndpoints(root)
+    if (name) return JSON.parse(await readFile(join(endpointFolder(root), name), "utf8"))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.fail("the endpoint never started")
+}
+// Starts the endpoint the way a session does: a top-level AGY prompt is what asks for it. Then reads its file.
+async function startedEndpoint(instance, sessionID = "ses_test") {
+  await instance.h.hooks.get("prompt")({ sessionID, prompt: { text: "hi" } })
+  return endpointOf(instance.root)
+}
+// One request to the endpoint, the way vibe-select sends it: the bearer token and the session in the body.
+async function ask(info, route, sessionID, request) {
+  const response = await fetch(`http://127.0.0.1:${info.port}/v1/${route}`, { method: "POST",
+    headers: { Authorization: `Bearer ${info.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionID, request }) })
+  return { status: response.status, body: await response.text() }
+}
+const selectVia = async (info, sessionID, request = { v: 2, work_kind: "review", task }) =>
+  JSON.parse((await ask(info, "select", sessionID, request)).body)
+const rateVia = async (info, sessionID, card) => JSON.parse((await ask(info, "rate", sessionID, card)).body)
+
+test("starts the endpoint on the first AGY prompt only when opencode-agy-client is installed", async (t) => {
+  withoutAgyEnv(t)
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orchestrator-install-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  const plugin = await load()
+  const installed = { id: "opencode-agy-client", source: { type: "package", version: "0.9.0" } }
+  const cases = [
+    ["missing", { list: async () => [] }, false],
+    ["a bare list", { list: async () => [installed] }, true],
+    ["a data envelope", { list: async () => ({ data: [installed] }) }, true],
+    ["a throwing list", { list: async () => { throw Error("gone") } }, false],
+  ]
+  for (const [name, plugins, started] of cases) {
+    const h = host(root, { state_dir: join(root, "state") }, undefined, { ...orchestrated(root), plugin: plugins })
+    const cleanup = await plugin.setup(h.ctx)
+    try {
+      assert.deepEqual(await listEndpoints(root), [], `${name}: no endpoint at setup`)
+      await h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+      if (started) await endpointOf(root)
+      else assert.deepEqual(await listEndpoints(root), [], name)
+    } finally { await cleanup?.() }
+  }
+})
+
+test("top-level AGY prompt with Smart Router on puts the router note", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  try {
+    await startedEndpoint(f)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    const put = entries.filter(([name]) => name === "put").at(-1)
+    assert.equal(put[1].key, ENTRY_KEY)
+    assert.ok(put[1].value.includes(routerNote(join(f.root, "state", "orchestrator", "vibe-select"))), put[1].value)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("an AGY child session gets no router note and does not start the endpoint", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: {
+    get: async (input) => agySession(root, input.sessionID === "ses_child" ? { parentID: "ses_parent" } : {})(input),
+    instructions: noteEntries(entries) } }))
+  try {
+    await f.h.hooks.get("prompt")({ sessionID: "ses_child", prompt: { text: "hi" } })
+    assert.deepEqual(await listEndpoints(f.root), [], "a child prompt starts nothing")
+    assert.ok(entries.every(([, input]) => !String(input.value).includes("Smart Router")), JSON.stringify(entries))
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.ok(entries.at(-1)[1].value.includes("Smart Router command"), JSON.stringify(entries))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("an AGY child session is refused by the endpoint and its handler does not run", async (t) => {
+  withoutAgyEnv(t)
+  const childAware = (root) => async (input) =>
+    agySession(root, input.sessionID === "ses_child" ? { parentID: "ses_parent" } : {})(input)
+  // The stub leaves a marker when it runs, so a handler that ran is visible on disk.
+  const marking = `import sys
+from pathlib import Path
+Path("invoked").write_text("1")
+sys.stdin.read()
+print(Path("answer.json").read_text())
+`
+  const f = await fixture(marking, listed(info(), otherModel), (root) => orchestrated(root, { session: { get: childAware(root) } }))
+  try {
+    await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
+    const info = await startedEndpoint(f)
+    const refused = await ask(info, "select", "ses_child", { v: 2, work_kind: "review", task })
+    assert.equal(refused.status, 403)
+    assert.equal(JSON.parse(refused.body).reason, "foreign_session")
+    await assert.rejects(readFile(join(f.root, "invoked")), "the child's select reached the handler")
+    const answered = await ask(info, "select", "ses_test", { v: 2, work_kind: "review", task })
+    assert.equal(answered.status, 200)
+    await readFile(join(f.root, "invoked"))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a prompt after cleanup writes no router note and starts no endpoint", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  try {
+    await startedEndpoint(f)
+    await f.cleanup()
+    const before = entries.length
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.deepEqual(await listEndpoints(f.root), [], "a prompt after cleanup started an endpoint")
+    const after = entries.slice(before)
+    assert.ok(after.every(([, input]) => !String(input.value ?? "").includes("Smart Router command")), JSON.stringify(after))
+  } finally { await rm(f.root, { recursive: true }) }
+})
+
+test("Smart Router off removes the router note on the next prompt", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  try {
+    await startedEndpoint(f)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.ok(entries.at(-1)[1].value.includes("Smart Router command"))
+    await preference(f.root, false)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.deepEqual(entries.at(-1), ["remove", { sessionID: "ses_top", key: ENTRY_KEY }])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("no router note when startEndpoint resolves null, and the tools still answer", async (t) => {
+  withoutAgyEnv(t)
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orchestrator-blocked-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  // A file where the state folder belongs: the endpoint cannot create its folders, so its start resolves null.
+  const blocker = join(root, "blocked")
+  await writeFile(blocker, "")
+  const entries = []
+  const h = host(root, { state_dir: blocker }, undefined, orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  const cleanup = await (await load()).setup(h.ctx)
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.ok(entries.every(([, input]) => !String(input.value).includes("Smart Router command")), JSON.stringify(entries))
+    const answer = JSON.parse((await h.tools.get("smart_router_select").execute({ v: 2, work_kind: "review", task },
+      { signal: new AbortController().signal, sessionID: "ses_top" })).content)
+    assert.equal(answer.reason, "no_models")
+  } finally { await cleanup?.() }
+})
+
+test("endpoint select matches the tool, apart from pick_id and pending_ratings", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    // The endpoint goes first: a pick the tool made would be listed as pending.
+    const fromEndpoint = await selectVia(info, "ses_test")
+    const fromTool = JSON.parse((await f.execute()).content)
+    assert.equal(typeof fromEndpoint.pick_id, "string")
+    assert.equal(typeof fromTool.pick_id, "string")
+    assert.deepEqual(fromEndpoint.pending_ratings, [])
+    assert.equal("pending_ratings" in fromTool, false)
+    for (const answer of [fromTool, fromEndpoint]) {
+      delete answer.pick_id
+      delete answer.pending_ratings
+    }
+    assert.deepEqual(fromEndpoint, fromTool)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("endpoint select with Smart Router off answers project_disabled", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    await preference(f.root, false)
+    const answer = await selectVia(info, "ses_test")
+    assert.equal(answer.state, "no_selection")
+    assert.equal(answer.reason, "project_disabled")
+    assert.deepEqual(answer.pending_ratings, [])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("endpoint refuses a 257-character reviewing with 400 and takes one of 256", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const refused = await ask(info, "select", "ses_test", { v: 2, work_kind: "review", task, reviewing: "x".repeat(257) })
+    assert.equal(refused.status, 400)
+    assert.equal(JSON.parse(refused.body).reason, "invalid_request")
+    const taken = await ask(info, "select", "ses_test", { v: 2, work_kind: "review", task, reviewing: "x".repeat(256) })
+    assert.equal(taken.status, 200)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("pending_ratings lists earlier open picks of this session only", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const first = await selectVia(info, "ses_a")
+    assert.deepEqual(first.pending_ratings, [])
+    const second = await selectVia(info, "ses_a")
+    assert.deepEqual(second.pending_ratings, [{ pick_id: first.pick_id, model_refs: ["openai/gpt-x", "claude-agent/other"],
+      work_kind: "review" }])
+    assert.deepEqual((await selectVia(info, "ses_b")).pending_ratings, [])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("pending_ratings leaves out a below-level pick and an expired pick", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ ...picked, below_level: true, level: 2 }))
+    await selectVia(info, "ses_a")
+    await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
+    // The below-level pick is not rateable, so the next answer lists nothing even though it is open in memory.
+    const ok = await selectVia(info, "ses_a")
+    assert.deepEqual(ok.pending_ratings, [])
+    const after = await selectVia(info, "ses_a")
+    assert.deepEqual(after.pending_ratings.map((rating) => rating.pick_id), [ok.pick_id])
+    const real = Date.now()
+    t.mock.method(Date, "now", () => real + 49 * 3600 * 1000)
+    assert.deepEqual((await selectVia(info, "ses_a")).pending_ratings, [])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("pending_ratings leaves out a deleted session's picks", async (t) => {
+  withoutAgyEnv(t)
+  const events = eventStream()
+  const f = await pickFixture(undefined, (root) => orchestrated(root, { event: { subscribe: events.subscribe } }))
+  try {
+    const info = await startedEndpoint(f)
+    await selectVia(info, "ses_a")
+    await events.emit("session.deleted", "ses_a")
+    assert.deepEqual((await selectVia(info, "ses_a")).pending_ratings, [])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("pending_ratings leaves out a pick reloaded from storage, which this instance did not select", async (t) => {
+  withoutAgyEnv(t)
+  const storage = memoryStorage()
+  // A failing card keeps the pick unsettled, so only "not local" can leave it out of the second instance's list.
+  const first = await pickFixture('{"state":"failed"}', (root) => orchestrated(root, { storage }))
+  let cleanupSecond
+  try {
+    const stored = await selectVia(await startedEndpoint(first), "ses_a")
+    await first.cleanup?.()
+    const plugin = (await import(pathToFileURL(join(first.root, "index.js")))).default
+    const h = host(first.root, { state_dir: join(first.root, "state") }, listed(info(), otherModel), orchestrated(first.root, { storage }))
+    cleanupSecond = await plugin.setup(h.ctx)
+    const second = await startedEndpoint({ root: first.root, h })
+    assert.equal((await rateVia(second, "ses_a", { pick_id: stored.pick_id, model_ref: "openai/gpt-x", rating: 3 })).state, "failed")
+    assert.deepEqual((await selectVia(second, "ses_a")).pending_ratings, [])
+  } finally { await cleanupSecond?.(); await first.cleanup?.(); await rm(first.root, { recursive: true }) }
+})
+
+test("pending_ratings keeps the newest 8 picks, newest first", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const ids = []
+    for (let n = 0; n < 10; n += 1) ids.push((await selectVia(info, "ses_a")).pick_id)
+    const eleventh = await selectVia(info, "ses_a")
+    assert.deepEqual(eleventh.pending_ratings.map((rating) => rating.pick_id), ids.slice(2).reverse())
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("endpoint rate settles the pick, and a rating from another session is ignored", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const first = await selectVia(info, "ses_a")
+    const card = { pick_id: first.pick_id, model_ref: "openai/gpt-x", rating: 3 }
+    assert.deepEqual(await rateVia(info, "ses_b", card), { state: "ignored", reason: "unknown_pick" })
+    const second = await selectVia(info, "ses_a")
+    assert.deepEqual(second.pending_ratings.map((rating) => rating.pick_id), [first.pick_id])
+    assert.equal((await rateVia(info, "ses_a", card)).state, "recorded")
+    const third = await selectVia(info, "ses_a")
+    assert.deepEqual(third.pending_ratings.map((rating) => rating.pick_id), [second.pick_id])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a failed rating card keeps its pick listed", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture('{"state":"failed"}', (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const first = await selectVia(info, "ses_a")
+    assert.equal((await rateVia(info, "ses_a", { pick_id: first.pick_id, model_ref: "openai/gpt-x", rating: 3 })).state, "failed")
+    assert.deepEqual((await selectVia(info, "ses_a")).pending_ratings.map((rating) => rating.pick_id), [first.pick_id])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("unload removes the endpoint file and closes the listener", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    assert.equal((await listEndpoints(f.root)).length, 1)
+    await f.cleanup()
+    assert.deepEqual(await listEndpoints(f.root), [])
+    await assert.rejects(fetch(`http://127.0.0.1:${info.port}/v1/select`, { method: "POST" }))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("endpoint bounds excluded_models, pick_id and model_ref that the tools leave open", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    const crowded = { v: 2, work_kind: "review", task, constraints: { excluded_models: Array.from({ length: 257 }, (_, n) => `m${n}`) } }
+    assert.equal((await ask(info, "select", "ses_test", crowded)).status, 400)
+    const blank = { v: 2, work_kind: "review", task, constraints: { excluded_models: [""] } }
+    assert.equal((await ask(info, "select", "ses_test", blank)).status, 400)
+    const long = { pick_id: "x".repeat(257), model_ref: "openai/gpt-x", rating: 3 }
+    assert.equal((await ask(info, "rate", "ses_test", long)).status, 400)
+    const longRef = { pick_id: "ab", model_ref: "x".repeat(257), rating: 3 }
+    assert.equal((await ask(info, "rate", "ses_test", longRef)).status, 400)
+    assert.equal((await ask(info, "rate", "ses_test", { pick_id: "", model_ref: "a", rating: 3 })).status, 400)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("an oversized pending_ratings list is trimmed from the oldest end and the answer stays within the limit", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await startedEndpoint(f)
+    // Each pick names about 100 models, so eight picks list far more than one answer may carry.
+    const alternatives = Array.from({ length: 100 }, (_, n) => ({ provider: "claude-agent",
+      model: `m${n}-${"x".repeat(100)}`, catalog_id: { key: `k${n}-${"y".repeat(100)}`, creator: "c", family: "f" } }))
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ ...picked, alternatives }))
+    const ids = []
+    for (let n = 0; n < 8; n += 1) ids.push((await selectVia(info, "ses_a")).pick_id)
+    const response = await ask(info, "select", "ses_a", { v: 2, work_kind: "review", task })
+    assert.equal(response.status, 200)
+    assert.ok(Buffer.byteLength(response.body) <= 65536, `${Buffer.byteLength(response.body)} bytes`)
+    const answer = JSON.parse(response.body)
+    const kept = answer.pending_ratings.map((rating) => rating.pick_id)
+    assert.ok(kept.length >= 1 && kept.length < 8, `kept ${kept.length}`)
+    assert.deepEqual(kept, ids.slice(-kept.length).reverse())
+    assert.equal(answer.alternatives.length, 100)
+    // The tool's answer carries no pending list, and it stays within the limit too.
+    const fromTool = (await f.execute()).content
+    assert.equal("pending_ratings" in JSON.parse(fromTool), false)
+    assert.ok(Buffer.byteLength(fromTool) <= 65536)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("no endpoint at setup even when opencode-agy-client is listed", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.deepEqual(await listEndpoints(f.root), [])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("plugin.list empty during setup, populated later: the first top-level AGY prompt starts the endpoint", async (t) => {
+  withoutAgyEnv(t)
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orchestrator-late-list-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  const plugin = await load()
+  const installed = { id: "opencode-agy-client", source: { type: "package", version: "0.9.0" } }
+  // OpenCode lists no plugins while setup runs; the list fills in afterwards.
+  let setupDone = false
+  const entries = []
+  const h = host(root, { state_dir: join(root, "state") }, undefined, { ...orchestrated(root,
+    { session: { instructions: noteEntries(entries) } }), plugin: { list: async () => setupDone ? [installed] : [] } })
+  const cleanup = await plugin.setup(h.ctx)
+  setupDone = true
+  try {
+    await h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    await endpointOf(root)
+    const put = entries.filter(([name]) => name === "put").at(-1)
+    assert.ok(put[1].value.includes("Smart Router command"), put[1].value)
+  } finally { await cleanup?.() }
+})
+
+test("a failed start is retried on the next prompt", async (t) => {
+  withoutAgyEnv(t)
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orchestrator-retry-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  // A file where the state folder belongs: the first start fails and resolves null.
+  const state = join(root, "state")
+  await writeFile(state, "")
+  const plugin = await load()
+  const entries = []
+  const h = host(root, { state_dir: state }, undefined, orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  const cleanup = await plugin.setup(h.ctx)
+  try {
+    await h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.ok(entries.every(([, input]) => !String(input.value).includes("Smart Router command")), JSON.stringify(entries))
+    await rm(state)
+    await h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    await endpointOf(root)
+    assert.ok(entries.at(-1)[1].value.includes("Smart Router command"), JSON.stringify(entries))
+  } finally { await cleanup?.() }
+})
+
+test("concurrent prompts start one endpoint", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    await Promise.all([1, 2, 3, 4].map((n) => f.h.hooks.get("prompt")({ sessionID: `ses_${n}`, prompt: { text: "hi" } })))
+    assert.equal((await listEndpoints(f.root)).length, 1)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

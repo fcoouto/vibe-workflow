@@ -53,7 +53,7 @@ class CheckWorkflowTest(unittest.TestCase):
 
     def test_runs_every_project_gate(self):
         for command in ('python3 -B scripts/validate.py', 'python3 -B -m unittest discover -s tests -t .',
-                        'node --test "tests/**/*.test.js"', 'scripts/package.py --output',
+                        'node --test --test-timeout=120000 "tests/**/*.test.js"', 'scripts/package.py --output',
                         'scripts/validate.py --root'):
             self.assertIn(command, self.text)
 

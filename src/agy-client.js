@@ -57,6 +57,7 @@ export function createAgyClient(ctx, { env = process.env } = {}) {
   }
 
   return {
+    installed,
     async status() {
       const entry = await installed()
       if (!entry) return { state: "missing", version: null }

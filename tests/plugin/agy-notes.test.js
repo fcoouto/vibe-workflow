@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { ENTRY_KEY, canEdit, createAgyNotes } from "../../src/agy-notes.js"
+import { ENTRY_KEY, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
 
 const AGY = { id: "gemini-4-neon", providerID: "agy-client" }
 const OPENAI = { id: "gpt-x", providerID: "openai" }
@@ -42,7 +42,28 @@ test("puts one entry for an agy-client session", async () => {
   const h = harness()
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.deepEqual(h.calls, [["put", { sessionID: "ses_1", key: ENTRY_KEY, value: "<note1>\n\n<note2>" }]])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true }])
+})
+
+test("notesFor receives topLevel true without parentID and false with one", async () => {
+  const top = harness()
+  await top.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(top.seen[0].topLevel, true)
+  const child = harness({ info: { parentID: "ses_0" } })
+  await child.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(child.seen[0].topLevel, false)
+})
+
+test("a null session with an agy-client prompt model gives topLevel false", async () => {
+  const h = harness({ getSession: async () => null })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false }])
+})
+
+test("routerNote names the launcher path", () => {
+  assert.equal(routerNote("/state/orchestrator/vibe-select"), "vibe-workflow: Smart Router is on. Before you delegate, " +
+    "load the smart-router skill and follow it. Launch subagents only with OpenCode's subagent tool, never your built-in " +
+    "subagent. Smart Router command: /state/orchestrator/vibe-select")
 })
 
 test("uses the prompt's model when the prompt sets one", async () => {
@@ -61,7 +82,7 @@ test("prompt model with no session info still puts the entry", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
   assert.deepEqual(names(h), ["put"])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false }])
 })
 
 test("uses the session's model when the prompt has none", async () => {
