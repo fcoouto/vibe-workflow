@@ -4,6 +4,8 @@ import { isAbsolute } from "node:path"
 const PROVIDER = "agy-client"
 // The same ceiling as MAX_PAUSE in runtime/plans/antigravity/agy.py: eight days.
 export const MAX_PAUSE_SECONDS = 8 * 86400
+// A rate-limit burst without a usable retry pauses this long, not the runtime's four-hour fallback.
+export const RATE_LIMIT_DEFAULT_SECONDS = 60
 // The quota codes agy-client's 429 bodies carry.
 const CODES = new Set(["insufficient_quota", "rate_limit_exceeded"])
 // The quota groups of runtime/plans/antigravity/route.py, matched the same way.
@@ -75,10 +77,13 @@ export function createAgyLimitHandler(ctx, { location, signal, enabled, mark, no
       if (!sameLocation(event.location) || signal.aborted) return
       if (typeof ctx?.session?.context !== "function") return
       const error = data.error
-      if (error?.status !== 429 || codeOf(error.response?.body) === null) return
+      const code = error?.status === 429 ? codeOf(error.response?.body) : null
+      if (code === null) return
       remember(id)
       busy = true
-      const failure = { id, observed: now(), retry: retryOf(error.retryAfterMs) }
+      // Only a rate-limit burst falls back to the short pause; insufficient_quota keeps the runtime fallback.
+      const retry = retryOf(error.retryAfterMs) ?? (code === "rate_limit_exceeded" ? RATE_LIMIT_DEFAULT_SECONDS : undefined)
+      const failure = { id, observed: now(), retry }
       lookupAndMark(data.sessionID, data.assistantMessageID, failure).catch(() => {}).finally(() => { busy = false })
     } catch {}
   }

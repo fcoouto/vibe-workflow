@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createAgyLimitHandler, groupOf, MAX_PAUSE_SECONDS } from "../../src/agy-limit-events.js"
+import { createAgyLimitHandler, groupOf, MAX_PAUSE_SECONDS, RATE_LIMIT_DEFAULT_SECONDS } from "../../src/agy-limit-events.js"
 
 const directory = "/project"
 const frozen = Date.parse("2030-01-01T00:00:00.000Z")
@@ -84,6 +84,36 @@ test("retry_after_seconds is omitted when retryAfterMs is missing, zero, negativ
     await flush()
     assert.deepEqual(h.calls.marks.map(masked), [{ observed_at_ms: frozen, event_id: "<hex>", group: "gemini-pro" }], String(retryAfterMs))
   }
+})
+
+test("a rate_limit_exceeded with no usable retry sends the short default burst pause", async () => {
+  assert.equal(RATE_LIMIT_DEFAULT_SECONDS, 60)
+  const rateLimit = (over = {}) => limitError({ response: { body: body("rate_limit_exceeded", "slow down") }, ...over })
+  const cases = [undefined, 0, -1000, "90000", Number.NaN, (MAX_PAUSE_SECONDS + 1) * 1000]
+  for (const retryAfterMs of cases) {
+    const h = harness({ context: async () => [assistant("msg_1", { providerID: "agy-client", id: "claude-sonnet-5-5" })] })
+    const error = rateLimit({ retryAfterMs })
+    if (retryAfterMs === undefined) delete error.retryAfterMs
+    h.handler(event({ error }))
+    await flush()
+    assert.deepEqual(h.calls.marks.map(masked), [{ observed_at_ms: frozen, event_id: "<hex>", group: "claude",
+      retry_after_seconds: 60 }], String(retryAfterMs))
+  }
+})
+
+test("a rate_limit_exceeded with a usable retry keeps the host's value", async () => {
+  const h = harness({ context: async () => [assistant("msg_1", { providerID: "agy-client", id: "claude-sonnet-5-5" })] })
+  h.handler(event({ error: limitError({ response: { body: body("rate_limit_exceeded") }, retryAfterMs: 90000 }) }))
+  await flush()
+  assert.equal(h.calls.marks[0].retry_after_seconds, 90)
+})
+
+test("an insufficient_quota with no usable retry still sends no retry, so the runtime fallback applies", async () => {
+  const h = harness()
+  const error = limitError({ retryAfterMs: 0 })
+  h.handler(event({ error }))
+  await flush()
+  assert.ok(!("retry_after_seconds" in h.calls.marks[0]))
 })
 
 test("a retryAfterMs of exactly MAX_PAUSE_SECONDS is kept", async () => {
