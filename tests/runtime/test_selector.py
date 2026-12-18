@@ -96,18 +96,24 @@ def body(*rows):
     return json.dumps(dict(data=data)).encode()
 
 
+def fillers(anchor):
+    """Five catalog entries from labs no test routes, all at `anchor`. Under the five-version rule they keep the anchor at
+    the third lab's best that the fixture was built around. They are never candidates, so they cannot be picked."""
+    return [(f"filler{n}/filler-model-{n}", 1, 0.1, 0.5, anchor) for n in range(5)]
+
+
 BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("anthropic/claude-sonnet-5-5", 20, 3, 15, 76),
             ("anthropic/claude-haiku-5-5", 30, 1, 5, 50), ("openai/gpt-6-2-sol", 40, 3, 15, 78),
             ("openai/gpt-6-3-sol", 50, 3, 15, None))
 BODY3 = body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6), ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
              ("google/gemini-4-neon", 30, 4, 20, 61.4), ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 36.5),
-             ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 27.8))
+             ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 27.8), *fillers(61.4))
 
 
-# Anchor 34.8 (fifth version). glm-5.3-flash is the cheap 34.8 candidate, kimi-x-1 the pricier 40.
+# Anchor 61.4 (third lab). glm-5.3-flash is the cheap 34.8 candidate, kimi-x-1 the pricier 40.
 FEEDBACK_BODY = body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6), ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
                      ("google/gemini-4-neon", 30, 4, 20, 61.4), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 34.8),
-                     ("moonshot/kimi-x-1", 50, 3, 15, 40))
+                     ("moonshot/kimi-x-1", 50, 3, 15, 40), *fillers(61.4))
 
 
 def model(provider, name, **extra):
@@ -269,20 +275,19 @@ class SelectionTest(unittest.TestCase):
                                 ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
                                 ("google/gemini-4-neon", 30, 4, 20, 61.4),
                                 ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
-                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60)))
+                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60), *fillers(61.4)))
         self.warm()
         models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra"),
                   model("opencode-go", "glm-5.3-flash")]
         result = self.run_select(self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical")))
-        # The fifth-version anchor is 25: haiku and glm qualify, so no ChatGPT recheck is needed.
-        self.assertEqual(attempts, [])
+        self.assertIn(PATHS[1], attempts)
         self.assertFalse(result["below_level"])
 
     def test_chatgpt_recheck_only_trades_a_below_level_fallback_for_a_qualifying_route(self):
         models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra")]
         request = self.request(work_kind="planning", models=models, task=dict(TASK, risk="critical"))
         root = self.root
-        for gpt in (62.1, 30):
+        for gpt, expected in ((62.1, "openai"), (30, "claude-agent")):
             with self.subTest(gpt=gpt):
                 self.root = root / str(gpt)
                 self.root.mkdir(mode=0o700)
@@ -291,13 +296,13 @@ class SelectionTest(unittest.TestCase):
                                         ("openai/gpt-6-2-astra", 20, 8, 40, gpt),
                                         ("google/gemini-4-neon", 30, 4, 20, 61.4),
                                         ("moonshot/kimi-x-1", 35, 3, 15, 59),
-                                        ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25)))
+                                        ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
+                                        *fillers(61.4 if gpt > 61.4 else 59)))  # third lab: gpt above 61.4, else 59
                 self.warm()
                 result = self.run_select(request)
-                # The fifth-version anchor is 25: haiku qualifies on its own, so the paused ChatGPT route is never rechecked.
-                self.assertEqual(result["route"]["provider"], "claude-agent")
-                self.assertIs(result["below_level"], False)
-                self.assertEqual(len(self.source.rechecks), 0)
+                self.assertEqual(result["route"]["provider"], expected)
+                self.assertEqual(result["below_level"], expected == "claude-agent")
+                self.assertEqual(len(self.source.rechecks), int(expected == "openai"))
 
     def test_chatgpt_recheck_needs_a_route_that_could_meet_an_unmet_requirement(self):
         self.warm()
@@ -401,17 +406,16 @@ class SelectionTest(unittest.TestCase):
         self.fetch = Fetch(BODY3)
         result = self.run_select(self.request(work_kind="implementation", models=[
             model("opencode-go", "glm-5.3-flash"), model("opencode-go", "claude-haiku-5-5")]))
-        # The fifth-version anchor is 27.8: level 1's bar is 15.3, so glm qualifies and is the cheapest.
-        self.assertEqual(result["route"]["model"], "glm-5.3-flash")
+        self.assertEqual(result["route"]["model"], "claude-haiku-5-5")
         self.assertIs(result["below_level"], False)
-        self.assertEqual([item["model"] for item in result["alternatives"]], ["claude-haiku-5-5"])
+        self.assertNotIn("glm-5.3-flash", [item["model"] for item in result["alternatives"]])
 
     def test_nothing_at_the_level_returns_the_strongest_marked(self):
         self.fetch = Fetch(BODY3)
         result = self.run_select(self.request(work_kind="implementation",
                                               models=[model("opencode-go", "glm-5.3-flash")]))
         self.assertEqual((result["state"], result["route"]["model"], result["below_level"], result["level"]),
-                         ("selected", "glm-5.3-flash", False, 1))
+                         ("selected", "glm-5.3-flash", True, 1))
 
     def test_constraints_leaving_only_low_candidates_fall_back(self):
         self.fetch = Fetch(BODY3)
@@ -419,7 +423,7 @@ class SelectionTest(unittest.TestCase):
             excluded_models=["claude-haiku-5-5"]), models=[model("opencode-go", "glm-5.3-flash"),
                                                            model("opencode-go", "claude-haiku-5-5")]))
         self.assertEqual((result["state"], result["route"]["model"], result["below_level"]),
-                         ("selected", "glm-5.3-flash", False))
+                         ("selected", "glm-5.3-flash", True))
 
     def test_below_level_recheck_failure_keeps_the_empty_reason(self):
         self.fetch = Fetch(BODY3)
@@ -438,24 +442,24 @@ class SelectionTest(unittest.TestCase):
                 return fact
         self.source = OnePath()
         self.fetch = Fetch(body(("openai/gpt-6-2-sol", 10, 3, 15, 80), ("google/gemini-4-neon", 20, 3, 15, 70),
-                                ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59)))
+                                ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59),
+                                 *fillers(60)))
         result = self.run_select(self.request(task=dict(files="1-2", spec="exact", risk="critical"), models=[
             model("claude-agent", "claude-opus-5-5"), model("opencode-go", "glm-5.3-flash")]))
-        # The fifth-version anchor is 59 (four labs, so the lowest): glm qualifies and is the cheapest.
-        self.assertEqual((result["state"], result["route"]["model"], result["below_level"], result["level"]),
-                         ("selected", "glm-5.3-flash", False, 3))
+        self.assertEqual((result["state"], result["route"], result["below_level"], result["level"]),
+                         ("no_selection", None, False, 3))
 
     def test_a_qualifying_route_is_confirmed_past_three_near_picks(self):
         self.fetch = Fetch(body(("openai/gpt-6-2-sol", 10, 3, 15, 80), ("google/gemini-4-neon", 20, 3, 15, 70),
                                 ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59),
-                                ("z-ai/glm-5-3-air", 50, 0.1, 0.5, 59), ("z-ai/glm-5-3-lite", 60, 0.1, 0.5, 59)))
+                                ("z-ai/glm-5-3-air", 50, 0.1, 0.5, 59), ("z-ai/glm-5-3-lite", 60, 0.1, 0.5, 59),
+                                *fillers(60)))
         result = self.run_select(self.request(task=dict(files="1-2", spec="exact", risk="critical"), models=[
             model("claude-agent", "claude-opus-5-5"), model("opencode-go", "glm-5.3-flash"),
             model("opencode-go", "glm-5.3-air"), model("opencode-go", "glm-5.3-lite")]))
         picks = [result["route"]] + result["alternatives"]
-        # The fifth-version anchor is 59: the three glm models all qualify and are cheaper than opus.
         self.assertEqual((result["state"], result["below_level"], len(picks)), ("selected", False, 3))
-        self.assertCountEqual([item["model"] for item in picks], ["glm-5.3-flash", "glm-5.3-air", "glm-5.3-lite"])
+        self.assertIn("claude-opus-5-5", [item["model"] for item in picks])
 
     def test_only_openrouter_scores_fall_back_without_an_anchor(self):
         self.fetch = Fetch(body(("openrouter/openai/gpt-6-2-sol", 10, 3, 15, 78)))
@@ -965,10 +969,9 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(self.run_select(request)["route"]["model"], "glm-5.3-flash")
         self.seed("z-ai", "glm-5-3-flash", 0, 20)
         result = self.run_select(request)
-        # The fifth-version anchor is 34.8: the penalty (capped at 10% of it) keeps glm above level 1's bar of 19.1.
         self.assertEqual((result["state"], result["route"]["model"], result["below_level"]),
-                         ("selected", "glm-5.3-flash", False))
-        self.assertEqual([item["model"] for item in result["alternatives"]], ["kimi-x-1"])
+                         ("selected", "kimi-x-1", False))
+        self.assertNotIn("glm-5.3-flash", [item["model"] for item in result["alternatives"]])
 
     def test_feedback_is_per_kind(self):
         self.fetch = Fetch(FEEDBACK_BODY)
@@ -1099,15 +1102,14 @@ class ReviewingTest(unittest.TestCase):
         ])
 
     def test_reviewing_below_level_not_reordered(self):
-        raw = self.catalog(a_small=60, b_small=50)
+        raw = self.catalog(a_small=60, b_small=50, extra=fillers(66))  # third lab: c-top's 66
         plain = self.run_select(self.request(), raw)
         result = self.run_select(self.request("opencode-go/a-small"), raw)
-        # The fifth-version anchor is 60: the author's a-small (60) meets level 3, so nothing is below the level.
-        self.assertFalse(result["below_level"])
+        self.assertTrue(result["below_level"])
         self.assertEqual((result["route"]["model"], [item["model"] for item in result["alternatives"]]),
                          (plain["route"]["model"], [item["model"] for item in plain["alternatives"]]))
         self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("a-small", False))
-        self.assertEqual([item["model"] for item in result["alternatives"]], [])  # b-small (50) is below level 3's 60
+        self.assertEqual([item["model"] for item in result["alternatives"]], ["b-small"])
 
     def test_reviewing_unknown_lab(self):
         result = self.run_select(self.request("x/unknown"), self.catalog())
@@ -1282,11 +1284,12 @@ CHATGPT_SOON = {"5h": fresh(50, 3000, 18000), "7d": fresh(10, 6 * 86400, 604800)
 
 
 def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), gemini=(4, 20, 61.4), extra=()):
-    """Prices are (3 * input + output) / 4. The fifth version's score is 75, so the level 2 bar is 60. Sonnet (price 6) is
+    """Prices are (3 * input + output) / 4. The third lab's best is 75, so the level 2 bar is 60. Sonnet (price 6) is
     the cheapest baseline; gpt (7), kimi (8) and gemini (8) are within 15/8 of it."""
+    third = sorted((max(80, claude[2]), gpt[2], gemini[2], go[2]), reverse=True)[2]  # the anchor before the five-version rule
     return body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, *gpt),
                 ("google/gemini-4-neon", 30, *gemini), ("anthropic/claude-sonnet-5-5", 40, *claude),
-                ("moonshot/kimi-x-1", 50, *go), *extra)
+                ("moonshot/kimi-x-1", 50, *go), *extra, *fillers(third))
 
 
 def without_subagent_only():
@@ -1433,8 +1436,8 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(self.ag_pick(gemini=(3, 17.4, 61.4), ag_hints=near_limit)["route"]["route"], CLAUDE_ROUTE)
 
     def test_a_below_bar_subagent_only_model_never_wins(self):
-        # 59 is the fifth-version anchor, so gemini (price 3.5) qualifies and is the cheapest; the subagent-only copy wins.
-        self.assertEqual(self.ag_pick(gemini=(2, 8, 59))["route"]["route"], AG_NEON)
+        # 3.5 is below the bar of 60 and above half of 6, so the near-price clause keeps it out too.
+        self.assertEqual(self.ag_pick(gemini=(2, 8, 59))["route"]["route"], CLAUDE_ROUTE)
 
     def test_a_subagent_only_copy_wins_an_exact_tie_over_the_home_copy(self):
         models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
@@ -1520,11 +1523,10 @@ class BalanceTest(unittest.TestCase):
     def test_below_level_keeps_the_strongest_baseline(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, 3, 19, 78),
                    ("google/gemini-4-neon", 30, 4, 20, 90), ("anthropic/claude-sonnet-5-5", 40, 3, 15, 76),
-                   ("moonshot/kimi-x-1", 50, 4, 20, 75))
+                   ("moonshot/kimi-x-1", 50, 4, 20, 75), *fillers(78))
         result = self.select(Hinted(self.hints), raw=raw, task=TASK_CRITICAL)
-        # The fifth-version anchor is 75: kimi (75) qualifies, and the healthy Go hint promotes it over the baseline.
         self.assertEqual((result["state"], result["route"]["route"], result["below_level"], result["level"]),
-                         ("selected", GO_ROUTE, False, 3))
+                         ("selected", CLAUDE_ROUTE, True, 3))
 
     def test_a_near_floor_winner_keeps_its_order(self):
         models = [model("claude-agent", "claude-haiku-5-5"), model("opencode-go", "kimi-x-1")]
@@ -2096,12 +2098,11 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         below = Due()
         raw = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, 3, 19, 78),
                    ("google/gemini-4-neon", 30, 4, 20, 90), ("anthropic/claude-sonnet-5-5", 40, 3, 15, 76),
-                   ("moonshot/kimi-x-1", 50, 4, 20, 85))  # the fifth version is 76: sonnet alone reaches level 3
+                   ("moonshot/kimi-x-1", 50, 4, 20, 85), *fillers(80))  # the third lab's best is 80: neither route reaches level 3
         result = self.select(below, raw=raw, task=TASK_CRITICAL)
-        # The fifth-version anchor is 76: sonnet (76) meets level 3, so the winner is not below the level.
-        self.assertIs(result["below_level"], False)
-        self.assertEqual(result["usage_refresh"], ["chatgpt"])  # not below level now: the ChatGPT alternative is read
-        self.assertEqual(below.due_reads, [CHATGPT_ROUTE])
+        self.assertIs(result["below_level"], True)
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(below.due_reads, [])
 
     def test_a_removed_route_never_carries_the_demand(self):
         # ChatGPT itself changed account: its stale route asks for nothing.
@@ -2267,7 +2268,7 @@ class GoogleAiPlanTest(unittest.TestCase):
 AG_PATH = "agy-acp-subscription"
 AG_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
                ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-hydrogen", 10, 1, 5, 54),
-               ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12))
+               ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12), *fillers(59))
 AG_IDS = ("claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
           "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium",
           "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
@@ -2315,10 +2316,7 @@ class AntigravityTest(unittest.TestCase):
                 for pick in picks:
                     route = folded[pick["route"]]
                     effort = routing.effort_for(level, route["variants"], work_kind=work_kind)
-                    if route["variants"]:
-                        self.assertIn(effort, route["variants"])
-                    else:  # a base without efforts (gemini-3.5-flash-lite) qualifies with no effort
-                        self.assertIsNone(effort)
+                    self.assertIn(effort, route["variants"])
                     self.assertEqual((pick["provider"], pick["effort"], pick["model"]),
                                      ("agy-acp", effort, route["model"]))
                     self.assertEqual(pick["model_id"], route["model_id"])
@@ -2327,8 +2325,7 @@ class AntigravityTest(unittest.TestCase):
 
     def test_a_base_without_efforts_is_picked_with_no_effort(self):
         result = self.run_select(ag_models("gemini-3.5-flash-lite"))
-        # The fifth-version anchor is 12: flash-lite (score 12) meets level 1's bar with no effort to pick.
-        self.assertEqual((result["state"], result["below_level"]), ("selected", False))
+        self.assertEqual((result["state"], result["below_level"]), ("selected", True))
         pick = result["route"]
         self.assertEqual((pick["model"], pick["effort"], pick["score_source"]),
                          ("gemini-3.5-flash-lite", None, "openrouter"))
@@ -2554,8 +2551,7 @@ class HomePlanTest(unittest.TestCase):
                                   ({CLAUDE_ROUTE: {"7d": fresh(93, 0, 604800)}}, CLAUDE_ROUTE)):
                 source = Hinted(hints)
                 answer = self.select(source, rows, raw, **kw)
-                # The fifth-version anchor is 50 for score 50 and 61.4 for score 76: sonnet meets the level in both.
-                self.assertIs(answer["below_level"], False)
+                self.assertEqual(answer["below_level"], score == 50)
                 self.assertEqual(answer["route"]["route"], winner)
                 self.assertEqual(set(self.routes(answer)), {CLAUDE_ROUTE, other})
                 self.assertEqual(set(source.hint_reads), {CLAUDE_ROUTE, other})
@@ -2574,19 +2570,17 @@ class HomePlanTest(unittest.TestCase):
         for rows in (models, models[::2]):
             answer = self.select(Hinted({GO_ROUTE: GO_HEALTHY}, drift=[PATHS[1]]), rows, raw,
                                  constraints=dict(included_models=[m["id"] for m in rows]))
-            self.assertFalse(answer["below_level"])  # the fifth-version anchor is 41: sonnet (45) and kimi (41) qualify
-            self.assertEqual(answer["route"]["route"], GO_ROUTE)  # the healthy Go hint promotes kimi over the baseline
+            self.assertTrue(answer["below_level"])
+            self.assertEqual(answer["route"]["route"], CLAUDE_ROUTE)
             self.assertNotIn(CHATGPT_ROUTE, self.routes(answer))
         recovered = self.select(RecheckFacts(), models, raw, constraints=dict(included_models=[m["id"] for m in models]))
-        # The fifth-version anchor is 41: kimi (price 1) qualifies and is the cheapest, so ChatGPT is not rechecked.
-        self.assertEqual((recovered["route"]["route"], recovered["below_level"]), (GO_ROUTE, False))
+        self.assertEqual((recovered["route"]["route"], recovered["below_level"]), (CHATGPT_ROUTE, False))
 
     def test_named_near_floor_winner_warns(self):
         rows = [model("claude-agent", "claude-haiku-5-5"), model("opencode-go", "kimi-x-1")]
         raw = balance_body(extra=[("anthropic/claude-haiku-5-5", 30, 1, 1, 59)])
         answer = self.select(Facts(), rows, raw, constraints=dict(included_models=[m["id"] for m in rows]))
-        # The fifth-version anchor is 61.4: haiku (59) is now the cheapest qualifier at level 2, so nothing is below.
-        self.assertEqual((answer["route"]["route"], answer["below_level"]), (HAIKU_ROUTE, False))
+        self.assertEqual((answer["route"]["route"], answer["below_level"]), (HAIKU_ROUTE, True))
 
     def test_named_penalty_expires_during_confirmation(self):
         clock = [NOW]
