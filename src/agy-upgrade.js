@@ -72,7 +72,19 @@ const conflict = (error) => error?.name === "SyntheticConflictError" || error?._
 const notFound = (error) => error?.name === "NotFoundError" || error?._tag === "NotFoundError" ||
   error?.status === 404 || /not found/i.test(String(error?.message ?? ""))
 
-export async function noticeOldRuns(ctx, { dir, directory }) {
+// A run whose owner process is still alive belongs to that process: its real result would conflict with a notice.
+// Same probe as 0.27.0 `ownerAlive`: only ESRCH means gone, and EPERM counts as alive.
+function otherOwnerAlive(pid, kill) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  try {
+    kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code !== "ESRCH"
+  }
+}
+
+export async function noticeOldRuns(ctx, { dir, directory, kill = (pid, signal) => process.kill(pid, signal) }) {
   if (!trusted(dir) || typeof ctx?.session?.synthetic !== "function") return 0
   let names
   try {
@@ -90,6 +102,8 @@ export async function noticeOldRuns(ctx, { dir, directory }) {
     const file = join(dir, name)
     const record = readRecord(file)
     if (!record || record.location !== directory) continue
+    // Left untouched: no notice, no delete, until that process ends.
+    if (otherOwnerAlive(record.owner.pid, kill)) continue
     if (typeof ctx.session.get === "function") {
       let session = null
       try { session = await ctx.session.get({ sessionID: record.parent }) } catch {}

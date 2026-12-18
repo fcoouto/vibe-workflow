@@ -110,6 +110,50 @@ test("leaves records of another location", async (t) => {
   assert.equal(readdirSync(dir).length, 1)
 })
 
+// A kill stub as process.kill behaves for a probe: no throw means alive, a thrown error carries its code.
+const killing = (code) => (pid, signal) => {
+  if (code) throw Object.assign(new Error(code), { code })
+  return true
+}
+
+test("leaves a run whose other owner process is still alive, EPERM included", async (t) => {
+  for (const code of [undefined, "EPERM"]) {
+    const { dir } = await tempRunsDir(t)
+    writeRecord(dir, record({ owner: { pid: 4242, start: "Thu Jan  1 00:00:00 2026" } }))
+    const probed = []
+    const kill = (pid, signal) => { probed.push([pid, signal]); return killing(code)(pid, signal) }
+    const { ctx, posted } = makeCtx()
+    assert.equal(await noticeOldRuns(ctx, { dir, directory: "/repo", kill }), 0)
+    assert.equal(posted.length, 0)
+    assert.equal(readdirSync(dir).length, 1)
+    assert.deepEqual(probed, [[4242, 0]])
+  }
+})
+
+test("notices and removes a run whose other owner process is gone (ESRCH)", async (t) => {
+  const { dir } = await tempRunsDir(t)
+  writeRecord(dir, record({ owner: { pid: 4242, start: null } }))
+  const { ctx, posted } = makeCtx()
+  const count = await noticeOldRuns(ctx, { dir, directory: "/repo", kill: killing("ESRCH") })
+  assert.equal(count, 1)
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].payload.id, DELIVERY_ID)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test("notices a run owned by this process, without probing it", async (t) => {
+  const { dir } = await tempRunsDir(t)
+  writeRecord(dir, record({ owner: { pid: process.pid, start: null } }))
+  const probed = []
+  const { ctx, posted } = makeCtx()
+  const kill = (pid, signal) => { probed.push(pid); return killing()(pid, signal) }
+  const count = await noticeOldRuns(ctx, { dir, directory: "/repo", kill })
+  assert.equal(count, 1)
+  assert.equal(posted.length, 1)
+  assert.deepEqual(probed, [])
+  assert.deepEqual(readdirSync(dir), [])
+})
+
 test("deleted parent: no throw, record removed", async (t) => {
   const { dir } = await tempRunsDir(t)
   writeRecord(dir, record())
