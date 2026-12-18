@@ -54,6 +54,7 @@
     "src/security-partners.js",
     "src/rating-reminder.js",
     "src/routes.js",
+    "src/agy-client.js",
     "src/agy-acp.js",
     "src/agy-runs.js",
     "src/agy-consent.js",
