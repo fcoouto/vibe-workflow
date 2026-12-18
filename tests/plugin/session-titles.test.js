@@ -2338,11 +2338,15 @@ test("explicit delivery checkout must match bound work and permit tracking", asy
   const command = "git push origin HEAD"
   await shell({ command })
   await shell({ command: "cd ../wt && git push origin HEAD" })
+  await shell({ command: "git push origin HEAD; gh pr merge 7 --merge", workdir: w.dirs.wt })
   assert.equal(w.record().task.proof, undefined)
   await shell({ command, workdir: w.dirs.wt })
   assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
   await shell({ command: "gh pr merge 7 --merge", cwd: w.dirs.wt })
   assert.equal(w.record().task.proof.mergedNumber, 7)
+  await shell({ command: "git fetch origin && git push origin HEAD && gh pr merge 8 --merge", workdir: w.dirs.wt })
+  assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
+  assert.equal(w.record().task.proof.mergedNumber, 8)
   const before = w.copies.main.calls.status.length
   await shell({ command: "git -C ../wt push origin HEAD" })
   assert.equal(w.copies.main.calls.status.length, before + 1)
@@ -2434,6 +2438,17 @@ test("runner delivery uses the same verified PR path and requires zero exit", as
   await run.finish()
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("a chained create and merge in one call reaches five cells only with one verified creation URL", async t => {
+  for (const url of [pull.url, `${pull.url}\n${pull.url}`]) {
+    const h = await host(t, { cleanup: true, project: tmpdir() })
+    h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+    await h.shell("gh pr create --draft && gh pr merge 7 --merge", "ses_1", created(url))
+    rmSync(h.root, { recursive: true })
+    await h.end()
+    assert.equal(h.titles.get("ses_1"), url === pull.url ? compose("Fix login flow", 5, false) : undefined, url)
+  }
 })
 
 test("planless create, merge and remove in one turn requires verified creation", async t => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
-import { classify, titleAction } from "./pr-advice.js"
+import { classify, titleActions } from "./pr-advice.js"
 import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
@@ -1125,12 +1125,16 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           const legacy = classify(input.command).some(({ kind }) => RECORDING.has(kind))
           const exits = [metadata?.exit, metadata?.exitCode, event.exitCode, event.metadata?.exit].filter(code => code !== undefined)
           const dir = input.workdir ?? input.cwd ?? where
-          const action = exits.length && exits.every(code => code === 0) && !input.background && !metadata?.shellID &&
+          const actions = (exits.length && exits.every(code => code === 0) && !input.background && !metadata?.shellID &&
             metadata?.status !== "running" && typeof dir === "string" && dir && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
-            titleAction(input.command)
-          if (action) action.cwd = resolve(where, dir, action.dir ?? ".")
-          if (action?.kind === "pr_create") action.created = createdPull(event.result)
-          if (action || legacy) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, action, legacy))
+            titleActions(input.command)) || []
+          for (const action of actions) {
+            action.cwd = resolve(where, dir, action.dir ?? ".")
+            if (action.kind === "pr_create") action.created = createdPull(event.result)
+          }
+          // In order: a chained push and create must be recorded before its merge.
+          for (const action of actions) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, action, legacy))
+          if (!actions.length && legacy) await enqueue(event.sessionID, admitted => record(event.sessionID, admitted, null, legacy))
         }
       } catch {}
     })
