@@ -29,6 +29,9 @@ An explicit request from the user authorizes one merge either way.
 5. **The prefix is yours.** Never ask a person to change it. Re-read the title
    before changing it and keep the rest of it. A prefix reports readiness; it is
    never evidence of readiness, and one set by anyone else establishes nothing.
+6. **Run delivery commands plainly.** Run `git push`, `gh pr create` and
+   `gh pr merge` on their own or joined only by `&&`, with no `;`, `||`, pipes,
+   redirects or `cd`, so Title Sync can record them.
 
 ## Readiness
 

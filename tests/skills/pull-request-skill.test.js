@@ -305,3 +305,9 @@ test("the cleanup reference deletes only through the script, one rechecked path 
   const procedure = await read("references/procedure.md")
   assert.doesNotMatch(procedure, /\brm\b/)
 })
+
+test("the procedure tells agents how to run delivery commands so Title Sync records them", async () => {
+  const flat = (await read("references/procedure.md")).replace(/\s+/g, " ")
+  for (const phrase of ["`git push`, `gh pr create` and `gh pr merge`", "joined only by `&&`", "Title Sync"])
+    assert.ok(flat.includes(phrase), phrase)
+})
