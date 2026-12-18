@@ -55,7 +55,7 @@ class RouteTest(unittest.TestCase):
         rule = next(rule for rule in routing_paths.load_rules()["paths"] if rule["provider"] == "agy-client")
         self.assertEqual(rule, {
             "path": "agy-acp-subscription", "provider": "agy-client",
-            "harness": "agy acp via vibe-workflow", "billing_class": "included_subscription",
+            "harness": "opencode provider agy-client", "billing_class": "included_subscription",
             "account": "agy-acp-account", "pool": "agy-acp-subscription", "windows": ["5h", "7d"],
             "window_unit": "utilization_thousandths", "demand_scope": "per_group"})
         self.assertEqual((antigravity.PATH, antigravity.PROVIDER), (rule["path"], rule["provider"]))
