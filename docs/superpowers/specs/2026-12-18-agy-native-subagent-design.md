@@ -97,23 +97,35 @@ copy of the user's Smart Router state.
 - The Antigravity route maps to provider `agy-client`. Picks are plain refs (`agy-client/<model>#<effort>`,
   matching agy-client's variant IDs) without `runner`. `subagent_only` goes.
 - **Availability.** AGY is offered only when OpenCode's model list for the location has `agy-client` models
-  and agy-client's sign-in is Google login. Unknown sign-in counts as not subscription. *(builder verifies how
-  to read the method: OpenCode's integration connection or agy-client's RPC, and the environment variable
-  path)* "Installed but not signed in" and "metered sign-in" are distinct unavailable reasons with a notice.
-- **Cold start.** The model list waits briefly for agy-client's models (about 20 s after start), bounded, so a
-  cold location's first pick can see AGY. `models()` stops excluding the AGY provider and drops the local
+  and agy-client's sign-in is Google login (`oauth-personal` or `oauth-business`). The method is resolved in
+  agy-client's own order (`src/binary.ts:126-143`): the OpenCode connection, then its stored `authMethod`
+  option, then `ANTIGRAVITY_ACP_AUTH_METHOD`. A Gemini API key, `agent-platform` (Vertex) or anything unknown
+  counts as metered. With no method, agy-client does not activate its provider (`src/session-bridge.ts:920-927`),
+  so AGY is unavailable. "Installed but not signed in" and "metered sign-in" are distinct unavailable reasons
+  with a notice.
+- **Cold start.** Only when agy-client is installed with Google login and its models are not listed yet, the
+  model list waits for them, bounded (about 20 s) and cancelled by the request's abort signal. Picks never wait
+  when agy-client is absent or signed out. `models()` stops excluding the AGY provider and drops the local
   `agy models` reader.
 - **Orchestrator models** (`/orchestrator/i`) are excluded from routes and Council; agy-client refuses them as
   subagent models.
 - **Rename.** `agy-acp` becomes `agy-client` in `config/routes.json`, `runtime/selection/routing.py`,
   `runtime/accounts/opencode_account.py` (pool name and source check), `runtime/plans/antigravity/agy.py`
-  (digest key) and `routing_paths.py` (`fold`). Stored feedback, scores, usage records and account proofs
-  keyed by `agy-acp` move once to `agy-client`. *(builder's call: migrate once or map on read; builder
-  decides whether `fold` and route targets survive, given native variants)*
+  (digest key), `runtime/plans/antigravity/route.py`, `routing_paths.py` and the AGY ref handling in
+  `index.js` (around L756). Stored feedback, scores, usage records and account proofs keyed by `agy-acp` move
+  once to `agy-client`. *(builder's call: migrate once or map on read)*
+- **No suffix folding.** agy-client lists base models with native variants; when it falls back to suffixed IDs
+  (`src/acp-client.ts:115`), folding them into `base#effort` gives refs its subagent broker rejects. The
+  `fold` step does not apply to `agy-client`; refs use the listed ID and variant as they are.
 - **Usage.** The `agy usage` reader stays and runs only when agy-client is available with Google login.
+  Every consent check (`agy.enabled()` in `runtime/plans/antigravity/agy.py`, `index.js` `agyEnabled()`,
+  `runtime/accounts/routing_observations.py`) is replaced by that availability check, so removing the consent
+  file never switches off usage or billing.
 - **Quota.** agy-client turns have no HTTP response, so the `http.response` hooks never see them. vibe-workflow
   watches `session.step.failed` events on `agy-client` models for agy-client's quota errors (HTTP 429,
-  `insufficient_quota` or `rate_limit_exceeded`) and feeds the existing AGY cooldown (`--agy-limit`).
+  `insufficient_quota` or `rate_limit_exceeded`) and feeds the existing AGY cooldown (`--agy-limit`). The
+  failing session's model is resolved (as `src/claude-limit-events.js` does) to pick the AGY quota group, and a
+  `retry-after` value is passed along, so a short burst does not start the long fallback cooldown.
   *(builder proves the event shape with a forced error; real quota cannot be triggered on demand)*
 
 ### Council
@@ -124,8 +136,10 @@ unavailable. `src/council.js` drops the consent check. `skills/vibe-council/refe
 ### Notes reach AGY
 
 - For sessions on `agy-client` models, the `prompt` hook puts one instruction entry
-  (`vibe-workflow.notes`) with the notes that apply: primary-checkout warning, Creative Tim, and in build 2
-  the Smart Router note. Notes that do not apply are removed from the entry; no entry when none apply.
+  (`vibe-workflow.notes`) with the notes that apply: primary-checkout warning (only when the session's agent
+  can edit, read through the agent's permissions, since the `prompt` hook has no tool list), Creative Tim, and
+  in build 2 the Smart Router note. Notes that do not apply are removed from the entry; no entry when none
+  apply. A turn on any other model removes the entry, so a model switch leaves nothing stale.
 - The entry holds stable text only. Per-step lines (the "ready to rate" reminders) stay out: agy-client
   re-sends instructions when they change, and caps them at 32,000 characters.
 - Non-AGY sessions are unchanged: their notes keep riding on tool descriptions.
@@ -139,8 +153,9 @@ unavailable. `src/council.js` drops the consent check. `skills/vibe-council/refe
 - Users without agy-client get a one-time notice that AGY now needs opencode-agy-client.
 - AGY launches use OpenCode's `subagent` permission; rules for `agy_subagent` and the consent file
   (`agy-cli/enabled.json`) become unused. Release notes name the change. The consent file is left in place.
-- vibe-workflow checks agy-client's version at start and treats AGY as unavailable below a tested minimum
-  (0.9.0), with a notice. The live check runs against the published version.
+- vibe-workflow checks agy-client's version at start, read from the installed package's `package.json`
+  (its status RPC reports only AGY's version), and treats AGY as unavailable below a tested minimum (0.9.0),
+  with a notice. The live check runs against the published version.
 
 ### Setup
 
@@ -154,7 +169,8 @@ changes through the impeccable skill.
 `src/agy-acp.js`, `src/agy-runs.js`, `src/agy-consent.js` and `/vibe-agy-cli`, the snapshot handoff in
 `src/agent-sessions.js`, `src/agent-desktop.cjs`, the `agy_subagent` and `task` tools and their descriptions,
 `executeAgy`, `settleRun`, `recoverRun`, the runner shaping in `launchTargets`, `agy_quota_interrupted`, the
-consent checks in `index.js` and `runtime/accounts/routing_observations.py`, the AGY and Desktop bundle
+consent checks (replaced as above), the `./gui-experimental` export in `package.json` with the matching
+checks in `scripts/validate.py` and `tests/tooling/test_package.py`, the AGY and Desktop bundle
 sections of `docs/development.md`, and their tests. `ROUTER_NOTE` and the `smart_router_select` description
 drop `runner`, `agy_subagent` and `task`. `runtime/plans/antigravity/agy.py` stays.
 
@@ -172,12 +188,21 @@ drop `runner`, `agy_subagent` and `task`. `runtime/plans/antigravity/agy.py` sta
   pick records) and returns the same JSON. The plugin writes the launcher at a stable path under its state
   folder.
 - **Endpoint.** One loopback HTTP listener per plugin instance on `127.0.0.1`, random port, 32-byte random
-  token compared in constant time. The endpoint file (port, token, location) is mode `0600` under the state
-  folder, one per instance, removed on unload. The command picks the instance for its session's location.
-  Requests are validated with the tools' own input schemas and size limits.
-- **Rating link.** Children AGY launches (agy-client creates them, so the `subagent` tool hook never fires)
-  are linked to the session's latest pick through `session.created` events with the parent and model.
-- **Permission.** `vibe-prepare-my-workspace` offers a shell allow rule for the launcher's exact path.
+  token compared in constant time, `Host` must be the loopback address and port. Endpoint files live in a
+  `0700` folder under the state folder, one per instance keyed by PID and location, written atomically with
+  mode `0600`, removed on unload; files of dead processes are pruned. The command picks the instance for its
+  session's location.
+- **Request checks in the plugin.** Body read with a byte limit while streaming; JSON parsed and validated
+  against the tools' own input schemas and bounds in JavaScript (the tool runner's checks do not apply here,
+  and `select.py` is skipped when there are no models). The session ID must exist, belong to this location and
+  run on an `agy-client` model (`ctx.session.get`); otherwise the call is refused. Model-supplied arguments
+  are data only: never passed to a shell, only to the selector's stdin as JSON.
+- **Rating.** The "ready to rate" reminder cannot reach AGY (agy-client clears the tool list), and children
+  AGY launches bypass the `subagent` tool hook. So each `vibe-select` answer includes the session's pending
+  unrated picks, and the skill tells AGY to rate a pick with `vibe-select rate` after its child finishes.
+- **Launcher.** A standalone standard-library script with no checkout path inside; it only reads the endpoint
+  file and forwards its argument.
+- **Permission.** `vibe-prepare-my-workspace` offers one shell allow rule, `<launcher path> *`.
 - A top-level AGY turn interrupted by a restart is not continued, as with any model.
 
 ## Known limits
@@ -196,8 +221,9 @@ drop `runner`, `agy_subagent` and `task`. `runtime/plans/antigravity/agy.py` sta
 
 - Failing tests first: route and pick shape on `agy-client`; availability reasons (missing, not signed in,
   metered, below the version floor); orchestrator exclusion; rename migration; quota event mapping; Council
-  seat shape; the notes entry (which sessions, contents, removal); the 0.27.0 notice; build 2's endpoint
-  (token, schema, size, session), command, launcher and rating link.
+  seat shape; the notes entry (which sessions, edit-only warning, removal on model switch); consent checks
+  replaced; the 0.27.0 notice; build 2's endpoint (token, `Host`, size, schema, foreign or non-AGY session,
+  file lifecycle), command, launcher and pending-pick rating.
 - Package: every new or removed shipped file in both `package.json` `files` and `scripts/manifest.py`.
   Affected tests include `tests/plugin/{agy-acp,agy-runs,agy-consent,agent-sessions,onboarding,council,plugin}`
   and `tests/runtime/{test_agy,test_antigravity,test_council,test_routing,test_select_cli}`.
@@ -207,6 +233,11 @@ drop `runner`, `agy_subagent` and `task`. `runtime/plans/antigravity/agy.py` sta
 - `scripts/live_check.py --injection` when notes change. `scripts/live_check.py` drops the AGY worker checks.
 - Docs: `docs/development.md`, the skills above, release notes.
 - Independent behavior and security review per build.
+
+## Reviews
+
+Two independent reviews (Claude Sonnet 5.5, Gemini 4 hydrogen, both over AGY, read-only): 16 and 11
+findings, all folded in. The user approved the design after the second.
 
 ## Left to the builder
 
