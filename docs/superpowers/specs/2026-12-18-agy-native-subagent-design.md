@@ -24,7 +24,7 @@ transcript, result row, wake, follow-ups, cancel and labels are OpenCode's own.
 - **Retire** `agy_subagent`, the direct `task (agent: Vibe)` tool and Smart Router's `runner` tag, with no
   aliases. AGY launches go through the native `subagent` tool.
 - **Two builds.** Build 1: AGY subagents through agy-client, Smart Router and Council on `agy-client`
-  models, restart recovery, removal of the old AGY runner. Build 2: Smart Router reachable from a top-level
+  models, removal of the old AGY runner. Build 2: Smart Router reachable from a top-level
   AGY session.
 - **Terms guardrails** (Antigravity Additional Terms, section 6): only the unmodified `agy` over ACP; never
   its login or tokens; AGY keeps its own loop and tools; OpenCode's internal calls (titles, compaction,
@@ -60,7 +60,7 @@ OpenCode 2.6.3 request kinds are `primary | compaction | title | generate`
 - SIGTERM and SIGKILL mid-run (child inside `sleep 45`): no resume and no result within 7 minutes. SIGTERM
   left `Step interrupted` and a busy child; SIGKILL left the tool row running. OpenCode does not resume an
   interrupted child for any model (earlier probes); re-prompting the child with the continue prompt gives
-  one native result and one wake (earlier probe 5).
+  one native result and one wake (earlier probe 5). The user chose to leave this to the coordinator.
 
 ### What agy-client passes to AGY
 
@@ -95,26 +95,18 @@ For requests on `agy-client` models, vibe-workflow adds its notes (primary-check
 Smart Router rules) as a system instruction entry, which agy-client forwards to AGY. *(design call; the
 builder verifies hook order live, since agy-client clears the system list in the same hook)*
 
-### Restart recovery for native subagents
+### Restarts and updates
 
-- On each native `subagent` launch, vibe-workflow records parent, child, agent, model and its owner process
-  (PID and start time) under its state folder. No prompts or replies. The record clears when OpenCode posts
-  the child's result.
-- On start, records whose owner process is gone are checked: parent and child exist and match; the child's
-  last turn was interrupted; the parent has no result for it; the child is not already running a newer turn
-  (agy-client resumes some turns itself). Then vibe-workflow prompts the child once with the continue
-  prompt. OpenCode runs the turn on the child's model, posts the result and wakes the parent.
-- One continue per interruption. A failed continue leaves an error row, so nothing stays busy.
-- **Scope: every provider, not only AGY** *(open question for the user)*: the gap is OpenCode's, and a
-  re-prompt restarts a task the user already asked for.
-- A vibe-workflow update mid-run no longer matters: OpenCode owns the run. Records survive the update.
-- A top-level turn interrupted by a restart is not continued, as with any model.
+- No plugin recovery (user decision). An AGY subagent behaves like any native subagent: after an OpenCode
+  restart, OpenCode does not resume it, and the coordinator decides whether to follow up on the child. This
+  replaces 0.27.0's AGY-only recovery.
+- A vibe-workflow update mid-run no longer affects AGY runs: OpenCode and agy-client own them.
 
 ### Moving from 0.27.0
 
 - 0.27.0 run records still open at upgrade get one `<background-result state="error">` in their parent,
-  saying the run stopped at the upgrade and naming the AGY session. No old-style recovery. *(open question
-  for the user)*
+  saying the run stopped at the upgrade and naming the AGY session. No old-style recovery (user decision).
+  The records are then removed.
 - `agy_subagent` and `task (agent: Vibe)` fail as unknown tools. Notes and Smart Router answers change in the
   same release, so `scripts/live_check.py --injection` runs.
 - AGY launches use OpenCode's `subagent` permission; rules written for `agy_subagent` stop applying. Release
@@ -158,15 +150,14 @@ Recommended: try A, fall back to B. Smart Router's notes reach AGY through build
 ## Checks
 
 - Failing tests first for: Smart Router route and pick shape on `agy-client`, availability when the provider
-  is missing, score carry-over, Council seat shape, the notes entry for `agy-client` requests, recovery
-  records (write, clear, claim, every skip rule, one continue), and the 0.27.0 record notice.
+  is missing, score carry-over, Council seat shape, the notes entry for `agy-client` requests, and the
+  0.27.0 record notice.
 - Live check on a private server with agy-client installed and real AGY; never the user's running service:
-  Smart Router pick launched with `subagent`, Council seat, notes reaching AGY, SIGTERM and SIGKILL mid-run
-  (one result, one wake), vibe-workflow reload mid-run, provider missing.
+  Smart Router pick launched with `subagent`, Council seat, notes reaching AGY, vibe-workflow reload mid-run,
+  provider missing.
 - `scripts/live_check.py --injection` when notes change.
 - Independent behavior and security review per build.
 
 ## Left to the builder
 
-Module layout in `src/`, the record file format and location, how runs are observed (tool hook or event),
-exact error and notice texts, note wording.
+Module layout in `src/`, exact error and notice texts, note wording.
