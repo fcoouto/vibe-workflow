@@ -282,5 +282,51 @@ class SeatsTest(unittest.TestCase):
         self.assertEqual(routing.seats([]), [])
 
 
+class AgyClientRouteTest(unittest.TestCase):
+    """Host models on the `agy-client` provider route one by one: no folding, and the orchestrator never routes."""
+
+    def host(self, **extra):
+        return dict(dict(provider='agy-client', id='gemini-4-neon', model=None, family=None, variants=[],
+                         context=None, released=0), **extra)
+
+    def test_agy_client_models_route_without_folding(self):
+        from runtime.selection import routing_paths
+        found = routing_paths.routes([
+            self.host(id='gemini-4-hydrogen', variants=['low', 'medium', 'high', 'xhigh']),
+            self.host(id='gemini-4-neon-high', variants=[]),
+            self.host(id='gemini-4-neon-low', variants=[], context=900),
+        ])
+        self.assertEqual([(item['route'], item['model'], item['variants'], item['context_limit'])
+                          for item in found],
+                         [('agy-acp-subscription:gemini-4-hydrogen', 'gemini-4-hydrogen',
+                           ['low', 'medium', 'high', 'xhigh'], None),
+                          ('agy-acp-subscription:gemini-4-neon-high', 'gemini-4-neon-high', [], None),
+                          ('agy-acp-subscription:gemini-4-neon-low', 'gemini-4-neon-low', [], 900)])
+        self.assertTrue(all(item['path'] == 'agy-acp-subscription' and item['provider'] == 'agy-client'
+                            for item in found))
+        self.assertFalse(any('targets' in item or 'members' in item for item in found))
+
+    def test_agy_model_id_falls_back_to_id(self):
+        from runtime.selection import routing_paths
+        found = routing_paths.routes([self.host(id='gemini-4-neon', model=None),
+                                      self.host(id='gemini-pro-x', model='gemini-pro-x-high')])
+        self.assertEqual([item['model_id'] for item in found], ['gemini-4-neon', 'gemini-pro-x-high'])
+        from runtime.plans.antigravity import route as antigravity
+        self.assertEqual((antigravity.group_of(found[0]['model_id']), antigravity.creator_of(found[0]['model_id'])),
+                         ('gemini-pro', 'google'))
+
+    def test_agy_orchestrator_never_routed(self):
+        from runtime.selection import routing_paths
+        found = routing_paths.routes([self.host(id='gemini-pro-orchestrator-neon'), self.host(id='gemini-4-neon')])
+        self.assertEqual([item['model'] for item in found], ['gemini-4-neon'])
+
+    def test_agy_route_is_not_subagent_only(self):
+        from runtime.selection import routing_paths
+        found = routing_paths.routes([self.host(id='gemini-4-neon')])
+        self.assertNotIn('subagent_only', found[0])
+        self.assertNotIn('subagent_only', next(rule for rule in routing_paths.load_rules()['paths']
+                                                if rule['provider'] == 'agy-client'))
+
+
 if __name__ == '__main__':
     unittest.main()

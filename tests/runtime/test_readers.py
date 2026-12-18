@@ -66,14 +66,6 @@ def strict(path):
     return value
 
 
-def enable_agy(home):
-    grant = home / ".local/state/vibe-workflow/agy-cli/enabled.json"
-    grant.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    grant.write_bytes(b"true\n")
-    grant.chmod(0o600)
-    return grant
-
-
 class ReaderTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -111,7 +103,7 @@ class ReaderTest(unittest.TestCase):
                              pool="opencode-go-subscription", account="opencode-go-workspace")
         self.google_route = dict(self.route, route="opencode-google-subscription:first", provider="google-ai-plan",
                                  model="gemini-4-neon", pool="google-ai-subscription", account="google-ai-plan")
-        self.antigravity_route = dict(self.route, route="agy-acp-subscription:gemini-4-neon", provider="agy-acp",
+        self.antigravity_route = dict(self.route, route="agy-acp-subscription:gemini-4-neon", provider="agy-client",
                                       model="gemini-4-neon", model_id="gemini-4-neon",
                                       pool="agy-acp-subscription", account="agy-acp-account")
         self.observations = importlib.import_module("runtime.accounts.routing_observations")
@@ -141,7 +133,6 @@ class ReaderTest(unittest.TestCase):
         return dict(id="invented-google", integrationID=integration, active=active, value=fields)
 
     def agy_usage_cmd(self, payload=None):
-        enable_agy(self.root)
         if payload is None:
             payload = dict(status="SUCCESS", usage=dict(total_tokens=0), command=dict(name="usage", data=dict(groups=[
                 dict(buckets=[
@@ -348,6 +339,14 @@ class ReaderTest(unittest.TestCase):
         fact = self.openc.billing_fact(self.settings, self.antigravity_route, now)
         self.assertIsNotNone(fact)
         self.assertEqual(fact["paid_crossover"], "unknown")
+
+    def test_stored_antigravity_account_stays_valid(self):
+        self.freeze()
+        self.assertEqual(self.opencode(family="antigravity")["state"], "stored")
+        stored = json.loads(self.openc._store(self.settings).read_text())
+        self.assertEqual(stored["antigravity"]["account"]["source"], "agy-acp")
+        self.assertIsNotNone(self.openc._part(stored, "antigravity")["account"])
+        self.assertIsNotNone(self.openc._account(self.settings, "antigravity", int(time.time())))
 
     def test_antigravity_refusals_end_continuity(self):
         self.freeze()

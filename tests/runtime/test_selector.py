@@ -581,22 +581,19 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(answer["state"], "selected", answer)
         self.assertEqual(answer["unmatched"], [ref])
 
-    def test_concrete_agy_id_keeps_its_effort_after_folding(self):
-        ident = self.models[0]["id"]
-        for rows in ([model("agy-acp", ident)], ag_models(ident + "-low", ident + "-high")):
-            with self.subTest(rows=rows):
-                ref = "agy-acp/" + ident + "-low"
-                answer = self.included([ref], models=rows)
-                self.assertEqual(answer["state"], "selected", answer)
-                self.assertEqual(answer["route"]["effort"], "low")
-                self.assertEqual(self.included([ref + "#high"], models=rows)["reason"], "unsupported_effort")
-
-    def test_versionless_concrete_id_preserves_effort_and_rejects_conflict(self):
+    def test_agy_effort_is_named_by_hash_within_its_variants(self):
         ident = self.models[0]["id"]
         rows = ag_models(ident + "-low", ident + "-high")
-        ref = "agy-acp/claude-opus-low"
-        self.assertEqual(self.included([ref], models=rows)["route"]["effort"], "low")
-        self.assertEqual(self.included([ref + "#high"], models=rows)["reason"], "unsupported_effort")
+        answer = self.included(["agy-client/" + ident + "#low"], models=rows)
+        self.assertEqual((answer["state"], answer["route"]["effort"]), ("selected", "low"))
+        self.assertEqual(self.included(["agy-client/" + ident + "#xhigh"], models=rows)["reason"], "unsupported_effort")
+        self.assertEqual(self.included(["agy-client/" + ident + "-low"], models=rows)["reason"], "model_not_found")
+
+    def test_versionless_agy_effort_keeps_and_rejects_conflict(self):
+        ident = self.models[0]["id"]
+        rows = ag_models(ident + "-low")
+        self.assertEqual(self.included(["agy-client/claude-opus#low"], models=rows)["route"]["effort"], "low")
+        self.assertEqual(self.included(["agy-client/claude-opus#high"], models=rows)["reason"], "unsupported_effort")
 
     def test_inclusion_does_not_guess_versions_labs_or_partial_names(self):
         versions = [model("openai", f"bright-{n}-bird") for n in range(1, 7)]
@@ -619,10 +616,10 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(answer["state"], "selected", answer)
         self.assertEqual((answer["route"]["effort"], answer["alternatives"]), ("slow", []))
         self.assertEqual(answer["unmatched_included"], [ident + "#missing"])
-        answer = self.included([ident + "#slow", "claude-agent/" + ident, "agy-acp/" + ident + "#low"], models=rows)
+        answer = self.included([ident + "#slow", "claude-agent/" + ident, "agy-client/" + ident + "#low"], models=rows)
         self.assertEqual({r["provider"]: r["effort"] for r in [answer["route"], *answer["alternatives"]]},
-                         {"claude-agent": "high", "agy-acp": "low"})
-        self.assertEqual(self.included(["agy-acp/" + ident + "#high"], models=rows)["reason"], "unsupported_effort")
+                         {"claude-agent": "high", "agy-client": "low"})
+        self.assertEqual(self.included(["agy-client/" + ident + "#high"], models=rows)["reason"], "unsupported_effort")
         self.source.exhausted.add(PATHS[0])
         result = self.included([ident + "#high"], models=rows)
         self.assertEqual((result["reason"], result["excluded"][0]["reason"]), ("no_eligible_route", "quota_exhausted"))
@@ -1282,15 +1279,17 @@ def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), gemini=
                 ("moonshot/kimi-x-1", 50, *go), *extra)
 
 
-def without_subagent_only():
-    """The shipped rules with no `subagent_only` flag: for tests of rules the preference would otherwise mask."""
+def with_subagent_only():
+    """The shipped rules with the Antigravity path flagged `subagent_only`: the shipped rules carry no flag, so only
+    tests of the preference itself ask for it."""
     rules = routing_paths.load_rules()
-    stripped = dict(rules, paths=[{k: v for k, v in rule.items() if k != "subagent_only"} for rule in rules["paths"]])
-    return mock.patch.object(routing_paths, "load_rules", new=lambda: copy.deepcopy(stripped))
+    flagged = dict(rules, paths=[dict(rule, subagent_only=True) if rule["path"] == antigravity.PATH else rule
+                                 for rule in rules["paths"]])
+    return mock.patch.object(routing_paths, "load_rules", new=lambda: copy.deepcopy(flagged))
 
 
 AG_NEON = antigravity.PATH + ":gemini-4-neon"
-AG_BALANCE = [model("claude-agent", "claude-sonnet-5-5"), model("agy-acp", "gemini-4-neon-high", variants=[], released=0)]
+AG_BALANCE = [model("claude-agent", "claude-sonnet-5-5"), model("agy-client", "gemini-4-neon", variants=["high"], released=0)]
 AG_FRESH = {"5h": fresh(20, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800)}  # 5h scores 4.0: a 1.5 boost
 SONNET_56 = "opencode-claude-subscription:claude-sonnet-5-6"
 KIMI = {n: f"opencode-go-subscription:kimi-x-{n}" for n in range(1, 7)}
@@ -1408,27 +1407,33 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(result["state"], "selected")
         return result
 
+    @with_subagent_only()
     def test_a_subagent_only_plan_wins_within_one_and_a_half(self):
         result = self.ag_pick()
         self.assertEqual(result["route"]["route"], AG_NEON)  # 8 / 1.5 < 6, with no readings
         self.assertIs(result["route"]["subagent_only"], True)
 
+    @with_subagent_only()
     def test_a_subagent_only_plan_above_one_and_a_half_loses(self):
         self.assertEqual(self.ag_pick(gemini=(4, 26, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 9.5 / 1.5 > 6
 
+    @with_subagent_only()
     def test_the_preference_stacks_with_an_expiry_boost(self):
         self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4), ag_hints=AG_FRESH)["route"]["route"], AG_NEON)  # 11 / 2.25
         self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 11 / 1.5 > 6
 
+    @with_subagent_only()
     def test_the_headroom_penalty_cancels_the_preference(self):
         near_limit = dict(AG_FRESH, **{"5h": fresh(95, 3600, 18000)})
         # 6.6 / 0.8 > 6; a penalty multiplied by the preference (1.2) would wrongly win at 5.5.
         self.assertEqual(self.ag_pick(gemini=(3, 17.4, 61.4), ag_hints=near_limit)["route"]["route"], CLAUDE_ROUTE)
 
+    @with_subagent_only()
     def test_a_below_bar_subagent_only_model_never_wins(self):
         # 3.5 is below the bar of 60 and above half of 6, so the near-price clause keeps it out too.
         self.assertEqual(self.ag_pick(gemini=(2, 8, 59))["route"]["route"], CLAUDE_ROUTE)
 
+    @with_subagent_only()
     def test_a_subagent_only_copy_wins_an_exact_tie_over_the_home_copy(self):
         models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
         result = self.select(Facts(), models=models, raw=TIE_BODY)
@@ -1436,8 +1441,7 @@ class BalanceTest(unittest.TestCase):
                          [AG_OPUS, CLAUDE_OPUS])
 
     def test_a_rule_without_the_flag_keeps_the_raw_order(self):
-        with without_subagent_only():
-            self.assertEqual(self.ag_pick()["route"]["route"], CLAUDE_ROUTE)
+        self.assertEqual(self.ag_pick()["route"]["route"], CLAUDE_ROUTE)
 
     def test_an_invalid_price_keeps_the_raw_order(self):
         with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
@@ -1858,6 +1862,7 @@ class MovingClockTest(unittest.TestCase):
         result = self.select(Ticking(hints, self.clock, jump_at=5, jump=10), Fetch(balance_body()))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
 
+    @with_subagent_only()
     def test_a_preference_only_promotion_survives_a_slow_confirmation(self):
         # No reading supports the order, so none can reset or age out while the final confirmation takes ten seconds.
         self.models = list(AG_BALANCE)
@@ -1930,8 +1935,6 @@ class MovingClockTest(unittest.TestCase):
 class AgyStore:
     """A proved `agy` login in the real local account store at the fixed clock."""
     def agy_home(self):
-        from tests.runtime.test_readers import enable_agy
-        self.grant = enable_agy(self.root)
         env = mock.patch.dict(os.environ, XDG_STATE_HOME=str(self.root / ".local/state"))
         env.start()
         self.addCleanup(env.stop)
@@ -2118,7 +2121,6 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
         self.assertEqual(result["usage_refresh"], ["chatgpt"])
 
-    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_an_antigravity_route_in_the_group_asks_for_its_read(self):
         # Claude and Antigravity copies of one model at an exact tie: the Claude plan's copy is the baseline.
         source = Due({CLAUDE_OPUS: CLAUDE_PLAIN})
@@ -2142,7 +2144,6 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertEqual(sorted(routing_paths.path_of(route) for route in source.due_reads),
                          [AG_PATH, "opencode-chatgpt-subscription"])
 
-    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_antigravity_demand_asks_when_due_against_another_plan(self):
         from runtime.plans.antigravity import agy
         self.agy_home()
@@ -2157,7 +2158,6 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         self.assertNotIn("usage_refresh", self.select(alone, models=models, raw=TIE_BODY))
         self.assertEqual(alone.due_reads, [])
 
-    @without_subagent_only()  # tests the usage read, not the preference that would reorder its copies
     def test_antigravity_beside_an_unmetered_plan_asks_because_it_can_pass_it(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 4, 20, 60), ("google/gemini-4-neon", 10, 4, 20, 60),
                    ("google/gemini-4-carbon", 10, 3, 15, 60))  # carbon costs 6 and neon 8: in band, carbon first
@@ -2265,8 +2265,19 @@ AG_IDS = ("claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high
           "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "gemini-3.5-flash-lite")
 
 
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
 def ag_models(*names):
-    return [model("agy-acp", name, variants=[], released=0) for name in names or AG_IDS]
+    """The `agy-client` host list: one entry per backend base, listing the efforts its concrete names carry."""
+    hosts = {}
+    for name in names or AG_IDS:
+        base, _, effort = name.rpartition("-")
+        if effort not in EFFORT_ORDER or not base:
+            base, effort = name, None
+        hosts.setdefault(base, set()).update([effort] if effort else [])
+    return [model("agy-client", base, variants=[e for e in EFFORT_ORDER if e in efforts], released=0)
+            for base, efforts in hosts.items()]
 
 
 class AntigravityTest(unittest.TestCase):
@@ -2292,7 +2303,7 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual((result["state"], result["route"]["route"], result["alternatives"], result["excluded"]),
                          ("selected", AG_PATH + ":gemini-4-neon", [], []))
         self.assertEqual((result["route"]["provider"], result["route"]["model"], result["route"]["effort"]),
-                         ("agy-acp", "gemini-4-neon", "high"))
+                         ("agy-client", "gemini-4-neon", "high"))
 
     def test_antigravity_pick_keeps_base_and_effort(self):
         from runtime.plans.antigravity import route as antigravity
@@ -2308,7 +2319,7 @@ class AntigravityTest(unittest.TestCase):
                     effort = routing.effort_for(level, route["variants"], work_kind=work_kind)
                     self.assertIn(effort, route["variants"])
                     self.assertEqual((pick["provider"], pick["effort"], pick["model"]),
-                                     ("agy-acp", effort, route["model"]))
+                                     ("agy-client", effort, route["model"]))
                     self.assertEqual(pick["model_id"], route["model_id"])
                     self.assertFalse(set(antigravity.PRIVATE) & set(pick))
                 self.assertFalse(set(antigravity.PRIVATE) & set(result))
@@ -2321,10 +2332,10 @@ class AntigravityTest(unittest.TestCase):
                          ("gemini-3.5-flash-lite", None, "openrouter"))
 
     def test_excluding_concrete_or_base_id_excludes_route(self):
-        cases = (("agy-acp/claude-opus-5-5-high", "claude-opus-5-5"),
-                 ("claude-opus-5-5-low", "claude-opus-5-5"),
-                 ("agy-acp/gemini-4-hydrogen-low#high", "gemini-4-hydrogen"),
-                 ("agy-acp/gemini-4-neon#high", "gemini-4-neon"),
+        cases = (("agy-client/claude-opus-5-5#high", "claude-opus-5-5"),
+                 ("claude-opus-5-5", "claude-opus-5-5"),
+                 ("agy-client/gemini-4-hydrogen#high", "gemini-4-hydrogen"),
+                 ("agy-client/gemini-4-neon#high", "gemini-4-neon"),
                  (AG_PATH + ":gemini-4-neon", "gemini-4-neon"), ("gemini-4-neon", "gemini-4-neon"))
         for entry, base in cases:
             with self.subTest(entry=entry):
@@ -2339,7 +2350,7 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual((other["excluded"], other["unmatched"]), ([], ["openai/claude-opus-5-5-high"]))
 
     def test_concrete_id_identity_is_base(self):
-        sonnet = dict(provider="agy-acp", id="claude-sonnet-5-5-low")
+        sonnet = dict(provider="agy-client", id="claude-sonnet-5-5")
         for warmed in (False, True):
             with self.subTest(warmed=warmed):
                 if warmed:
@@ -2349,9 +2360,9 @@ class AntigravityTest(unittest.TestCase):
                 self.assertEqual(selector.rater_id(ag_models(sonnet["id"])[0], state_dir=self.root),
                                  dict(creator="anthropic", key="claude-sonnet-5-5"))
                 for models in ([], ag_models()):
-                    self.assertEqual(selector.review_lab("agy-acp/claude-opus-5-5-high", models,
+                    self.assertEqual(selector.review_lab("agy-client/claude-opus-5-5#high", models,
                                                          state_dir=self.root), "anthropic")
-                    self.assertEqual(selector.review_lab("agy-acp/gemini-4-neon#xhigh", models,
+                    self.assertEqual(selector.review_lab("agy-client/gemini-4-neon#xhigh", models,
                                                          state_dir=self.root), "google")
 
     def test_a_claude_model_from_this_pool_is_not_an_independent_reviewer_of_the_claude_plan(self):
@@ -2382,15 +2393,6 @@ class AntigravityQuotaTest(AgyStore, unittest.TestCase):
         source = routing_observations.LocalSource(self.root / "router.json") if source is None else source
         request = dict(v=2, work_kind="implementation", task=dict(TASK), models=AG_QUOTA_MODELS)
         return select(request, state_dir=self.root, source=source, fetch=Fetch(AG_QUOTA_BODY), now=NOW)
-
-    def test_disabled_cached_agy_cannot_win(self):
-        self.assertEqual(self.prove(), "stored")
-        self.assertEqual(self.run_select()["state"], "selected")
-        self.grant.unlink()
-        self.assertNotEqual(self.run_select()["state"], "selected")
-        picked = council.pick(dict(v=1, count=1, models=AG_QUOTA_MODELS), state_dir=self.root,
-                              fetch=Fetch(AG_QUOTA_BODY), now=NOW)
-        self.assertEqual(picked["seats"], [])
 
     def test_antigravity_group_pause_reports_retry(self):
         self.assertEqual(self.prove(), "stored")
@@ -2456,7 +2458,6 @@ class HomePlanTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        without_subagent_only().start()
         self.addCleanup(mock.patch.stopall)
 
     def select(self, source, models, raw=TIE_BODY, **extra):
@@ -2492,7 +2493,7 @@ class HomePlanTest(unittest.TestCase):
         result = self.select(Facts(), given)
         self.assertEqual(self.routes(result), [CLAUDE_OPUS, AG_PATH + ":claude-sonnet-5-5", AG_OPUS])
         self.assertNotIn("key", result["route"])
-        result = self.select(Facts(), given, constraints=dict(excluded_models=["agy-acp/claude-opus-5-5-high"]))
+        result = self.select(Facts(), given, constraints=dict(excluded_models=["agy-client/claude-opus-5-5#high"]))
         self.assertEqual(self.routes(result), [AG_PATH + ":claude-sonnet-5-5", CLAUDE_OPUS])
 
     def test_google_home_comes_from_the_google_entry(self):

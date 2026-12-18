@@ -130,20 +130,19 @@ class CouncilTest(unittest.TestCase):
         self.assertEqual(facts.calls, [("acquire", 2)])
 
     def test_roster_named_efforts_of_one_base(self):
-        low, high = (model("agy-acp", f"claude-opus-5-5-{effort}", variants=[])
-                     for effort in ("low", "high"))
-        names = [("agy-acp", low["id"]), ("agy-acp", high["id"]), ("claude-agent", "opus")]
+        host = model("agy-client", "claude-opus-5-5", variants=["low", "high"])
+        names = [("agy-client", host["id"]), ("claude-agent", "opus")]
         facts = Facts()
-        answer = self.roster([low, high, model("claude-agent", "opus")], facts)
+        answer = self.roster([host, model("claude-agent", "opus")], facts)
         self.assertEqual(answer["state"], "checked")
         self.assertEqual([(s["provider"], s["id"], s["status"], s["paid_overflow"]) for s in answer["seats"]],
                          [(*name, "ok", "blocked") for name in names])
         self.assertEqual(facts.calls, [("acquire", 2)])
         facts = Facts()
         facts.exhausted = {sel.AG_PATH}
-        answer = self.roster([low, model("claude-agent", "opus"), high], facts)
+        answer = self.roster([host, model("claude-agent", "opus")], facts)
         self.assertEqual([(s["provider"], s["id"], s["status"]) for s in answer["seats"]],
-                         [(*names[0], "quota_exhausted"), (*names[2], "ok"), (*names[1], "quota_exhausted")])
+                         [(*names[0], "quota_exhausted"), (*names[1], "ok")])
         self.assertTrue(all(set(seat) == {"provider", "id", "status", "paid_overflow"} for seat in answer["seats"]))
 
     def test_invalid_requests(self):
@@ -218,8 +217,8 @@ class PickTest(unittest.TestCase):
         self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
         self.assertEqual([(s["provider"], s["id"], s["variant"], s["creator"], s["score"], s["score_source"])
                           for s in answer["seats"]],
-                         [("agy-acp", "gemini-4-neon", "high", "google", 62.0, "openrouter"),
-                          ("agy-acp", "claude-opus-5-5", "high", "anthropic", 59.0, "openrouter")])
+                         [("agy-client", "gemini-4-neon", "high", "google", 62.0, "openrouter"),
+                          ("agy-client", "claude-opus-5-5", "high", "anthropic", 59.0, "openrouter")])
         for seat in answer["seats"]:
             self.assertFalse(set(antigravity.PRIVATE) & set(seat))
         self.models = sel.ag_models("gemini-3.5-flash-lite")
@@ -227,7 +226,7 @@ class PickTest(unittest.TestCase):
         self.assertEqual((seat["id"], seat["variant"]), ("gemini-3.5-flash-lite", None))
 
     def test_js_catalog_mixes_with_native_google_for_selection_and_both_council_paths(self):
-        entries = [dict(provider="agy-acp", id="claude-opus-5-5", model="claude-opus-5-5", family=None,
+        entries = [dict(provider="agy-client", id="claude-opus-5-5", model="claude-opus-5-5", family=None,
                         variants=["high"], context=None, released=None)]
         self.models = [sel.model("google-ai-plan", "gemini-4-neon"), *entries]
         self.fetch = sel.Fetch(sel.AG_BODY)
@@ -238,7 +237,7 @@ class PickTest(unittest.TestCase):
         roster = council.roster(dict(v=1, models=self.models), state_dir=self.root, source=self.source, now=sel.NOW)
         self.assertEqual([s["status"] for s in roster["seats"]], ["ok", "ok"])
         picked = self.pick(count=2)
-        self.assertEqual({s["provider"] for s in picked["seats"]}, {"google-ai-plan", "agy-acp"})
+        self.assertEqual({s["provider"] for s in picked["seats"]}, {"google-ai-plan", "agy-client"})
         for result in (answer, roster, picked):
             for key in ("admission", "reservation", "spend_permit"):
                 self.assertIs(result[key], False)
@@ -256,7 +255,7 @@ class PickTest(unittest.TestCase):
         answer = self.pick(count=2)
         self.assertEqual((answer["state"], answer["reason"]), ("picked", None))
         self.assertEqual([(s["provider"], s["id"], s["creator"]) for s in answer["seats"]],
-                         [("agy-acp", "gemini-4-neon", "google"),
+                         [("agy-client", "gemini-4-neon", "google"),
                           ("claude-agent", "claude-opus-5-5", "anthropic")])
         self.assertEqual(self.source.hint_reads, [])
 

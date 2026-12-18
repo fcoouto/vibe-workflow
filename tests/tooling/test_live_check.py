@@ -484,15 +484,15 @@ class PathTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authorized"):
             live_check.authorized_paths(dup)
 
-    def test_agy_acp_route_is_accepted_but_never_probed(self):
+    def test_agy_client_route_is_accepted_but_never_probed(self):
         config = json.loads(live_check.ROUTES.read_text())
-        rule = next((rule for rule in config["paths"] if rule["provider"] == "agy-acp"), None)
+        rule = next((rule for rule in config["paths"] if rule["provider"] == "agy-client"), None)
         self.assertIsNotNone(rule)
         self.assertEqual((rule["path"], rule["billing_class"]),
                          ("agy-acp-subscription", "included_subscription"))
-        self.assertNotIn("agy-acp", live_check.authorized_paths(config))
-        self.assertNotIn("agy-acp", live_check.PATHS)
-        self.assertNotIn("agy-acp", live_check.AUTHORIZED)
+        self.assertNotIn("agy-client", live_check.authorized_paths(config))
+        self.assertNotIn("agy-client", live_check.PATHS)
+        self.assertNotIn("agy-client", live_check.AUTHORIZED)
 
     def test_each_malformed_route_config_refuses_for_its_own_reason(self):
         # Every case but the missing one keeps the authorized route, so only the one named defect can make the check refuse.

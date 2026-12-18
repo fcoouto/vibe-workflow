@@ -70,9 +70,8 @@ def _key(route, catalog):
 
 def _excluded(item, key, entries):
     """True when an excluded_models entry names this route: its bare model name, its catalog key or its route name
-    exactly, or its provider/model with any #variant dropped from the entry. A folded route also answers to every
-    concrete id folded into it."""
-    names = (item['model'], *antigravity.concrete(item))
+    exactly, or its provider/model with any #variant dropped from the entry."""
+    names = (item['model'],)
     pairs = [f"{item['provider']}/{name}" for name in names]
     for entry in entries:
         if entry.split('#', 1)[0] in pairs or entry in (key, item['route']):
@@ -103,7 +102,7 @@ def _inclusions(models, routed, keys, entries, cache):
         owners[route] = owner
         if owner:
             creators.setdefault(key, set()).add(owner)
-        ids = (item['model'], *antigravity.concrete(item))
+        ids = (item['model'],)
         aliases = (*ids, key, *(labels.get((provider, ident)) for ident in ids))
         names[route] = {_model_name(name) for name in aliases if name}
 
@@ -133,14 +132,6 @@ def _inclusions(models, routed, keys, entries, cache):
             choices[ident] = min(pair, choices.get(ident, pair))
         if len(choices) > 1:
             return {}, dict(reason='ambiguous_model', candidates=sorted(choices.values())[:5])
-        concrete = next((variant for item in matches for variant, target in item.get('targets', {}).items()
-                         if variant and (_model_name(target) == query or
-                                         versionless and scores.family_key(_model_name(target)) == query)), None)
-        if concrete and effort and concrete != effort:
-            missing.append(entry)
-            unsupported = True
-            continue
-        effort = effort or concrete
         supported = False
         for item in matches if provider else scope:
             if identity(item) not in choices or effort and effort not in item['variants']:
@@ -756,9 +747,7 @@ def _model_identity(model, state_dir):
     except Exception:
         found = []
     path = found[0]['path'] if found else None
-    # An Antigravity id carries its effort; the model it names is the backend base.
-    model_id = antigravity.base_of(model['id']) if path == antigravity.PATH else model['id']
-    return _identify(path, model['id'], model_id, state_dir)
+    return _identify(path, model['id'], model['id'], state_dir)
 
 
 def _identity(entry, model, state_dir):

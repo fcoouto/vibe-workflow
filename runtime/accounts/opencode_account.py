@@ -298,7 +298,7 @@ def _part(state, family):
     value = state.get(family) if type(state) is dict else None
     if family == 'antigravity' and type(value) is dict:
         record = value.get('account')
-        if type(record) is dict and 'pending' not in record and record.get('source') != antigravity.PROVIDER:
+        if type(record) is dict and 'pending' not in record and record.get('source') != antigravity.SOURCE:
             return dict(value, account=None)
     return value if type(value) is dict else {}
 
@@ -861,7 +861,7 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
     a transport failure brings back only proved continuity, pending; an interrupted read leaves an unprovable fence.
     """
     environ = os.environ if environ is None else environ
-    wanted = tuple(name for name in FAMILIES if name in families and (name != 'antigravity' or agy.enabled(environ)))
+    wanted = tuple(name for name in FAMILIES if name in families)
     if not wanted:
         return dict(state='fresh', reason=None, families={})
     try:
