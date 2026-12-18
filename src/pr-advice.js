@@ -163,7 +163,8 @@ function isPreview(words) {
 }
 
 // Parts that change the folder, environment or command meaning for later parts of a chain.
-const CONTEXT = new Set(["cd", "pushd", "popd", "export", "unset", "set", "source", ".", "eval", "exec", "alias"])
+const CONTEXT = new Set(["cd", "pushd", "popd", "export", "unset", "set", "source", ".", "eval", "exec", "alias",
+  "builtin", "command", "declare", "typeset", "local", "readonly"])
 const isDelivery = (words) => (words[0] === "git" && (words[1] === "push" || (words[1] === "-C" && words[3] === "push"))) ||
   (words[0] === "gh" && words[1] === "pr" && ["create", "merge", "ready"].includes(words[2]))
 
@@ -174,9 +175,11 @@ export function titleActions(command) {
   const actions = []
   for (const part of parts) {
     const words = part.map(word => word.text)
-    if (CONTEXT.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) return null
+    if (CONTEXT.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[0])) return null
     if (words[0] === "rtk") words.shift()
-    if (!isDelivery(words)) continue
+    if (words[0] === "gh" && words[1] === "repo" && words[2] === "set-default") return null
+    // The checkout is read after the whole call: once a delivery ran, a later part must not move HEAD or the branch.
+    if (!isDelivery(words)) { if (actions.length) return null; continue }
     const action = deliveryOf(words)
     if (!action) return null
     actions.push(action)

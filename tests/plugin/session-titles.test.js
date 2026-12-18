@@ -2451,6 +2451,17 @@ test("a chained create and merge in one call reaches five cells only with one ve
   }
 })
 
+test("a chained push's pull/new link does not hide the created PR URL", async t => {
+  const h = await host(t, { cleanup: true, project: tmpdir() })
+  h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
+  const push = "remote: Create a pull request for 'feat/x' on GitHub by visiting:\nremote:   https://github.com/org/repo/pull/new/feat/x"
+  await h.shell("git push -u origin feat/x && gh pr create --draft", "ses_1", created(`${push}\n${pull.url}`))
+  await h.shell("gh pr merge 7 --merge", "ses_1", success)
+  rmSync(h.root, { recursive: true })
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+})
+
 test("planless create, merge and remove in one turn requires verified creation", async t => {
   for (const url of [pull.url, pull.url.replace("org", "other"), `${pull.url}\n${pull.url}`]) {
     const h = await host(t, { cleanup: true, project: tmpdir() })

@@ -19,6 +19,13 @@ test("title actions accept && chains of strict parts and record every delivery p
   assert.deepEqual(titleActions("gh pr ready 5 && gh pr merge 5 --merge"), [{ kind: "pr_ready", number: 5 }, { kind: "pr_merge", number: 5 }])
   assert.equal(titleActions("git status && echo ok"), null)
   assert.deepEqual(titleActions("git commit -m push && gh pr merge 3"), [{ kind: "pr_merge", number: 3 }])
+  assert.deepEqual(titleActions("git checkout feat/x && git push origin HEAD"), [{ kind: "push", head: "HEAD" }])
+  // A later part could move HEAD, the branch or gh's repository after the delivery ran; context builtins hide a cd or env.
+  for (const command of ["builtin cd ../wt && git push origin HEAD", "command cd ../wt && git push origin HEAD",
+    "declare -x GH_REPO=o/r && gh pr merge 7", "typeset -x GH_REPO=o/r && gh pr merge 7", "local x && gh pr merge 7",
+    "readonly GH_REPO=o/r && gh pr merge 7", "X+=1 && gh pr merge 7", "git push origin HEAD && git checkout feat/b",
+    "git push origin HEAD && git status && gh pr create", "gh pr merge 7 && git pull", "gh repo set-default up/r && gh pr merge 7"])
+    assert.equal(titleActions(command), null, command)
   for (const command of ["cd ../wt && git push origin HEAD", "export GH_REPO=o/r && gh pr merge 5", "X=1 && gh pr merge 5",
     "pushd a && gh pr merge 5", "source env && gh pr merge 5", ". env && gh pr merge 5", "eval x && gh pr merge 5",
     "git push -n origin x && gh pr create", "gh pr create -R o/r && gh pr merge 5", "&& gh pr merge 3", "gh pr merge 3 &&",

@@ -78,9 +78,10 @@ function createdPull(result) {
   const output = Array.isArray(content) ? content.filter(part => part?.type === "text").map(part => part.text).join("\n")
     : content || result?.output
   if (typeof output !== "string" || output.length > 65536) return
-  const urls = output.match(/https?:\/\/\S+/gi)
-  if (urls?.length !== 1) return
-  const match = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(urls[0])
+  // Only PR links count: a chained push prints GitHub's `pull/new/<branch>` link, which names no PR.
+  const pulls = (output.match(/https?:\/\/\S+/gi) ?? []).filter(url => /\/pull\/[1-9]\d*$/i.test(url))
+  if (pulls.length !== 1) return
+  const match = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(pulls[0])
   if (match && Number.isSafeInteger(+match[2])) return { repo: match[1].toLowerCase(), number: +match[2] }
 }
 
