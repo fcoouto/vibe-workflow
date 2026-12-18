@@ -187,16 +187,22 @@ ranks ahead of below-level named models.
 These are injected notes, so `scripts/live_check.py --injection` must pass after the
 change (pre-authorized by `AGENTS.md`).
 
+The `smart_router_select` description must stay under 2048 characters (the
+`claude-agent` bridge cuts it there; `plugin.test.js` checks it), and it has about
+55 to spare. So only the tie-break stays in `definitions`; the caller rule goes in
+`ROUTER_NOTE`, which rides on the `subagent` tool's `model` parameter schema and is
+passed whole (coordinator's call after the plan review).
+
 - `definitions` (rubric): replace "Unsure whether it is critical: say critical."
-  with "Unsure whether it is critical: say critical, except for a diff review: say
-  shared unless a concrete path reaches those harms." Keep the rest.
-- `definitions`: after "One request per delegated task…", add "A fresh child session
-  is a new task: request a pick first. Resuming the same child keeps its model. A
-  re-review resumes the earlier reviewer or makes its own request, rated by its own
-  facts."
-- `ROUTER_NOTE`: change "before delegating outside Council, call
-  smart_router_select" to "before each fresh delegation outside Council, call
-  smart_router_select" and add "Resuming a child keeps its model."
+  with "Unsure whether it is critical: say critical (shared for a diff review)."
+  The critical definition just before it already names the harms. Keep the rest.
+- `ROUTER_NOTE`: replace "Smart Router is on: before delegating outside Council,
+  call smart_router_select with files, spec and risk and wait for its result, even
+  for a named model." with "Smart Router is on: before each fresh delegation
+  outside Council, call smart_router_select with files, spec and risk and wait for
+  its result, even for a named model. Resuming a child keeps its model. A re-review
+  resumes the earlier reviewer or makes its own request, rated by its own facts."
+  Keep it as `+`-joined double-quoted literals (`scripts/live_check.py` reads it).
 - `reviewing` description, three sentences: "For a review, give the author's
   model_ref (provider/model or provider/creator/model). Smart Router excludes the
   author model and prefers a reviewer from another lab who meets the level, unless
