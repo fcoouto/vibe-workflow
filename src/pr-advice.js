@@ -77,6 +77,7 @@ function skipSubstitution(text, i) {
 }
 
 // A word keeps `quoted` (any quoted part) and `bare` (it began unquoted) so flags are never read from quoted text.
+// Strict mode rejects every operator except `&&`, which splits parts; an empty part rejects the whole text.
 function simpleCommands(text, strict = false) {
   const commands = [[]]
   const pending = []
@@ -89,6 +90,13 @@ function simpleCommands(text, strict = false) {
   const split = () => { flush(); if (commands.at(-1).length) commands.push([]) }
   while (i < text.length) {
     const c = text[i]
+    if (strict && c === "&" && text[i + 1] === "&") {
+      flush()
+      if (!commands.at(-1).length) return []
+      commands.push([])
+      i += 2
+      continue
+    }
     if (strict && (SEPARATORS.has(c) || "\n\r$`<>\\#*?[]~".includes(c))) return []
     if (c === "\\") { open(true); word.text += text[i + 1] ?? ""; i += 2 }
     else if (c === "'") {
@@ -124,6 +132,7 @@ function simpleCommands(text, strict = false) {
     else { open(false); word.text += c; i++ }
   }
   flush()
+  if (strict && !commands.at(-1).length) return []
   return commands.filter((words) => words.length)
 }
 
@@ -153,11 +162,29 @@ function isPreview(words) {
   return false
 }
 
-// Unlike advice, delivery needs proof that this one literal command ran.
-export function titleAction(command) {
-  const words = simpleCommands(command, true)[0]?.map(word => word.text)
-  if (!words) return null
-  if (words[0] === "rtk") words.shift()
+// Parts that change the folder, environment or command meaning for later parts of a chain.
+const CONTEXT = new Set(["cd", "pushd", "popd", "export", "unset", "set", "source", ".", "eval", "exec", "alias"])
+const isDelivery = (words) => (words[0] === "git" && (words[1] === "push" || (words[1] === "-C" && words[3] === "push"))) ||
+  (words[0] === "gh" && words[1] === "pr" && ["create", "merge", "ready"].includes(words[2]))
+
+// Unlike advice, delivery needs proof that these literal commands ran: one command, or parts joined only by `&&`,
+// whose zero exit proves every part ran and succeeded. Null when rejected or when no part is a delivery.
+export function titleActions(command) {
+  const parts = simpleCommands(command, true)
+  const actions = []
+  for (const part of parts) {
+    const words = part.map(word => word.text)
+    if (CONTEXT.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) return null
+    if (words[0] === "rtk") words.shift()
+    if (!isDelivery(words)) continue
+    const action = deliveryOf(words)
+    if (!action) return null
+    actions.push(action)
+  }
+  return actions.length ? actions : null
+}
+
+function deliveryOf(words) {
   if (words[0] === "git") {
     let dir
     words.shift()
@@ -167,7 +194,7 @@ export function titleAction(command) {
       if (!dir) return null
     }
     if (words.shift() !== "push") return null
-    const args = words.filter(word => !["-u", "--set-upstream", "--force-with-lease"].includes(word))
+    const args = words.filter(word => !["-u", "--set-upstream", "--force-with-lease", "-q", "--quiet"].includes(word))
     if (args.length > 2 || (args.length && args[0] !== "origin") ||
         (args.length === 2 && !/^[\w][\w./-]*$/.test(args[1]))) return null
     return { kind: "push", ...(dir && { dir }), ...(args[1] && { head: args[1] }) }
@@ -185,6 +212,11 @@ export function titleAction(command) {
         action.head = args[i]
       }
     } else if (verb === "merge" && ["--merge", "--rebase", "--squash", "--delete-branch", "-m", "-r", "-s", "-d"].includes(arg)) continue
+    else if (verb === "merge" && arg === "--match-head-commit") {
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args[++i] ?? "")) return null
+    } else if (verb === "merge" && ["--subject", "-t", "--body", "-b", "--body-file", "-F"].includes(arg)) {
+      if (++i >= args.length) return null
+    }
     else if (!action.number && /^[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg))) action.number = Number(arg)
     else return null
   }

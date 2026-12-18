@@ -1,16 +1,42 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { classify, createAdvisor, titleAction } from "../../src/pr-advice.js"
+import { classify, createAdvisor, titleActions } from "../../src/pr-advice.js"
 
 test("title actions accept a single foreground command only", () => {
   for (const command of ["false && gh pr merge 3 || true", "gh pr create &", "gh pr create; true",
     "git push -n origin HEAD", "rtk git push origin HEAD:other", "git push --all", "git push origin $(branch)",
     "gh pr ready 3 --undo", "gh pr create -R remote", "gh pr create '--dry-run'", "gh pr merge --auto",
     "gh pr merge 2 3", "GH_REPO=x gh pr create", "gh pr create --help", "gh pr create >log", "git -C $dir push"])
-    assert.equal(titleAction(command), null, command)
-  assert.deepEqual(titleAction("gh pr ready 3"), { kind: "pr_ready", number: 3 })
-  assert.equal(titleAction("rtk gh pr create -t 'A & B' --body-file note --draft").kind, "pr_create")
-  assert.deepEqual(titleAction("git -C '../tree x' push -u origin HEAD"), { kind: "push", dir: "../tree x", head: "HEAD" })
+    assert.equal(titleActions(command), null, command)
+  assert.deepEqual(titleActions("gh pr ready 3"), [{ kind: "pr_ready", number: 3 }])
+  assert.equal(titleActions("rtk gh pr create -t 'A & B' --body-file note --draft")[0].kind, "pr_create")
+  assert.deepEqual(titleActions("git -C '../tree x' push -u origin HEAD"), [{ kind: "push", dir: "../tree x", head: "HEAD" }])
+})
+
+test("title actions accept && chains of strict parts and record every delivery part in order", () => {
+  assert.deepEqual(titleActions("git fetch -q origin main && git push -u origin feat/x && gh pr create --draft -t T"),
+    [{ kind: "push", head: "feat/x" }, { kind: "pr_create" }])
+  assert.deepEqual(titleActions("gh pr ready 5 && gh pr merge 5 --merge"), [{ kind: "pr_ready", number: 5 }, { kind: "pr_merge", number: 5 }])
+  assert.equal(titleActions("git status && echo ok"), null)
+  assert.deepEqual(titleActions("git commit -m push && gh pr merge 3"), [{ kind: "pr_merge", number: 3 }])
+  for (const command of ["cd ../wt && git push origin HEAD", "export GH_REPO=o/r && gh pr merge 5", "X=1 && gh pr merge 5",
+    "pushd a && gh pr merge 5", "source env && gh pr merge 5", ". env && gh pr merge 5", "eval x && gh pr merge 5",
+    "git push -n origin x && gh pr create", "gh pr create -R o/r && gh pr merge 5", "&& gh pr merge 3", "gh pr merge 3 &&",
+    "true && && gh pr merge 3", "gh pr merge 3 || true", "true; gh pr merge 3", "gh pr merge 3 | tail", "gh pr merge 3 2>&1"])
+    assert.equal(titleActions(command), null, command)
+})
+
+test("title actions accept quiet pushes and safe merge flags", () => {
+  const sha = "a".repeat(40)
+  assert.deepEqual(titleActions("git push -q origin feat/x"), [{ kind: "push", head: "feat/x" }])
+  assert.deepEqual(titleActions("git push --quiet -u origin HEAD"), [{ kind: "push", head: "HEAD" }])
+  assert.deepEqual(titleActions(`gh pr merge 5 --merge --match-head-commit ${sha} --subject 'S' -b body -F f`),
+    [{ kind: "pr_merge", number: 5 }])
+  assert.deepEqual(titleActions(`gh pr merge 5 --match-head-commit ${"b".repeat(64)}`), [{ kind: "pr_merge", number: 5 }])
+  for (const command of ["gh pr merge 5 --match-head-commit abc", `gh pr merge 5 --match-head-commit ${"A".repeat(40)}`,
+    "gh pr merge 5 --match-head-commit", "gh pr merge 5 --subject", "gh pr merge 5 --admin", "gh pr merge 5 --auto",
+    "gh pr merge 5 -R o/r"])
+    assert.equal(titleActions(command), null, command)
 })
 
 const on = { state: "on", agent_merge: false }
