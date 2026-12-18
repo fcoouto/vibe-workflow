@@ -4,7 +4,8 @@ import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
   symlinkSync, writeFileSync } from "node:fs"
-import { Agent, request as httpRequest } from "node:http"
+import { Agent, IncomingMessage, request as httpRequest, Server, ServerResponse } from "node:http"
+import { Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -230,16 +231,18 @@ test("a wrong token, a missing Authorization, a foreign Host, a method or a path
   const sb = sandbox(t)
   const { calls, port, token } = await serve(t, sb)
   const cases = [
-    ["wrong token is 401", { token: "0".repeat(64) }, 401],
-    ["missing Authorization is 401", {}, 401],
-    ["Host localhost is 421", { token, host: `localhost:${port}` }, 421],
-    ["GET is 405", { token, method: "GET" }, 405],
-    ["unknown path is 404", { token, path: "/v1/other" }, 404],
+    ["wrong token is 401", { token: "0".repeat(64) }, 401, "unauthorized"],
+    ["missing Authorization is 401", {}, 401, "unauthorized"],
+    ["Host localhost is 421", { token, host: `localhost:${port}` }, 421, "bad_host"],
+    ["GET is 405", { token, method: "GET" }, 405, "method_not_allowed"],
+    ["unknown path is 404", { token, path: "/v1/other" }, 404, "not_found"],
   ]
-  for (const [name, options, status] of cases) {
+  for (const [name, options, status, reason] of cases) {
     await t.test(name, async () => {
       const res = await send(port, options.path ?? "/v1/select", { body: valid(), ...options })
       assert.equal(res.status, status)
+      assert.equal(res.text, REFUSED(reason))
+      if (status === 405) assert.equal(res.headers.allow, "POST")
     })
   }
   assert.deepEqual(calls, [])
@@ -370,6 +373,45 @@ test("close closes idle keep-alive sockets", async (t) => {
   endpoint.close()
   await closed
   assert.equal(first.socket.destroyed, true)
+})
+
+test("a body one byte over the limit is answered 413 and never reaches the handler", async (t) => {
+  const sb = sandbox(t)
+  const { calls, port, token } = await serve(t, sb)
+  // The overflow is detected only when the last byte is read, so nothing is left unread and no reset races the 413.
+  const res = await send(port, "/v1/select", { token, body: Buffer.alloc(MAX_BYTES + 1, "a") })
+  assert.equal(res.status, 413)
+  assert.equal(res.text, REFUSED("too_large"))
+  assert.deepEqual(calls, [])
+})
+
+test("a request emitted after close is refused without reading the closed server's address", async (t) => {
+  const sb = sandbox(t)
+  const listening = []
+  const hadOwn = Object.hasOwn(Server.prototype, "listen")
+  const originalListen = Server.prototype.listen
+  Server.prototype.listen = function listen(...args) {
+    listening.push(this)
+    return originalListen.apply(this, args)
+  }
+  t.after(() => {
+    if (hadOwn) Server.prototype.listen = originalListen
+    else delete Server.prototype.listen
+  })
+  const endpoint = await startEndpoint(options(sb))
+  assert.notEqual(endpoint, null)
+  endpoint.close()
+  const [server] = listening
+  assert.equal(server.address(), null)
+  const socket = new Socket()
+  t.after(() => socket.destroy())
+  const req = new IncomingMessage(socket)
+  req.method = "POST"
+  req.url = "/v1/select"
+  req.headers = { host: "localhost:1" }
+  const res = new ServerResponse(req)
+  assert.doesNotThrow(() => server.emit("request", req, res))
+  assert.equal(res.statusCode, 421)
 })
 
 test("a body over the limit is cut off with 413 and never reaches the handler", async (t) => {

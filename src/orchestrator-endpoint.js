@@ -143,7 +143,7 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
         if (!res.writableFinished) controller.abort()
         inflight.delete(controller)
       })
-      if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 421, refusal("misdirected"))
+      if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 421, refusal("bad_host"))
       if (!authorized(req.headers.authorization)) return send(res, 401, refusal("unauthorized"))
       if (req.method !== "POST") return send(res, 405, refusal("method_not_allowed"), { Allow: "POST" })
       const route = ROUTES.get(req.url)
@@ -181,8 +181,10 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
       send(res, 200, answer)
     }
 
+    // Set once in the listen callback: server.address() is null after close(), so a late request must not read it.
+    let port = 0
     server = createServer((req, res) => {
-      handle(req, res, server.address().port).catch(() => {
+      handle(req, res, port).catch(() => {
         if (res.headersSent) res.destroy()
         else send(res, 500, FAILED)
       })
@@ -190,11 +192,11 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
     await new Promise((resolve, reject) => {
       server.once("error", reject)
       server.listen(0, "127.0.0.1", () => {
+        port = server.address().port
         server.off("error", reject)
         resolve()
       })
     })
-    const { port } = server.address()
     const name = `${process.pid}-${sha256(directory).digest("hex").slice(0, 16)}-${nonce}.json`
     writeAtomic(endpoints, name, JSON.stringify({ v: 1, pid: process.pid, directory, port, token }), 0o600)
 
