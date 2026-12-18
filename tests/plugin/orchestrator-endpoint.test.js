@@ -209,7 +209,7 @@ test("refuses a state folder that group or other users can write, and writes not
 test("accepts a symlinked state folder and resolves it", async (t) => {
   const sb = sandbox(t)
   const real = join(sb.root, "real-state")
-  mkdirSync(real)
+  mkdirSync(real, { mode: 0o700 })
   symlinkSync(real, sb.stateDir)
   const endpoint = await startEndpoint(options(sb))
   assert.notEqual(endpoint, null)

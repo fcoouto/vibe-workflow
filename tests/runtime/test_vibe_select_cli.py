@@ -121,6 +121,16 @@ class VibeSelectTest(unittest.TestCase):
         self.assertEqual(headers["Host"], f"127.0.0.1:{server.port}")
         self.assertEqual(json.loads(body), {"session_id": "ses_test", "request": request})
 
+    def test_request_body_is_compact_utf8(self):
+        server = self.serve()
+        self.publish(server.port, order=0)
+        request = {"comment": "caf\u00e9 \u2713", "n": 1}
+        run = self.run_launcher(json.dumps(request))
+        self.assertEqual(run.returncode, 0, run.stdout)
+        ((_, _, body),) = server.requests
+        self.assertEqual(body, json.dumps({"session_id": "ses_test", "request": request}, separators=(",", ":"),
+                                          ensure_ascii=False).encode())
+
     def test_rate_uses_the_rate_path(self):
         server = self.serve(body=b'{"state":"rated"}')
         self.publish(server.port, order=0)
@@ -143,7 +153,8 @@ class VibeSelectTest(unittest.TestCase):
     def test_invalid_argument_is_refused_without_a_request(self):
         server = self.serve()
         self.publish(server.port, order=0)
-        cases = ["not json", "[]", '"text"', "null", "[" * 5000 + "]" * 5000, json.dumps({"x": "a" * MAX_BYTES})]
+        cases = ["not json", "[]", '"text"', "null", "[" * 5000 + "]" * 5000, json.dumps({"x": "a" * MAX_BYTES}),
+                 "NaN", '{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}', '{"x": 1e999}', '{"x": "\\ud800"}']
         for argument in cases:
             with self.subTest(size=len(argument)):
                 run = self.run_launcher(argument)
@@ -189,6 +200,28 @@ class VibeSelectTest(unittest.TestCase):
         self.assertEqual((run.returncode, self.answer(run)), (0, {"live": True}))
         self.assertEqual(bad.requests, [])
         self.assertEqual(len(live.requests), 1)
+
+    def test_dead_files_before_the_cap_do_not_hide_a_live_endpoint(self):
+        live = self.serve(body=b'{"live":true}')
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        dead = json.dumps(dict(v=1, pid=child.pid, directory=str(self.work), port=live.port, token=TOKEN))
+        for order in range(40):
+            self.publish_raw(f"0-{order:02d}.json", dead)  # "0-" sorts before any real PID
+        self.publish(live.port, 40)
+        run = self.run_launcher("{}")
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"live": True}))
+        self.assertEqual(len(live.requests), 1)
+
+    def test_foreign_session_is_reported_when_no_endpoint_accepts_the_session(self):
+        foreign = self.serve(403, b'{"state":"refused","reason":"foreign_session"}')
+        other = self.serve(404, b'{"state":"refused","reason":"not_found"}')
+        self.publish(foreign.port, 0)
+        self.publish(other.port, 1)
+        self.publish(closed_port(), 2)
+        run = self.run_launcher("{}")
+        self.assertEqual((run.returncode, self.answer(run)), (2, {"state": "refused", "reason": "foreign_session"}))
+        self.assertEqual((len(foreign.requests), len(other.requests)), (1, 1))
 
     def test_refusals_that_mean_not_this_instance_move_on(self):
         moves = [(403, b'{"state":"refused","reason":"foreign_session"}'),

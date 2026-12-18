@@ -60,6 +60,22 @@ test("a null session with an agy-client prompt model gives topLevel false", asyn
   assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false }])
 })
 
+test("close stops later prompts from reaching the host", async () => {
+  const h = harness()
+  h.agy.close()
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(h.calls, [])
+  assert.deepEqual(h.seen, [])
+})
+
+test("close during a prompt stops its write", async () => {
+  let h
+  h = harness({ notes: () => { h.agy.close(); return ["<note>"] } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(h.seen.length, 1)
+  assert.deepEqual(h.calls, [])
+})
+
 test("routerNote names the launcher path", () => {
   assert.equal(routerNote("/state/orchestrator/vibe-select"), "vibe-workflow: Smart Router is on. Before you delegate, " +
     "load the smart-router skill and follow it. Launch subagents only with OpenCode's subagent tool, never your built-in " +

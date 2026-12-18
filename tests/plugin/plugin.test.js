@@ -3883,8 +3883,7 @@ test("a prompt after cleanup writes no router note and starts no endpoint", asyn
     const before = entries.length
     await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
     assert.deepEqual(await listEndpoints(f.root), [], "a prompt after cleanup started an endpoint")
-    const after = entries.slice(before)
-    assert.ok(after.every(([, input]) => !String(input.value ?? "").includes("Smart Router command")), JSON.stringify(after))
+    assert.deepEqual(entries.slice(before), [], "a prompt after cleanup wrote a note entry")
   } finally { await rm(f.root, { recursive: true }) }
 })
 

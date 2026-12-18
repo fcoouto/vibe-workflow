@@ -1074,13 +1074,19 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   must be a directory this user owns with no group or other write access, or nothing starts. Endpoint files live in `<state>/orchestrator/endpoints/<pid>-<hash16>-<nonce16>.json`
   (mode `0600` inside `0700` user-owned folders); dead PIDs are pruned on start and the instance's
   file is removed on close. The standalone launcher is installed to `<state>/orchestrator/vibe-select`
-  (mode `0700`), reads up to `32` endpoint files sorted with nearest working directory first, refuses
-  invalid or over-`65536`-byte arguments or missing `OPENCODE_SESSION_ID` locally, forwards over
+  (mode `0700`), uses up to `32` live endpoints (reading at most `1024` endpoint files, skipping dead or
+  malformed ones) sorted with nearest working directory first, refuses invalid, non-finite
+  (`NaN`, `Infinity`, `1e999`) or over-`65536`-byte arguments or missing `OPENCODE_SESSION_ID` locally,
+  sends compact UTF-8 JSON, forwards over
   loopback with no redirects or proxies (`90` s timeout), moves on after a failed connection (no HTTP answer) and for `401`/`404`/`405`/`421` or
-  `foreign_session`; other answers, including `not_agy_session`, are returned as refusals. It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
+  `foreign_session`. Any other answer ends the search and is printed as the endpoint sent it: a `200` answer
+  exits `0`, others (such as `not_agy_session`) exit `1`. When no endpoint answers usefully, it reports
+  `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`).
+  It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
   (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
   `src/agy-notes.js` adds `routerNote(launcher)` only to top-level `agy-client` sessions while Smart
-  Router is on; AGY subagents receive no Smart Router note.
+  Router is on; AGY subagents receive no Smart Router note. Plugin cleanup calls its `close()`, so no
+  prompt writes or removes a note entry afterwards.
   No shell allow rule is offered for the launcher: the workspace procedure says OpenCode's default policy
   already allows shell commands, and a `<launcher path> *` rule would also allow commands chained after it.
 
