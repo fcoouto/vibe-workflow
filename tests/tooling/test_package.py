@@ -136,7 +136,7 @@ class PackageTest(unittest.TestCase):
                     "skills/vibe-security-review/references/full-review.md", "skills/vibe-security-review/references/reviewer-brief.md",
                     "skills/vibe-security-review/references/report-storage.md",
                     "skills/vibe-security-review/scripts/store_report.py",
-                    "scripts/select.py", "scripts/run_queued.py", "config/routes.json"}
+                    "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json"}
         expected |= {"runtime/" + name + ".py" for name in [
             "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
             "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
