@@ -764,17 +764,24 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     candidates = [_adjusted(pool, store, item, kind, size, anchor) for item in pool['candidates']]
     chosen, below, independent, group, qualifies, basis, peers = _choose(
         candidates, level, anchor, pool, reviewing, author)
-    if held and (not chosen or below or lab is not None and not independent):
+    if held and (not chosen or below or reviewing is not None and not independent):
         withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
         floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
         clearing = [item for item in (routing.order(withheld, level, anchor) if anchor is not None else [])
                     if item['score'] >= floor]
-        preferred = {item['route'] for item in clearing if lab is not None
-                     and pool['labs'].get(item['route']) not in (None, lab)}
+        preferred, non_author = set(), []
+        if reviewing is not None:
+            non_author = [item for item in clearing if not _is_author(item, pool, author)]
+            peer_prices = _peer_prices(peers, pool) if peers else {}
+            preferred = review.held_preferred(non_author, pool['labs'], lab, peer_prices)
         if chosen and not below:
             clearing = [item for item in clearing if item['route'] in preferred]
         elif not chosen and not clearing:
             clearing = routing.strongest(withheld)
+        elif reviewing is not None and clearing:
+            clearing = ([item for item in clearing if item['route'] in preferred]
+                        + [item for item in non_author if item['route'] not in preferred]
+                        + [item for item in clearing if _is_author(item, pool, author)])
         if clearing:
             viable = {item['route'] for item in clearing}
 

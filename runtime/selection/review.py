@@ -40,3 +40,22 @@ def split(peers, labs, author_lab, prices):
     bound = usage_balance.BAND * min(prices[item['route']] for item in peers)
     other = [item for item in qualified_other if prices[item['route']] <= bound]
     return qualified_other, other
+
+
+def paused_price(item):
+    """Effective price of a paused route: list price divided by 1 times subagent-only preference, never its meter."""
+    return effective(item['price'], usage_balance.with_preference(Fraction(1), item.get('subagent_only')))
+
+
+def held_preferred(non_author, labs, author_lab, peer_prices):
+    """Route ids of clearing paused non-author routes preferred for reopening under the review rule."""
+    prices = {item['route']: paused_price(item) for item in non_author}
+    cheap = min(peer_prices.values()) if peer_prices else min(prices.values(), default=None)
+    preferred = set()
+    if cheap is not None and author_lab is not None:
+        bound = usage_balance.BAND * cheap
+        preferred = {item['route'] for item in non_author
+                     if labs.get(item['route']) not in (None, author_lab) and prices[item['route']] <= bound}
+    if not peer_prices and not preferred:
+        return set(prices)
+    return preferred

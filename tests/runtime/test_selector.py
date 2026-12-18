@@ -2866,6 +2866,140 @@ class ReviewPriceBandTest(unittest.TestCase):
         self.assertEqual(source.due_reads, [])
         self.assertEqual(returned_peers, [[]])
 
+    def _paused_source(self, exhausted, *, recheckable=None, reopen=None, hints=None, drift=()):
+        recheck_paths = set(exhausted if recheckable is None else recheckable)
+        reopen_paths = set(recheck_paths if reopen is None else reopen)
+
+        class PausedSource(Hinted):
+            def __init__(self):
+                super().__init__(hints=hints, drift=drift)
+                self.exhausted = set(exhausted)
+                self.rechecks = []
+
+            def quota_recheck_key(self, route):
+                return route["path"] if route["path"] in recheck_paths else None
+
+            def recheck_quota(self, route, *, marker, deadline, cancelled):
+                self.rechecks.append(route["route"])
+                if route["path"] in reopen_paths:
+                    self.exhausted.discard(route["path"])
+                    return True
+                return False
+
+        return PausedSource()
+
+    def test_held_review_reopens_in_band_other_lab(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * 8
+        source = self._paused_source({"opencode-chatgpt-subscription"})
+        result = self.run_select(models, source=source, raw=raw)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_held_review_out_of_band_other_lab_not_preferred(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-chatgpt-subscription"})  # astra price 16 > 15/8 * 8
+        result = self.run_select(models, source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-carbon", False, "level"))
+
+    def test_held_review_priced_without_exhausted_reading(self):
+        # Paused routes use multiplier 1 * subagent_only preference, never reading or using their exhausted meter.
+        base = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon")]
+        raw = self.catalog(astra=(7, 35, 64), fable=(10, 50, 65))  # carbon 8 (bound 15); astra 14; ag fable 20/1.5=13.33
+        meter_100 = {"7d": fresh(100, 3 * 86400, 604800)}
+        for paused_models, paused_path, route_id in (
+            ([model("openai", "gpt-6-2-astra")], "opencode-chatgpt-subscription",
+             "opencode-chatgpt-subscription:gpt-6-2-astra"),
+            (ag_models("claude-fable-5-2-high"), AG_PATH, AG_PATH + ":claude-fable-5-2"),
+        ):
+            with self.subTest(route_id=route_id):
+                source = self._paused_source({paused_path}, reopen=(), hints={route_id: meter_100})
+                result = self.run_select([*base, *paused_models], source=source, raw=raw)
+                self.assertEqual(source.rechecks, [route_id])
+                self.assertNotIn(route_id, source.hint_reads)
+                self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                                 ("gemini-4-carbon", False, "level"))
+        # A 0% boost meter on an out-of-band paused route (16 > 15) is likewise never read or used.
+        boost = {"5h": fresh(0, 100, 18000), "7d": fresh(0, 3 * 86400, 604800)}
+        source = self._paused_source({"opencode-chatgpt-subscription"},
+                                     hints={"opencode-chatgpt-subscription:gpt-6-2-astra": boost})
+        result = self.run_select([*base, model("openai", "gpt-6-2-astra")], source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertNotIn("opencode-chatgpt-subscription:gpt-6-2-astra", source.hint_reads)
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "level"))
+
+    def test_held_review_no_available_peers_reopens_same_lab_non_author(self):
+        # Author neon (agy) wins first pass because claude peer fails confirmation; cheaper paused carbon (8)
+        # reopens before out-of-band astra (16).
+        models = [*ag_models("gemini-4-neon-high"), model("claude-agent", "claude-fable-5-2"),
+                  model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"},
+                                     drift={"opencode-claude-subscription"})
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual(source.rechecks, ["opencode-google-subscription:gemini-4-carbon"])
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "opencode-google-subscription:gemini-4-carbon", False, "level"))
+
+    def test_held_review_only_author_copies_paused(self):
+        models = [*ag_models("gemini-4-neon-high"), model("google-ai-plan", "gemini-4-neon"),
+                  model("claude-agent", "claude-fable-5-2")]
+        source = self._paused_source({"opencode-google-subscription"}, drift={"opencode-claude-subscription"})
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", AG_PATH + ":gemini-4-neon", False, "level"))
+
+    def test_held_review_unknown_author_lab(self):
+        raw = self.catalog(extra=[("openrouter/o-small", 70, 1, 5, 63)])
+        models = [model("opencode-go", "o-small"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-chatgpt-subscription"})
+        result = self.run_select(models, reviewing="opencode-go/o-small", source=source, raw=raw)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gpt-6-2-astra", False, "level"))
+
+    def test_held_review_never_reopens_author_before_non_author(self):
+        # All routes paused; cheaper paused author (neon 6) must not reopen before paused non-author (astra 16).
+        models = [model("google-ai-plan", "gemini-4-neon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"})
+        result = self.run_select(models, source=source)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_held_review_second_choose_reports_price_basis_after_reconsider(self):
+        # Both paused carbon (8) and out-of-band astra (16) reopen together; second _choose picks carbon with "price".
+        models = [*ag_models("gemini-4-neon-high"), model("claude-agent", "claude-fable-5-2"),
+                  model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"},
+                                     drift={"opencode-claude-subscription"})
+        source.quota_recheck_key = lambda route: "shared" if route["path"] in (
+            "opencode-google-subscription", "opencode-chatgpt-subscription") else None
+        real_recheck = source.recheck_quota
+
+        def reopen_both(route, **kw):
+            source.exhausted.discard("opencode-google-subscription")
+            source.exhausted.discard("opencode-chatgpt-subscription")
+            return real_recheck(route, **kw)
+
+        source.recheck_quota = reopen_both
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "opencode-google-subscription:gemini-4-carbon", False, "price"))
+
 
 if __name__ == "__main__":
     unittest.main()
