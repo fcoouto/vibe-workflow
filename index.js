@@ -964,7 +964,10 @@ export default {
     })
     // agy-client clears input.system in its own context hook, so AGY sessions get their notes through the session's
     // instruction entry, written on each prompt. Other sessions keep the context hook above.
-    await ctx.session.hook("prompt", agyNotes.onPrompt)
+    // A host without this hook keeps the plugin loaded; only the AGY notes on each prompt are lost.
+    try {
+      await ctx.session.hook("prompt", agyNotes.onPrompt)
+    } catch {}
     // HTTP transport fallback; the websocket transport only reports through the event above.
     await ctx.session.hook("http.response", async (event) => {
       const provider = event?.providerID ?? event?.model?.providerID

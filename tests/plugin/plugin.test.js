@@ -102,6 +102,23 @@ async function preference(root, enabled) {
     typeof enabled === "boolean" ? JSON.stringify({ version: 1, features: [{ smart_router: { enabled } }] }) : enabled)
 }
 
+test("a host that rejects the prompt hook still loads the plugin and its tools", async (t) => {
+  const plugin = await load()
+  const root = await realpath(await mkdtemp(join(tmpdir(), "router-no-prompt-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  const h = host(root)
+  const hookBase = h.ctx.session.hook
+  h.ctx.session.hook = async (name, callback, opts) => {
+    if (name === "prompt") throw new Error("hook prompt is not available")
+    return hookBase(name, callback, opts)
+  }
+  await plugin.setup(h.ctx)
+  assert.ok(h.tools.has("smart_router_select"), "smart_router_select was not registered")
+  assert.ok(!h.hooks.has("prompt"))
+  assert.ok(h.hooks.has("http.response"), "later hooks were skipped")
+})
+
 test("registers onboarding and keeps the native tool and existing context untouched", async (t) => {
   const plugin = await load()
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-context-")))
