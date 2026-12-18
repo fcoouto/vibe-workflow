@@ -39,6 +39,14 @@ test("procedure states the lifecycle, readiness, merge and checkout rules", asyn
   }
 })
 
+test("readiness gathers full-suite evidence last, after every open round", async () => {
+  const flat = (await read("references/procedure.md")).replace(/\s+/g, " ")
+  const readiness = flat.slice(flat.indexOf("## Readiness"), flat.indexOf("When worktree cleanup is on"))
+  assert.ok(readiness.includes("Gather full-suite evidence last: run the full gate only once no review, security " +
+    "check, UI polish or fix round is open for this head."))
+  assert.ok(readiness.includes("Between rounds, run the affected tests; a full run followed by more changes is wasted."))
+})
+
 test("template has the six sections", async () => {
   const text = await read("references/pull-request-template.md")
   for (const heading of ["Why", "What changes", "Checks", "Review", "Security", "Readiness"]) {

@@ -45,7 +45,9 @@ queue on this head with a clean tree, whose passing output you observed, is requ
 review findings are resolved or recorded with a reason; and nothing was pushed
 since the evidence was gathered. Evidence is output observed on this head, never a
 recollection and never a prefix. A rebase, conflict fix, base update or new commit
-makes affected evidence stale.
+makes affected evidence stale. Gather full-suite evidence last: run the full gate
+only once no review, security check, UI polish or fix round is open for this head.
+Between rounds, run the affected tests; a full run followed by more changes is wasted.
 
 Read `ship_check` from `vibe_workflow_onboard` with `{"v":1,"op":"inspect","feature":"security_review"}`.
 The Security section is required only when `ship_check` is `true`, which means the security review is on
