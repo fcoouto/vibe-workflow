@@ -996,285 +996,47 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 - Note delivery to a `google-ai-plan` model, live or synthetically. Tests only confirm that
   `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
 - `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent`, so `google-ai-plan`, `openai`,
-  `opencode-go` and `agy-acp` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. AGY cannot be: its models are not OpenCode chat models,
-  and it never sees OpenCode's tool descriptions. Adding `google-ai-plan` needs the user's authorization.
+  `opencode-go` and `agy-acp` are never probed. `openai` is out for this release only, while its ChatGPT quota is exhausted. Adding `google-ai-plan` needs the user's authorization.
 - Google's own usage meter (it is "coming soon") is unobserved.
 - Other OpenCode versions.
 
-## Google Antigravity (`agy acp`): what is known
+## Google Antigravity (`agy-client`): what is known
 
-The route (`agy-acp-subscription`, provider `agy-acp`) uses the local official `agy` CLI for
-delegated subagents and Council seats via `agy_subagent` (`src/agy-acp.js`), alongside OpenCode's
-native `google-ai-plan` connection.
+Antigravity (AGY) models run through the third-party `opencode-agy-client` plugin (provider
+`agy-client`, minimum version `0.9.0`).
 
-The direct `/vibe-agy-cli` command reports the user's permission, not sign-in.
-Only `on` and `off` write `$XDG_STATE_HOME/vibe-workflow/agy-cli/enabled.json`
-(default state root: `$HOME/.local/state`). The command makes no model or
-CLI call. Project settings and `state_dir` cannot enable AGY. Missing or
-unsafe grants mean off, including on upgrade. The plugin and Python reader
-check independently, including cached routes and queued usage reads.
-Opt-out blocks new turns and resumes, not cleanup or already dispatched
-turns. It does not erase quota pauses or govern unrelated shell processes.
-
-Project onboarding can check for an executable on absolute `PATH` entries
-before opt-in, without starting `agy` or reading sign-in. Its AGY feature is
-read-only and points users to `/vibe-agy-cli on` when they ask to enable it.
-While permission is on, a first-onboarding or requested sign-in check uses the
-same bounded usage reader and returns only a readiness state, without storing
-quota or account proof. Repeat onboarding skips the probe.
-
-**Observed live on 12 December 2026** (`agy` 1.5.30):
-
-- `agy models` prints tab-separated `<id>\t<Name>` rows covering Gemini 4 and Claude models with
-  effort suffixes (`-low`, `-medium`, `-high`, `-xhigh`). `src/agy-acp.js` caches and folds them
-  into base `agy-acp` entries with ordered `variants`.
-- `agy usage --json` returns zero-token (`usage.total_tokens == 0`) quota buckets for two groups:
-  `gemini-*` (`gemini-pro`) and `3p-*` (`claude`), with `5h` and `weekly` (`7d`) windows.
-- `agy acp --stdio --process-per-session` accepts JSON-RPC 2.0 `initialize`, `session/new`,
-  `session/load`, `session/set_config_option` (`model`, `thought_level`, `mode`), `session/prompt`,
-  `session/cancel`, and `session/request_permission`.
-- With live inference authorized, OpenCode 2.3.2 in a disposable clone checked a named Council
-  seat and called `agy_subagent` through Code Mode. The returned model reference, completion
-  status and arithmetic answer matched. The test session was deleted.
-- With a local tool harness and the real CLI, Gemini and Claude each read a scratch file,
-  recalled a random code on resume and answered a writable-mode prompt. A different parent
-  could not resume either session. A cancelled Gemini turn was followed by a successful new
-  session. A read-only edit attempt and an edit denied by the harness left scratch files intact.
-  Approving an edit for one exact path changed the expected text in that file.
-- With only the local CLI catalog, Smart Router selected an `agy_subagent` route and the Council
-  returned both named and automatic seats. All three responses kept the authority flags false.
-
-**What Vibe Workflow does (verified by synthetic tests and fake ACP/CLI harnesses in isolated homes):**
-
-- Proves local `agy` sign-in directly via bounded, zero-token `agy usage --json` without touching
-  OpenCode's `/api/credential` endpoint; an unavailable or unauthenticated CLI refuses as
-  `agy_unavailable` (`billing_unverified`).
-- Scores each base model by its own lab's OpenRouter entry. An unrecognised base model never
-  borrows another lab's score; a unique exact-key or dated OpenRouter row still scores it.
-- Gates a quota group (`claude` or `gemini-pro`) when fresh `agy usage --json` meters report
-  0% remaining with a future or unknown reset, or when `agy_subagent` records a live ACP quota pause
-  (`--agy-limit`), until a fresh reading confirms recovery or the reset passes. A bucket without
-  a reset can prove sign-in but cannot clear a pause. Conflicting readings cannot clear it either.
-  A partial reading cannot clear an exhausted window it omits. A failed delegation waits for the
-  group pause write attempt before reporting the quota failure. Missing balances suspend billing
-  without clearing the previous binding's pauses. Explicit sign-out ends that binding.
-  A quota error after observed work delivers `agy_quota_interrupted` with `work_started: true`;
-  never replay it as a failed launch.
-- Ties at equal price and score go to the model's home plan (Claude models on the Claude plan,
-  Gemini models on `agy-acp-subscription`). Smart Router can then reorder ties within the band
-  using fresh `agy` `5h` and `7d` meters; the Council keeps the home-plan rule only.
-- On launch and resume, OpenCode checks the caller's `subagent` permission for `general`
-  (implementation) or `explore` (`read_only: true`). The assertion also includes `agy_subagent`
-  when a non-`*` rule targets it or the caller's rules are unavailable. Forwarded requests
-  use the child role in the originating session. OpenCode owns prompts and saved approvals.
-  Like native OpenCode, “Always allow” proposes the role for delegation, `*` per action for
-  file and search tools and `websearch`, and the site (`origin` and `origin/*`, as OpenCode's
-  `Permission.site`) for `webfetch`. For `external_directory` it proposes the enclosing
-  `.git` or `.hg` project or the directory itself, including `/*` at the filesystem root.
-  These are choices in OpenCode, not automatic grants. They apply to the current project
-  and do not override configured denials. Shell requests use existing rules without proposing
-  new command prefixes. AGY receives only one-time approvals. Cancellation stops new checks
-  and prevents late approvals reaching AGY. OpenCode 2.3.2 cannot withdraw a pending prompt
-  through the plugin API;
-  choosing “Always allow” there can still save a project rule.
-- Keep the working directory within the parent session directory. Forwarded file requests
-  check all named and resolved paths, including both ends of moves. OpenCode checks
-  `external_directory` before access outside the session and its non-root worktree.
-  An approval cannot follow a link retargeted while waiting. `..` after a link resolves
-  from the link's target, as the file system does, and both spellings are checked. A path
-  through a file is asked about like any other; the access itself then fails, as it would
-  natively. The bridge cannot lock
-  paths after handing control back to the CLI. `read` covers file reads and `edit` covers
-  writes, moves, deletes and both single and batched replacements. Edit text is never a
-  permission resource. Searches use `grep` or `glob` patterns; web operations use `webfetch`
-  URLs or `websearch` queries. Shell requests check explicit external working directories
-  and the full command as `shell`. The plugin cannot call OpenCode's native shell scanner
-  to check embedded commands and inferred directories separately. A rule denying one
-  command may not match a compound command containing it. Both roles use the same
-  translation and ask OpenCode about each supported request, including sensitive paths.
-  `read_only: true` requests a review with AGY `--sandbox` and `mode: "plan"`.
-  This is not a guarantee against writes. Explore may allow shell commands, and AGY
-  can restrict tools independently. When the sandbox blocks a command (network, for
-  example), AGY retries it with `BypassSandbox: true`; a native subagent has no sandbox,
-  so that retry is an ordinary `shell` request that OpenCode's rules decide.
-- The goal is parity with a native `general` or `explore` subagent: where native OpenCode
-  allows or asks, the bridge must not refuse on its own. Like native `subagent`, a launch or
-  resume from a session that already has `experimental.subagent_depth` ancestors returns
-  `agy_depth_limit` before any check. Plugins cannot read that setting, so the bridge uses
-  OpenCode 2.6.0's default, 2; a raised limit still stops AGY at 2. Remaining refusals:
-  unknown tool kinds, unknown shell or file input fields (which could name another path),
-  dangling links, and malformed input. AGY's own rules control actions that never ask the host:
-  the CLI read a synthetic `.env.example` in the workspace without requesting permission.
-- Both `agy_subagent` and Vibe's direct `task` (`agent: "Vibe"`) start the turn in the background
-  and return `{ status: "started", session_id, model_ref, note }` once `session/prompt` is sent
-  (`task` also returns `metadata: { runner: "agy_subagent" }`). Setup errors, permission
-  refusals, and launch-signal aborts before the prompt is sent still come back from the tool call
-  (`task` throws; `agy_subagent` returns JSON). Once started, the tool's abort signal no longer
-  cancels the turn; the outcome arrives later as one `<background-result kind="subagent">`
-  message in the parent session. Each turn closes its ACP session to release the worker. Loading
-  its history requires the same OpenCode parent, project/location/workspace, working directory
-  and mode. A pre-prompt abort, the 120-minute prompt deadline, or
-  `agy_subagent { session_id, cancel: true }` sends `session/cancel` and retires the session ID.
-  A pre-prompt abort returns `status: "cancelled"` with `stop_reason` `"timeout"` (for a caller's
-  `TimeoutError`) or `"cancelled"`. The 120-minute prompt deadline delivers `state="cancelled"`
-  with `stop_reason: "timeout"`. Calling `agy_subagent { session_id, cancel: true }` from the
-  parent returns `{ status: "cancelled", session_id }` and delivers no `<background-result>`.
-  For live validation, let the plugin own the prompt deadline. Use `--prompt` or `run_model`
-  without a timeout; do not wrap `agy_subagent` in `AbortSignal.timeout`. Only nonblank `end_turn`
-  replies count as `completed` and qualify for a rating. The bridge adds no output size limit.
-  Refused or cut-off turns deliver `agy_incomplete_reply`. With no final text after a refusal,
-  `end_turn` delivers the first failure and a safe `operation` label:
-  `agy_permission_unsupported`, `agy_permission_invalid`, `agy_permission_changed`,
-  `agy_permission_unavailable` or `agy_permission_denied` (OpenCode rejected the check). Without a
-  refusal, an empty reply delivers `agy_no_final_reply`. Approval waits count toward the deadline.
-
-### Package updates
-
-On a same-process OpenCode package update, admitted turns keep their existing
-worker, permissions and cancellation signal until they finish. The replacement
-version takes new calls immediately. The old runner closes its own workers after
-the bounded ACP close attempts settle. Captured tools that were not yet admitted
-return `agy_plugin_reloading`. Completion notices keep the existing plain
-fallback if the Desktop bridge cannot finish the handoff.
-
-OpenCode 2.6.0 (Rune Desktop) no longer loads legacy `.cjs` GUI bundles: the server logs
-`legacy Electron .cjs GUI bundle is no longer supported` for `src/agent-desktop.cjs`, so no
-window can import a transcript. The server reads `ctx.plugin.list()` once and skips the handoff
-when this plugin is listed without the `gui` feature; an unknown answer keeps the old 3-second
-claim wait. Without a link, Rune Desktop opens the parent's newest child whose title starts with
-the task label, which can be an unrelated native child. Restoring links needs the bridge ported
-to a Psychoscript `plugin.toml` GUI entry; not done.
-
-The replacement runner remembers owned AGY IDs in process memory, with at most
-64 idle IDs per mode. It rechecks consent and native launch permission. A resume
-waits for the old `session/close` before calling `session/load` with the same ID.
-No prompts, replies, credentials or grants are carried in the ownership map.
-This does not apply to a full OpenCode reload or process restart. Apply the first
-release with this support while AGY is idle; the previous version cannot drain
-its workers or hand over its session IDs.
-
-Observed live on 14 December 2026: OpenCode 2.5.1, AGY 1.5.30, runtime
-commit `f09858f2`. A private OpenCode server used two local npm fixtures with
-the same plugin implementation and different package versions. The native
-`plugin update` command ran while the old AGY turn waited for an actual
-OpenCode file permission prompt. A new worker finished a separate turn before
-the old prompt was answered. After approval, the old worker edited only the
-scratch file, returned once, and acknowledged its `session/close`. The new
-worker loaded the same AGY ID and recalled a code supplied only to the initial
-turn. Wrong parent, directory and mode sent no load or prompt. The coordinating
-model was a local fixture; all three AGY turns were real. The live test did not
-open a Desktop transcript; tests cover both linked and plain notices.
-
-### Process restarts
-
-Background runs survive an OpenCode restart through on-disk run records (`src/agy-runs.js`).
-
-- **Background launch and delivery.** Once `session/prompt` is sent, `executeAgy` writes a run
-  record and returns `{ status: "started", session_id, model_ref, note }` at once (`task` also
-  returns `metadata: { runner: "agy_subagent" }`). When the turn finishes, `settleRun` calls
-  `ctx.session.synthetic` on the parent with the run's pre-generated `deliveryID`, `description`,
-  `metadata: { source: "subagent", agent: "Vibe", state }`, and `resume` left enabled so OpenCode
-  wakes the parent and replays the wake after a crash. The text is one
-  `<background-result kind="subagent" state="<state>" description="<label>">` block containing
-  `AGY session_id: <id>` and the reply or JSON error summary. Every `</background-result` in the body
-  is escaped (any letter case), and the session ID keeps only `[A-Za-z0-9._:-]`, other characters
-  becoming `_`, at most 128 characters. It never carries a `sessionID`
-  attribute or `metadata.childID` for an AGY session ID (Desktop promotes those to clickable
-  OpenCode child sessions). `SyntheticConflictError` counts as already delivered.
-- **Run records.** Records live under `<state>/agy-runs/<sha256(sessionId).slice(0, 32)>.json`
-  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). A folder that is
-  a symlink, not owned by this user, or open to group or others is not trusted: `list` and `orphans`
-  return nothing and writes throw (a `remove` does nothing). Each file
-  holds `v` (`1`), `owner` (`{ pid, start }` from `ps -o lstart=`), `created`, `state` (`"running"`
-  or `"delivering"`), `location`, `parent`, `ownerScope` (`[projectID, directory, workspaceID]`),
-  `cwd`, `readOnly`, `role`, `sessionId`, `modelRef`, `label`, `nativeLaunch`, `deliveryID`,
-  `source` (`{ type: "tool", messageID, id }`), and `worker` (`{ pid, start }`). No prompts,
-  replies or credentials are written to disk. A file is read only when every field has the type a launch
-  writes (`state` is `running` or `delivering`, `cwd` is absolute, `deliveryID` is a `msg_` upstream ID,
-  `label` and `worker` are optional); any other file is ignored by `list` and `orphans` and left on disk.
-- **States `running` and `delivering`.** Runs start as `running`. Only a `completed` outcome
-  marks the record `delivering` before calling `ctx.session.synthetic`. An error outcome whose
-  delivery fails stays `running` so the next start continues the turn. A `delivering` record whose
-  delivery fails stays on disk so the next start repeats only the delivery. Once delivery succeeds
-  or hits `SyntheticConflictError`, the record is removed. Only the session's newest turn removes it.
-  That turn is tracked per process (shared by every plugin instance in the process, like the running-turn
-  map), so an older instance reloaded in the same process never removes a newer turn's record.
-- **Claiming per location.** Recovery is deferred one macrotask (`setImmediate`) after setup; an
-  immediate unload leaves records untouched. Each plugin instance scans `<state>/agy-runs/` and
-  claims only records matching its `ctx.location.directory` whose owner process is provably gone
-  (`ESRCH`, or a live PID whose `ps -o lstart=` differs from `owner.start`; an unknown start or
-  failed `ps` while the PID lives counts as alive). Claiming uses an atomic rename to a claim
-  file (dead claimants' stale claim files are also recoverable). The owned copy replaces the claim
-  first, then the claim is renamed to the record, so no crash leaves a claim beside its record.
-  Claimed runs enter memory immediately so cancel or `session.deleted` reaches them while queued,
-  and are recovered one at a time. A plugin that closes while a claimed run is still unstarted
-  returns that record to its dead owner (`release`), so the next start claims it. Before running,
-  recovery verifies the parent session and `ownerScope` via `ctx.session.get` (removing mismatched
-  records), checks `agyEnabled()` (delivering `agy_disabled` if off), checks the permission service
-  (delivering `agy_permission_unavailable` if absent, as a launch does), and registers the session via
-  `adopt` so another owner in the same process is left untouched. A record whose `cwd` is the
-  session's own directory resumes under that directory as given, not its real path. It sends `SIGTERM` to `-worker.pid` only when `sameProcess` confirms
-  both PID and start identity match; otherwise it leaves the process alone. A recovery stands aside, keeping the record and returning its claim, when another run of this process has registered the session since the claim, or when a newer turn of this process owns the session's record.
-- **Recovery prompts and history.** Recovery always sets `requireHistory: true` on `session/load`
-  for both `running` and `delivering` records. If `session/load` fails with an ACP error or
-  replays no non-slash `user_message_chunk`, no prompt is sent and the parent receives
-  `<background-result>` with `state="error"` and `agy_restart_lost`. Otherwise `running` records send `CONTINUE_PROMPT`
-  (`"OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."`),
-  and `delivering` records load in plan mode (`planMode: true`) and send `REPEAT_PROMPT`
-  (`"Your final answer was not delivered. Repeat your final answer exactly. Do no other work."`).
-  Read-only records keep AGY's read-only prefix before either prompt. Recovered runs update the
-  record's `worker` on `onStarted`, ask `ctx.permission.assert` with the `explore` role for read-only
-  records and `general` otherwise, and with the saved `source` reduced to `{ type: "tool", messageID, id }`
-  (only the string `messageID` and `id` are kept), and get no Desktop transcript offer (prompts are not stored).
-  The saved label is cleaned with `agyLabel` before it reaches the delivery.
-- **Cancellation and `session.deleted`.** `agy_subagent { session_id, cancel: true }` from the
-  launching parent aborts an active background run that this process runs, in any plugin instance
-  in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
-  deletes an on-disk record for that parent, returns `{ status: "cancelled", session_id }`, and
-  delivers no `<background-result>`. A record another live OpenCode process owns is left alone: the cancel
-  returns `agy_run_elsewhere` (the run belongs to another live OpenCode process; cancel it there).
-  `session.deleted` aborts in-setup launches and background runs
-  for that parent, deletes its on-disk records, and delivers nothing. Full server shutdown leaves
-  unfinished records on disk for the next start.
-- **Not covered.** OpenCode's native `cancel` tool and job list do not see AGY runs. Recovered
-  runs have no Desktop transcript link. If AGY loses its session history, recovery delivers
-  `agy_restart_lost` and cannot continue or repeat the turn.
-
-Observed live on 17 December 2026: OpenCode 2.6.1 (the CLI Desktop bundles), AGY 1.6.0.
-A private `opencode serve` loaded the packaged plugin from a throwaway clone, with isolated config
-and state. A local fixture model called `agy_subagent` once, through Code Mode's `execute`; the AGY
-turn (read-only, `gemini-4-hydrogen`) was real. Four seconds after the run record appeared, the
-server got SIGTERM. It exited with the record still on disk, and the AGY worker still running in
-its own process group. After the server started again, the plugin claimed the record and stopped
-the old worker (PID and start matched). It then loaded the AGY session and continued the turn. The
-parent got one `<background-result kind="subagent" state="completed">` and woke once; there was one
-launch and one Started notice, and the record folder ended empty. On AGY 1.6.0, `session/load`
-replays history before its response, so no replayed chunk reaches the reply. Told to continue, the
-model restated its partial list and started over; AGY's safety filter then cut the second pass, and
-that text came back as the answer.
-
-### Process restarts: live checks (17 December 2026)
-
-Two checks the background-run design depends on, on OpenCode 2.6.1 (the CLI Desktop
-bundles) and AGY 1.5.32:
-
-- **A permission request on an idle session.** A private `opencode serve` with
-  a throwaway local plugin called `ctx.permission.assert` (`read`, rules set to ask) on a
-  session that never ran a turn. `GET /api/session/<id>/permission` listed the request, and
-  `assert` resolved only after `POST …/reply` with `once`. No model call. Desktop's permission
-  dock draws from the pending queue and does not check whether the session is running
-  (`session-view/src/dock/mod.rs`, v2.6.1).
-- **History of a killed turn.** `agy acp --stdio --process-per-session --sandbox`: a
-  plan-mode prompt was sent, and the worker's process group got SIGKILL at the first
-  `agent_message_chunk`. A new worker's `session/load` replayed `user_message_chunk` with
-  the prompt, the partial `agent_message_chunk` and an `agent_thought_chunk`. Setting the mode
-  also replays as a user chunk (`/plan`), so a history check must ignore such slash markers.
-
-**Not verified:**
-
-- A real quota exhaustion or a change of signed-in account during a session. The account key
-  identifies the local CLI home, not an individual Google login.
-- `scripts/live_check.py --injection` checks the native paths only.
+- **Availability (`src/agy-client.js`).** Checked on every call, never cached, so a mid-session
+  `/connect` sign-in is seen on the next pick. States: `available`, `missing`, `signed_out`,
+  `metered`, and `too_old`. Version comes from `ctx.plugin.list()`. Only Google subscription
+  sign-ins (`oauth-personal` or `oauth-business`, from an external `ctx.integration.connection.active("agy-client")`
+  credential or `ANTIGRAVITY_ACP_AUTH_METHOD` when no connection is active) count as `available`.
+  API keys, `oauth` connections, `env` connections, `agent-platform`, and sign-ins stored only in
+  `agy-client`'s own settings count as `metered`; key credentials and AGY tokens are never read.
+- **Cold start (`index.js`).** When AGY is `available` and no `agy-client` model is listed yet,
+  `models()` polls every 2 s up to 20 s at most once per plugin instance, stopping early on abort.
+  Picks never wait when `agy-client` is absent or not signed in; rating passes `wait: false`.
+- **Orchestrators.** Models matching `/orchestrator/i` are never routed or seated.
+- **Notes (`src/agy-notes.js`).** Because `agy-client` clears `input.system` in its context hook,
+  notes travel in one per-session instruction entry (`vibe-workflow.notes`) set in
+  `ctx.session.hook("prompt", ...)` with a 1.5 s (`1500` ms) deadline. The model is read from
+  `prompt.model` or `session.model` (OpenCode 2.6 prompts carry no model). Non-AGY prompts or empty
+  note lists remove the entry. `canEdit` evaluates agent then session permissions (last full-scope
+  `edit`/`*` rule wins). `session.deleted` forgets cached text (up to 256 sessions).
+- **Quota events (`src/agy-limit-events.js`).** Watches `session.step.failed` on `agy-client`
+  models for HTTP `429` with `insufficient_quota` or `rate_limit_exceeded`, looks up the
+  assistant row's model via `ctx.session.context` (2 s timeout), maps `claude`/`gpt` to `claude`
+  and `gemini` to `gemini-pro`, and calls `scripts/select.py --agy-limit` with `retry_after_seconds`
+  (rounded up from `retryAfterMs`, capped at `MAX_PAUSE_SECONDS`, 8 days).
+- **0.27.0 upgrade (`src/agy-upgrade.js`).** `noticeOldRuns` scans `<state>/agy-runs/` once after
+  setup (owner, mode `0700`/`0600`, no symlinks), posts one `<background-result kind="subagent" state="error">`
+  per matching location record, and deletes it. `missingNoticeOnce` shows `NOTICES.missing` once per
+  process on `smart_router_select` when `agy-cli/enabled.json` exists and `agy-client` is `missing`.
+- **Plan-internal labels and quota groups.** Route path `agy-acp-subscription` and account/digest
+  label `agy-acp` stay as-is with no stored-data migration (ratings are keyed by creator). The
+  runtime (`runtime/plans/antigravity/agy.py`) still reads `agy usage --json` (zero-token) for
+  quota groups `gemini-pro` (`gemini-*`) and `claude` (`3p-*`) across `5h` and `weekly` (`7d`)
+  windows, scores each model by its own lab's OpenRouter entry, breaks ties in favor of the
+  model's home plan, and gates exhausted groups until a fresh reading or reset clears the pause.
 
 ## Claude subscription limits: what is known
 

@@ -97,23 +97,22 @@ copy of the user's Smart Router state.
 - The Antigravity route maps to provider `agy-client`. Picks are plain refs (`agy-client/<model>#<effort>`,
   matching agy-client's variant IDs) without `runner`. `subagent_only` goes.
 - **Availability.** AGY is offered only when OpenCode's model list for the location has `agy-client` models
-  and agy-client's sign-in is Google login (`oauth-personal` or `oauth-business`). The method is resolved in
-  agy-client's own order (`src/binary.ts:126-143`): the OpenCode connection, then its stored `authMethod`
-  option, then `ANTIGRAVITY_ACP_AUTH_METHOD`. A Gemini API key, `agent-platform` (Vertex) or anything unknown
-  counts as metered. With no method, agy-client does not activate its provider (`src/session-bridge.ts:920-927`),
-  so AGY is unavailable. "Installed but not signed in" and "metered sign-in" are distinct unavailable reasons
-  with a notice.
+  and agy-client's sign-in is Google login (`oauth-personal` or `oauth-business`). The method is read from
+  OpenCode's `agy-client` connection (external `oauth-personal` or `oauth-business`), or
+  `ANTIGRAVITY_ACP_AUTH_METHOD` when no connection is active. A Gemini API key, `agent-platform` (Vertex),
+  a sign-in stored only in agy-client's own settings (unreadable to other plugins), or anything unknown
+  counts as metered. With no method, AGY is unavailable. "Installed but not signed in" and "metered sign-in"
+  are distinct unavailable reasons with a notice.
 - **Cold start.** Only when agy-client is installed with Google login and its models are not listed yet, the
-  model list waits for them, bounded (about 20 s) and cancelled by the request's abort signal. Picks never wait
-  when agy-client is absent or signed out. `models()` stops excluding the AGY provider and drops the local
-  `agy models` reader.
+  model list waits for them, bounded (20 s, once per plugin instance) and cancelled by the request's abort
+  signal. Picks never wait when agy-client is absent or signed out. `models()` stops excluding the AGY
+  provider and drops the local `agy models` reader.
 - **Orchestrator models** (`/orchestrator/i`) are excluded from routes and Council; agy-client refuses them as
   subagent models.
-- **Rename.** `agy-acp` becomes `agy-client` in `config/routes.json`, `runtime/selection/routing.py`,
-  `runtime/accounts/opencode_account.py` (pool name and source check), `runtime/plans/antigravity/agy.py`
-  (digest key), `runtime/plans/antigravity/route.py`, `routing_paths.py` and the AGY ref handling in
-  `index.js` (around L756). Stored feedback, scores, usage records and account proofs keyed by `agy-acp` move
-  once to `agy-client`. *(builder's call: migrate once or map on read)*
+- **Rename.** `agy-acp-subscription` maps to provider `agy-client` in `config/routes.json` and
+  `runtime/plans/antigravity/route.py`. Plan-internal labels stay: route path `agy-acp-subscription`, and
+  account source and digest label `agy-acp`. Ratings are keyed by creator, not provider, so there is no
+  stored-data migration.
 - **No suffix folding.** agy-client lists base models with native variants; when it falls back to suffixed IDs
   (`src/acp-client.ts:115`), folding them into `base#effort` gives refs its subagent broker rejects. The
   `fold` step does not apply to `agy-client`; refs use the listed ID and variant as they are.
@@ -136,10 +135,12 @@ unavailable. `src/council.js` drops the consent check. `skills/vibe-council/refe
 ### Notes reach AGY
 
 - For sessions on `agy-client` models, the `prompt` hook puts one instruction entry
-  (`vibe-workflow.notes`) with the notes that apply: primary-checkout warning (only when the session's agent
-  can edit, read through the agent's permissions, since the `prompt` hook has no tool list), Creative Tim, and
-  in build 2 the Smart Router note. Notes that do not apply are removed from the entry; no entry when none
-  apply. A turn on any other model removes the entry, so a model switch leaves nothing stale.
+  (`vibe-workflow.notes`) with a 1.5 s deadline, reading the model from `prompt.model` or the session
+  (`ctx.session.get`, since OpenCode 2.6.3 prompts carry no model), and including the notes that apply:
+  primary-checkout warning (only when the session's agent can edit, read through agent and session
+  permissions, since the `prompt` hook has no tool list), Creative Tim, and in build 2 the Smart Router
+  note. Notes that do not apply are removed from the entry; no entry when none apply. A turn on any other
+  model removes the entry, so a model switch leaves nothing stale.
 - The entry holds stable text only. Per-step lines (the "ready to rate" reminders) stay out: agy-client
   re-sends instructions when they change, and caps them at 32,000 characters.
 - Non-AGY sessions are unchanged: their notes keep riding on tool descriptions.
@@ -153,14 +154,15 @@ unavailable. `src/council.js` drops the consent check. `skills/vibe-council/refe
 - Users without agy-client get a one-time notice that AGY now needs opencode-agy-client.
 - AGY launches use OpenCode's `subagent` permission; rules for `agy_subagent` and the consent file
   (`agy-cli/enabled.json`) become unused. Release notes name the change. The consent file is left in place.
-- vibe-workflow checks agy-client's version at start, read from the installed package's `package.json`
-  (its status RPC reports only AGY's version), and treats AGY as unavailable below a tested minimum (0.9.0),
-  with a notice. The live check runs against the published version.
+- vibe-workflow checks agy-client's version at start, read from OpenCode's plugin list (`ctx.plugin.list()`),
+  and treats AGY as unavailable below a tested minimum (0.9.0), with a notice. The live check runs against
+  the published version.
 
 ### Setup
 
-`vibe-prepare-my-workspace` checks for opencode-agy-client and its sign-in method, and offers to add the
-plugin to the user's OpenCode config, only with the user's confirmation. The `agy_cli` feature leaves
+`vibe-prepare-my-workspace` checks OpenCode's config plugin list for `opencode-agy-client` (version
+>= 0.9.0) and offers to add it to the user's OpenCode config, only with the user's confirmation; sign-in
+itself is reported by vibe-workflow's notices inside OpenCode. The `agy_cli` feature leaves
 `src/onboarding.js` and `skills/vibe-onboard-project/references/procedure.md`. The README AGY paragraph
 changes through the impeccable skill.
 
