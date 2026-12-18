@@ -7,6 +7,8 @@ const frozen = Date.parse("2030-01-01T00:00:00.000Z")
 const body = (code = "insufficient_quota", message = "quota exceeded") => JSON.stringify({ error: { message, code } })
 const assistant = (id = "msg_1", model = { providerID: "agy-client", id: "gemini-4-neon" }) => ({ type: "assistant", id, model })
 const rows = [assistant()]
+// The mark's event_id is a fresh 32-hex value: checked here, then masked so the rest of the request compares exactly.
+const masked = (mark) => { assert.match(mark.event_id, /^[0-9a-f]{32}$/); return { ...mark, event_id: "<hex>" } }
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)) }
 const limitError = (over = {}) => ({ type: "provider.rate-limit", message: "quota exceeded", status: 429,
   response: { body: body() }, retryAfterMs: 90000, ...over })
@@ -45,7 +47,7 @@ test("a 429 insufficient_quota on an agy-client gemini model marks the gemini-pr
   const h = harness()
   assert.equal(h.handler(event()), undefined)
   await flush()
-  assert.deepEqual(h.calls.marks, [{ observed_at_ms: frozen, event_id: "evt_1", group: "gemini-pro", retry_after_seconds: 90 }])
+  assert.deepEqual(h.calls.marks.map(masked), [{ observed_at_ms: frozen, event_id: "<hex>", group: "gemini-pro", retry_after_seconds: 90 }])
   assert.deepEqual(h.calls.context.map((call) => call.input), [{ sessionID: "ses_1" }])
 })
 
@@ -53,7 +55,7 @@ test("rate_limit_exceeded on a claude model marks the claude group", async () =>
   const h = harness({ context: async () => [assistant("msg_1", { providerID: "agy-client", id: "claude-sonnet-5-5" })] })
   h.handler(event({ error: limitError({ response: { body: body("rate_limit_exceeded", "slow down") } }) }))
   await flush()
-  assert.deepEqual(h.calls.marks, [{ observed_at_ms: frozen, event_id: "evt_1", group: "claude", retry_after_seconds: 90 }])
+  assert.deepEqual(h.calls.marks.map(masked), [{ observed_at_ms: frozen, event_id: "<hex>", group: "claude", retry_after_seconds: 90 }])
 })
 
 test("gpt models on agy-client mark the claude group", async () => {
@@ -80,7 +82,7 @@ test("retry_after_seconds is omitted when retryAfterMs is missing, zero, negativ
     if (retryAfterMs === undefined) delete error.retryAfterMs
     h.handler(event({ error }))
     await flush()
-    assert.deepEqual(h.calls.marks, [{ observed_at_ms: frozen, event_id: "evt_1", group: "gemini-pro" }], String(retryAfterMs))
+    assert.deepEqual(h.calls.marks.map(masked), [{ observed_at_ms: frozen, event_id: "<hex>", group: "gemini-pro" }], String(retryAfterMs))
   }
 })
 
@@ -123,6 +125,15 @@ test("a missing context API never marks", async () => {
     enabled: async () => true, mark: async () => { throw Error("must not run") } })
   handler(event())
   await flush()
+})
+
+test("event_id is 32 lowercase hex, not the OpenCode event id", async () => {
+  const h = harness()
+  h.handler(event({ id: "evt_1" }))
+  await flush()
+  assert.equal(h.calls.marks.length, 1)
+  assert.match(h.calls.marks[0].event_id, /^[0-9a-f]{32}$/)
+  assert.notEqual(h.calls.marks[0].event_id, "evt_1")
 })
 
 test("a duplicate event ID marks once", async () => {

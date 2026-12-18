@@ -376,6 +376,15 @@ class GoogleLimitCliTest(unittest.TestCase):
         agy_bad = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="a" * 32, group="unknown")).encode()
         self.assertEqual(self.run_cli(agy_bad, "--agy-limit").stdout, b'{"state":"failed"}\n')
 
+    def test_agy_limit_accepts_the_handler_payload_shape_and_rejects_an_opencode_event_id(self):
+        # The handler sends a fresh 32-hex event_id, never the OpenCode event id ("evt_..."), which is refused.
+        handler = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="3f9c2e7a1b4d6f80a2c5e8b1d4f7a9c0", group="gemini-pro",
+                                  retry_after_seconds=90)).encode()
+        self.assertEqual(self.run_cli(handler, "--agy-limit").stdout, b'{"state":"unbound"}\n')
+        opencode = json.dumps(dict(observed_at_ms=FROZEN_MS, event_id="evt_agy_1", group="gemini-pro",
+                                   retry_after_seconds=90)).encode()
+        self.assertEqual(self.run_cli(opencode, "--agy-limit").stdout, b'{"state":"failed"}\n')
+
     def test_malformed_mark_payloads_fail_without_echoing_input(self):
         bad = [b"", b"not json", b"[]", b"null", self.mark(extra=1), self.mark(kind="burst"),
                self.mark(kind=None), self.mark(observed_at_ms=0),

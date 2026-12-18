@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto"
 import { isAbsolute } from "node:path"
 
 const PROVIDER = "agy-client"
@@ -59,7 +60,8 @@ export function createAgyLimitHandler(ctx, { location, signal, enabled, mark, no
     const group = groupOf(model.id)
     if (!group) return
     if (!(await enabled()) || signal.aborted) return
-    const request = { observed_at_ms: failure.observed, event_id: failure.id, group }
+    // select.py accepts only a 32-hex event_id, so the OpenCode id stays here for dedupe and a fresh one is sent.
+    const request = { observed_at_ms: failure.observed, event_id: randomBytes(16).toString("hex"), group }
     if (failure.retry !== undefined) request.retry_after_seconds = failure.retry
     await mark(request)
   }

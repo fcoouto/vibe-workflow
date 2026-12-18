@@ -1322,7 +1322,8 @@ test("an agy-client quota error marks the AGY cooldown through one agy_limit run
     assert.match((await runs(f.root))[0], /^--state-dir .* --agy-limit$/)
     const sent = JSON.parse(await readFile(join(f.root, "stdin.log"), "utf8"))
     assert.equal(Number.isInteger(sent.observed_at_ms), true)
-    assert.deepEqual({ ...sent, observed_at_ms: 0 }, { observed_at_ms: 0, event_id: "evt_agy_1", group: "gemini-pro", retry_after_seconds: 90 })
+    assert.match(sent.event_id, /^[0-9a-f]{32}$/)
+    assert.deepEqual({ ...sent, observed_at_ms: 0, event_id: "<hex>" }, { observed_at_ms: 0, event_id: "<hex>", group: "gemini-pro", retry_after_seconds: 90 })
     assert.equal((await runs(f.root)).length, 1)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
