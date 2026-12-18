@@ -1711,6 +1711,17 @@ class ReviewBalanceTest(unittest.TestCase):
 
     def test_the_known_independent_route_wins_over_a_same_lab_route_with_stronger_expiry(self):
         # Claude-path rows carry the anthropic creator and ChatGPT-path rows the openai creator, as the scorer requires.
+        # b-small (0.3) is within 15/8 of a-peer's boosted effective price (0.275 / 1.5 = 0.1833; bound 0.34375).
+        raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("a/a-peer", 55, 0.2, 0.5, 67),
+                   ("anthropic/b-small", 60, 0.2, 0.6, 67), ("openai/c-x", 70, 2, 4, 67))
+        models = [model("opencode-go", "a-small"), model("opencode-go", "a-peer"), model("claude-agent", "b-small")]
+        source = Hinted({"opencode-go-subscription:a-peer": GO_HEALTHY,
+                         "opencode-claude-subscription:b-small": CLAUDE_PLAIN})
+        result = self.review(source, models, raw)
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_out_of_band_independent_route_yields_to_same_lab_on_price(self):
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("a/a-peer", 55, 0.2, 0.5, 67),
                    ("anthropic/b-small", 60, 1, 5, 67), ("openai/c-x", 70, 2, 4, 67))
         models = [model("opencode-go", "a-small"), model("opencode-go", "a-peer"), model("claude-agent", "b-small")]
@@ -1746,8 +1757,9 @@ class ReviewBalanceTest(unittest.TestCase):
         self.assertEqual([entry for entry in result["excluded"] if entry["reason"] == "account_changed"],
                          [dict(route="opencode-go-subscription:c-x", reason="account_changed")])
 
-    def test_no_independent_route_confirms_keeps_the_fallback_without_balancing(self):
-        # The author is on Claude (lab anthropic); a same-lab Go route would score 4.5 and so win if balanced.
+    def test_out_of_band_drifted_peer_leaves_same_lab_peer_with_hints_read_and_no_refresh(self):
+        # Author is on Claude (anthropic); b-small (openai) is out of band and drifts at confirmation, leaving only
+        # same-lab a-peer (Go). Peer hints are read for pricing; author is excluded; one surviving plan asks no refresh.
         raw = body(("anthropic/a-small", 50, 0.1, 0.5, 67), ("anthropic/a-peer", 55, 0.2, 0.5, 67),
                    ("openai/b-small", 60, 1, 5, 67))
         models = [model("claude-agent", "a-small"), model("opencode-go", "a-peer"), model("openai", "b-small")]
@@ -1768,9 +1780,9 @@ class ReviewBalanceTest(unittest.TestCase):
         self.assertEqual(source.due_reads, [])
         self.assertNotIn("usage_refresh", result)
 
-    def test_a_fallback_group_that_keeps_chatgpt_and_a_rival_is_neither_balanced_nor_a_reason_to_read(self):
-        # The author is on ChatGPT (lab openai). The only independent route, on Claude, changes account, so the
-        # fallback holds ChatGPT's c-x (2.5) and a same-lab Go route c-y (2.75) that would score 4.5 if balanced.
+    def test_in_band_drifted_other_lab_falls_to_same_lab_peer_with_hints_read_and_no_refresh(self):
+        # Author is on ChatGPT (openai). In-band independent b-small (Claude) drifts in step 6, so step 7 picks
+        # same-lab c-y (Go) with basis "level" and excludes author c-x. Peer hints are read; one plan asks no refresh.
         raw = body(("anthropic/b-small", 60, 1, 5, 67), ("openai/c-x", 70, 2, 4, 67), ("openai/c-y", 75, 2, 5, 67))
         models = [model("claude-agent", "b-small"), model("openai", "c-x"), model("opencode-go", "c-y")]
         strong = {"5h": fresh(10, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800),
@@ -2831,6 +2843,28 @@ class ReviewPriceBandTest(unittest.TestCase):
         self.assertEqual((result["route"]["model"], result["reviewer_basis"]), ("gemini-4-carbon", "price"))
         self.assertEqual(result["usage_refresh"], ["chatgpt"])
         self.assertEqual(source.due_reads, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+
+    def test_review_all_peers_fail_confirmation_author_wins_with_empty_peers(self):
+        # Author neon (google-ai-plan) survives while both peers (agy carbon, chatgpt astra) fail confirmation.
+        models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
+                  model("openai", "gpt-6-2-astra")]
+        source = Due(drift={AG_PATH, "opencode-chatgpt-subscription"})
+        returned_peers = []
+        real_choose = selector._choose
+
+        def spy_choose(*args, **kwargs):
+            outcome = real_choose(*args, **kwargs)
+            returned_peers.append(outcome[6])
+            return outcome
+
+        with mock.patch.object(selector, "_choose", side_effect=spy_choose):
+            result = self.run_select(models, source=source)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-neon", False, "level"))
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(source.due_reads, [])
+        self.assertEqual(returned_peers, [[]])
 
 
 if __name__ == "__main__":
