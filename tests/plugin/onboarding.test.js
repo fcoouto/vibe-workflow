@@ -504,7 +504,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
   const questions = text.split(/^### \d+\. /m).slice(1).map((block) => block.split(/^## /m)[0])
-  assert.equal(questions.length, 8)
+  assert.equal(questions.length, 7)
   for (const block of questions) {
     const field = (name) => block.match(new RegExp(`^- ${name}: (.+)$`, "m"))?.[1]
     assert.ok(field("Header") && field("Header").length <= 30, field("Header"))
@@ -557,7 +557,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
     "For `false`, that gives Leave titles alone (Current) first and Show progress (Recommended) second.",
     "Use each Header, Question and choice label exactly as written, apart from the markers and the saved choice's place.",
     "If blocked, explain the fixed reason and stop. Otherwise, before question 1, write the opening line",
-    "**Project: <project>. Client: <client>. Up to eight short questions.**",
+    "**Project: <project>. Client: <client>. Up to seven short questions.**",
     "never import or run the plugin's files outside the tool, and never write the settings file yourself",
     "\"feature\":\"git_workflow\",\"enabled\":true,\"agent_merge\":false,\"worktree_cleanup\":false",
     "\"feature\":\"session_titles\",\"enabled\":true"]) {
@@ -581,8 +581,6 @@ test("every onboarding question has the same control-shaped form", async (t) => 
   assert.equal(questions[2].match(/^- Question: (.+)$/m)[1], "Clean up after a pull request is merged in this project?")
   assert.equal(questions[3].match(/^- Question: (.+)$/m)[1], "Delete merged branches on GitHub automatically?")
   assert.equal(questions[4].match(/^- Question: (.+)$/m)[1], "Show task progress in the session title?")
-  assert.equal(questions[7].match(/^- Question: (.+)$/m)[1], "Use Antigravity CLI on this machine?")
-  assert.match(questions[7], /Leave it off \(Recommended\).*Show enable command/s)
   assert.doesNotMatch(text, /Save both\?|Save onboarding choices|one confirmation/)
   assert.doesNotMatch(text, /`\[(READY|BLOCKED)\]`/)
 })
@@ -590,7 +588,7 @@ test("every onboarding question has the same control-shaped form", async (t) => 
 test("the procedure fixes the flow: up-front count, one report format, recovery and how to change later", async (t) => {
   const { skills } = await fixture(t)
   const text = await readFile(new URL("./references/procedure.md", `file://${skills.get("vibe-onboard-project").path}`), "utf8")
-  for (const phrase of ["Up to eight short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
+  for (const phrase of ["Up to seven short questions.", "Session titles: not saved.", "Unless question 5 was skipped, apply session titles last",
     "Session titles: Off — titles are left alone.",
     "Session titles: On — updated at the end of each turn.",
     "Session titles: On · Setup needed — this OpenCode does not deliver session events.",
@@ -616,22 +614,12 @@ test("the procedure fixes the flow: up-front count, one report format, recovery 
   }
 })
 
-test("the AGY procedure offers the command without granting access or probing on repeats", async (t) => {
+test("the onboarding procedure carries no AGY question, sign-in check or command handoff", async (t) => {
   const { skills } = await fixture(t)
   const skill = skills.get("vibe-onboard-project")
-  assert.match(skill.description, /Antigravity CLI sign-in/)
+  assert.doesNotMatch(skill.description, /Antigravity/)
   const text = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
-  const flat = text.replace(/\s+/g, " ")
-  for (const phrase of ['"op":"preview","feature":"agy_cli"', '"op":"inspect","feature":"agy_cli"',
-    "Antigravity CLI will stay enabled for all projects on this machine.",
-    "when `enabled` is `false` and `installed` is `true`",
-    "when `onboarded` is exactly `false` and `installed` is `true`",
-    "both after Nothing to change and after settings are saved",
-    "Skip this handoff if onboarding was cancelled or native file-edit permission was denied",
-    "Never run the command on the user's behalf"]) {
-    assert.ok(flat.includes(phrase), phrase)
-  }
-  assert.doesNotMatch(text, /"op":"apply","feature":"agy_cli"/)
+  assert.doesNotMatch(text, /agy_cli|Antigravity|vibe-agy-cli|agy was not found/)
 })
 
 // One numbered step of the procedure, as a single line of text.
@@ -1056,7 +1044,7 @@ test("only apply with enabled true lets the setup check fetch scores", async (t)
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     await mkdir(join(root, name, ".."), { recursive: true })
     await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name))

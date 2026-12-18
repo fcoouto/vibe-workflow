@@ -1,6 +1,6 @@
 ---
 name: vibe-onboard-project
-description: Use when the user asks to onboard or connect the current project to vibe-workflow, revisit its Smart Router preference, or check Antigravity CLI sign-in.
+description: Use when the user asks to onboard or connect the current project to vibe-workflow, or revisit its Smart Router preference.
 ---
 
 # Project onboarding

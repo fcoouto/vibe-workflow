@@ -48,6 +48,14 @@
       "upstream": {"type": "presence"}
     },
     {
+      "id": "opencode-agy-client",
+      "why": "Antigravity CLI (AGY) models for Smart Router and Council, through OpenCode.",
+      "docs": "https://github.com/bukanpeneliti/opencode-agy-client",
+      "optional": true,
+      "clients": {"opencode": {"kind": "plugin", "match": "opencode-agy-client", "version_from": "opencode-agy-client@*/*/node_modules/opencode-agy-client/package.json", "add": "opencode-agy-client"}},
+      "upstream": {"type": "minimum", "version": "0.9.0"}
+    },
+    {
       "id": "context7",
       "why": "Current library documentation instead of stale memory.",
       "docs": "https://github.com/upstash/context7",

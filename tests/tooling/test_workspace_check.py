@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -418,7 +419,8 @@ class MainTest(unittest.TestCase):
         shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
         ids = [p["id"] for p in shipped["partners"]]
         self.assertEqual(ids, ["superpowers", "ponytail", "caveman", "impeccable", "vercel-react-best-practices",
-                               "creative-tim-ui", "context7", "rtk", "graphify-cli", "graphify-skill", "git", "gh", "python"])
+                               "creative-tim-ui", "opencode-agy-client", "context7", "rtk", "graphify-cli",
+                               "graphify-skill", "git", "gh", "python"])
         for partner in shipped["partners"]:
             self.assertTrue(partner["why"] and partner["docs"].startswith("https://"), partner["id"])
             upstream = partner["upstream"]
@@ -481,6 +483,86 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.check.judge(partner, {}, env)["state"], "ready")
         (self.home / ".config/opencode/skills/differential-review").mkdir(parents=True)
         self.assertEqual(self.check.judge(partner, {}, env)["state"], "ready")
+
+
+class AgyClientTest(unittest.TestCase):
+    def setUp(self):
+        self.check = load()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.config_dir = self.home / ".config/opencode"
+        self.config_dir.mkdir(parents=True)
+        shipped = json.loads((SCRIPT.parent.parent / "partners.json").read_text())
+        self.partner = next(p for p in shipped["partners"] if p["id"] == "opencode-agy-client")
+        self.partners_file = self.home / "partners.json"
+        self.partners_file.write_text(json.dumps({"version": 1, "partners": [self.partner]}))
+        self.env = self.check.Env(home=self.home, run=lambda argv: self.fail("unexpected command"),
+                                  fetch=lambda url: self.fail("unexpected network"))
+
+    def config(self, plugins):
+        (self.config_dir / "opencode.json").write_text(json.dumps({"plugin": plugins}))
+
+    def cache(self, version):
+        folder = (self.home / ".cache/opencode/npm" / f"opencode-agy-client@{version}/1797582260156"
+                  / "node_modules/opencode-agy-client")
+        folder.mkdir(parents=True)
+        (folder / "package.json").write_text(json.dumps({"version": version}))
+
+    def check_partner(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.check.main(["--partners", str(self.partners_file), "--json"], self.env)
+        row, = json.loads(out.getvalue())["rows"]
+        return code, row
+
+    def test_agy_client_is_an_optional_partner(self):
+        self.assertIs(self.partner.get("optional"), True)
+        self.assertEqual(self.partner["docs"], "https://github.com/bukanpeneliti/opencode-agy-client")
+        code, row = self.check_partner()
+        self.assertEqual((code, row["state"], row["reason"], row["optional"]), (0, "missing", "integration_missing", True))
+        self.assertEqual(row["add"], "opencode-agy-client")
+
+    def test_present_plugin_reports_its_cached_version(self):
+        self.config(["opencode-agy-client"])
+        self.cache("0.9.1")
+        code, row = self.check_partner()
+        self.assertEqual((code, row["state"], row["installed"], row["upstream"], row["reason"]),
+                         (0, "ready", "0.9.1", "0.9.0", None))
+        self.assertNotIn("add", row)
+
+    def test_pinned_version_below_the_floor_wins_over_the_cache(self):
+        self.config(["opencode-agy-client@0.8.0"])
+        self.cache("0.9.1")
+        code, row = self.check_partner()
+        self.assertEqual((code, row["state"], row["installed"], row["upstream"], row["reason"]),
+                         (0, "outdated", "0.8.0", "0.9.0", "below_minimum"))
+
+    def test_pin_at_the_floor_is_ready_without_a_cache(self):
+        self.config([["opencode-agy-client@0.9.0", {"option": 1}]])
+        code, row = self.check_partner()
+        self.assertEqual((code, row["state"], row["installed"], row["reason"]), (0, "ready", "0.9.0", None))
+
+    def test_present_without_a_readable_version_is_unknown_and_still_optional(self):
+        self.config(["opencode-agy-client"])
+        code, row = self.check_partner()
+        self.assertEqual((code, row["state"], row["reason"], row["optional"]), (0, "unknown", "no_comparable_version", True))
+
+    def test_check_prints_the_plugin_line_and_never_edits_config(self):
+        path = self.config_dir / "opencode.json"
+        path.write_text('{"plugin": []}')
+        before = path.read_bytes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.check.main(["--partners", str(self.partners_file)], self.env)
+        self.assertEqual(code, 0)
+        self.assertIn('Add "opencode-agy-client" to the "plugin" list', out.getvalue())
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_minimum_version_matches_the_plugin_floor(self):
+        source = (ROOT / "src/agy-client.js").read_text()
+        floor = re.search(r'export const MIN_VERSION = "([^"]+)"', source).group(1)
+        self.assertEqual(self.partner["upstream"], {"type": "minimum", "version": floor})
 
 
 if __name__ == "__main__":

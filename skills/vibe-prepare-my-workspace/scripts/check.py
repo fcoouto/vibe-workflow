@@ -136,10 +136,20 @@ def _frontmatter_version(path):
     return None
 
 
+def _pinned_version(match, names):
+    # A config pin such as "pkg@0.8.0" is what OpenCode loads, so it beats the cached copy.
+    prefix = f"{match}@"
+    for name in names:
+        if name.startswith(prefix) and name[len(prefix):len(prefix) + 1].isdigit():
+            return name[len(prefix):]
+    return None
+
+
 def integration_present(spec, config, home):
-    kind, base, folder = spec["kind"], home / ".config/opencode", None
+    kind, base, folder, pinned = spec["kind"], home / ".config/opencode", None, None
     if kind == "plugin":
-        found = any(spec["match"] in name for name in _plugin_names(config))
+        names = [name for name in _plugin_names(config) if spec["match"] in name]
+        found, pinned = bool(names), _pinned_version(spec["match"], names)
     elif kind == "mcp":
         mcp = config.get("mcp")
         servers = mcp.get("servers") if isinstance(mcp, dict) else None
@@ -154,8 +164,10 @@ def integration_present(spec, config, home):
         found = (base / spec["path"]).is_file()
     else:
         raise ValueError("unsupported_integration")
+    if not found or pinned:
+        return found, pinned
     pattern = spec.get("version_from")
-    if not found or not pattern:
+    if not pattern:
         return found, None
     if pattern == "frontmatter" and kind == "skill":
         return found, _frontmatter_version(folder / "SKILL.md")
@@ -281,7 +293,8 @@ def judge(partner, config, env):
             return row("unknown", "config_unreadable", _shown(raw))
         found, local = integration_present(spec, config, env.home)
         if not found:
-            return row("missing", "integration_missing", _shown(raw))
+            missing = row("missing", "integration_missing", _shown(raw))
+            return {**missing, "add": spec["add"]} if "add" in spec else missing
         raw = raw or local
     upstream = partner["upstream"]
     kind = upstream["type"]
@@ -325,6 +338,12 @@ def _load_config(home):
     return merged
 
 
+def _hints(rows):
+    # Printed, never written: the check does not edit the OpenCode config.
+    return [f'Add "{row["add"]}" to the "plugin" list in your OpenCode config. This check does not edit it.'
+            for row in rows if row.get("add")]
+
+
 def _table(rows):
     columns = ("id", "state", "installed", "upstream", "reason")
     rows = [{**row, "state": f"{row['state'].replace('_', ' ')} (optional)"} if row.get("optional") else row for row in rows]
@@ -342,7 +361,7 @@ def main(argv=None, env=None):
     partners = json.loads(Path(args.partners).read_text())["partners"]
     config = _load_config(env.home)
     rows = [judge(partner, config, env) for partner in partners]
-    print(json.dumps({"client": "opencode", "rows": rows}, indent=2) if args.json else _table(rows))
+    print(json.dumps({"client": "opencode", "rows": rows}, indent=2) if args.json else "\n".join([_table(rows), *_hints(rows)]))
     return exit_code([row["state"] for row in rows if not row.get("optional")])
 
 
