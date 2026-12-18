@@ -1,4 +1,5 @@
 """Protect ranked selection, caller-owned classification and the no-launch boundary."""
+import contextlib
 import copy
 from datetime import datetime, timezone
 import json
@@ -2772,7 +2773,9 @@ class ReviewPriceBandTest(unittest.TestCase):
                          ("gemini-4-carbon", False, "price"))
         subagent = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
                     *ag_models("claude-fable-5-2-high")]  # 16 / 1.5 = 10.67 <= 15
-        pulled_in = self.run_select(subagent, raw=raw)
+        # The preference applies only to a route flagged subagent_only; the shipped rules flag none.
+        with with_subagent_only():
+            pulled_in = self.run_select(subagent, raw=raw)
         self.assertEqual((pulled_in["route"]["route"], pulled_in["reviewer_independent"]),
                          (AG_PATH + ":claude-fable-5-2", True))
         self.assertNotIn("reviewer_basis", pulled_in)
@@ -2922,7 +2925,9 @@ class ReviewPriceBandTest(unittest.TestCase):
         ):
             with self.subTest(route_id=route_id):
                 source = self._paused_source({paused_path}, reopen=(), hints={route_id: meter_100})
-                result = self.run_select([*base, *paused_models], source=source, raw=raw)
+                # The AGY case prices fable with the subagent_only preference, which the shipped rules no longer flag.
+                with with_subagent_only() if paused_path == AG_PATH else contextlib.nullcontext():
+                    result = self.run_select([*base, *paused_models], source=source, raw=raw)
                 self.assertEqual(source.rechecks, [route_id])
                 self.assertNotIn(route_id, source.hint_reads)
                 self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
@@ -2944,7 +2949,7 @@ class ReviewPriceBandTest(unittest.TestCase):
                   model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
         source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"},
                                      drift={"opencode-claude-subscription"})
-        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        result = self.run_select(models, reviewing="agy-client/gemini-4-neon#high", source=source)
         self.assertEqual(source.rechecks, ["opencode-google-subscription:gemini-4-carbon"])
         self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
                           result["reviewer_basis"]),
@@ -2954,7 +2959,7 @@ class ReviewPriceBandTest(unittest.TestCase):
         models = [*ag_models("gemini-4-neon-high"), model("google-ai-plan", "gemini-4-neon"),
                   model("claude-agent", "claude-fable-5-2")]
         source = self._paused_source({"opencode-google-subscription"}, drift={"opencode-claude-subscription"})
-        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        result = self.run_select(models, reviewing="agy-client/gemini-4-neon#high", source=source)
         self.assertEqual(source.rechecks, [])
         self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
                           result["reviewer_basis"]),
@@ -2996,7 +3001,7 @@ class ReviewPriceBandTest(unittest.TestCase):
             return real_recheck(route, **kw)
 
         source.recheck_quota = reopen_both
-        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        result = self.run_select(models, reviewing="agy-client/gemini-4-neon#high", source=source)
         self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
                           result["reviewer_basis"]),
                          ("selected", "opencode-google-subscription:gemini-4-carbon", False, "price"))
