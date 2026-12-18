@@ -946,6 +946,7 @@ export default {
       description: "Run a full security review of this project.",
       line: "Use the vibe-security-review skill for a full review.",
     })
+    await registerSkill(ctx, "smart-router")
     // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
     // note; the session ID is read inside the same guard.
     function readyLine(event) {

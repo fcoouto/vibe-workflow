@@ -23,6 +23,7 @@ test("registers the workspace skill after onboarding with its bundled files", as
     ["vibe-council", "vibe-council"],
     ["vibe-project-layout", "vibe-project-layout"],
     ["vibe-security-review", "vibe-security-review"],
+    ["smart-router", "smart-router"],
   ])
   const skill = skills[1]
   assert.match(skill.path, /skills\/vibe-prepare-my-workspace\/SKILL\.md$/)

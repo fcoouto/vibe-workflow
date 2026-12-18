@@ -88,6 +88,7 @@
     "skills/vibe-security-review/references/reviewer-brief.md",
     "skills/vibe-security-review/references/report-storage.md",
     "skills/vibe-security-review/scripts/store_report.py",
+    "skills/smart-router/SKILL.md",
     "scripts/select.py",
     "scripts/run_queued.py",
     "scripts/vibe-select.py",
