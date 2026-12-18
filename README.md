@@ -126,7 +126,8 @@ follows the work:
 
 When a design, a plan, or a risky change is ready, your agent asks a fresh
 reviewer to check it. With Smart Router on, that reviewer comes from a different
-AI company when one is available at a similar price, and never the author model, so the work isn’t just checked by its own author.
+AI company when one is available at a similar price. It is never the author
+model, so the work isn’t just checked by its own author.
 
 - The effort matches the stakes. Money, passwords, or live users get the
   strongest reviewer. Small, easy-to-undo changes get a light check, or none.

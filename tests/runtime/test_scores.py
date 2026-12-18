@@ -191,6 +191,28 @@ class ScoresTest(unittest.TestCase):
             cache = dict(base, models=dict(base['models'], bad=dict(key='k', creator='d', score=score)))
             self.assertEqual(scores.anchor(cache), 61.4)
 
+    def test_anchor_folds_a_tilde_lab_into_its_plain_lab(self):
+        cache = dict(models={'one': dict(key='x', creator='~a', score=70), 'two': dict(key='x', creator='a', score=60)})
+        self.assertEqual(scores.anchor(cache), 70)
+
+    def test_anchor_skips_a_plain_openrouter_alias(self):
+        cache = dict(models={'one': dict(key='x', creator='a', score=70),
+                             'two': dict(key='auto', creator='openrouter', score=99)})
+        self.assertEqual(scores.anchor(cache), 70)
+
+    def test_anchor_skips_a_non_string_key(self):
+        cache = dict(models={'one': dict(key='x', creator='a', score=70), 'two': dict(key=5, creator='b', score=99)})
+        self.assertEqual(scores.anchor(cache), 70)
+
+    def test_anchor_skips_a_key_with_an_empty_version_key(self):
+        cache = dict(models={'one': dict(key='x', creator='a', score=70), 'two': dict(key='20260101', creator='a', score=99)})
+        self.assertEqual(scores.anchor(cache), 70)
+
+    def test_anchor_keeps_the_best_score_of_a_folded_variant(self):
+        cache = dict(models={'one': dict(key='x', creator='a', score=70),
+                             'two': dict(key='x-batch', creator='a', score=80)})
+        self.assertEqual(scores.anchor(cache), 80)
+
     def test_dated_match_stays_with_the_plain_entrys_creator(self):
         cache = parse(model('lab-a/small'), model('lab-b/small-0902', 88))
         self.assertIsNone(scores.lookup(cache, 'small', None))
