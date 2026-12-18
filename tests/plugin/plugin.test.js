@@ -22,7 +22,7 @@ async function withOldConsent(t) {
 }
 
 const agyAvailableCtx = () => ({
-  plugin: { list: async () => [{ id: "opencode-agy-client", version: "0.9.0" }] },
+  plugin: { list: async () => [{ id: "opencode-agy-client", source: { type: "package", target: "opencode-agy-client", version: "0.9.0" } }] },
   integration: {
     connection: {
       active: async () => ({ type: "credential", method: "external" }),
@@ -47,7 +47,7 @@ function agyHost(state) {
     return { type: "credential", method: "external" }
   }
   return {
-    plugin: { list: async () => state === "missing" ? [] : [{ id: "opencode-agy-client", version }] },
+    plugin: { list: async () => state === "missing" ? [] : [{ id: "opencode-agy-client", source: { type: "package", target: "opencode-agy-client", version } }] },
     integration: { connection: { active: async () => active(),
       resolve: async () => ({ type: "external", methodID: "oauth-personal" }) } },
   }

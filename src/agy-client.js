@@ -60,7 +60,9 @@ export function createAgyClient(ctx, { env = process.env } = {}) {
     async status() {
       const entry = await installed()
       if (!entry) return { state: "missing", version: null }
-      const version = typeof entry.version === "string" ? entry.version : null
+      // OpenCode 2.6.3 lists an npm plugin's version on its source; a top-level version is accepted as well.
+      const raw = entry.source?.version ?? entry.version
+      const version = typeof raw === "string" ? raw : null
       if (version === null || !atLeast(version, MIN_VERSION)) return { state: "too_old", version }
       let state
       try {

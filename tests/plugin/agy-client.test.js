@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { MIN_VERSION, NOTICES, PROVIDER, createAgyClient, isOrchestrator } from "../../src/agy-client.js"
 
-const plugin = (version = "0.9.0") => [{ id: "opencode-agy-client", version }]
+// The entry OpenCode 2.6.3 lists for an npm plugin: the version sits on its source.
+const plugin = (version = "0.9.0") => [{ id: "opencode-agy-client",
+  source: { type: "package", target: "opencode-agy-client", version }, state: { status: "active" } }]
 // An external sign-in: the connection names only its kind, the resolved credential names the method.
 const external = (methodID) => ({
   connection: { type: "credential", id: "conn_1", label: "Google", method: "external" },
@@ -158,4 +160,22 @@ test("orchestrator models are recognised case-insensitively", () => {
 test("every state has a notice", () => {
   assert.deepEqual(Object.keys(NOTICES).sort(), ["metered", "missing", "signed_out", "too_old"])
   for (const notice of Object.values(NOTICES)) assert.equal(typeof notice, "string")
+})
+
+test("reads the version from the entry's package source, as OpenCode 2.6.3 lists it", async () => {
+  const ctx = {
+    plugin: { list: async () => ({ data: [{ id: "opencode-agy-client", source: { type: "package", target: "opencode-agy-client", version: "0.9.1" } }] }) },
+    integration: { connection: { active: async () => undefined, resolve: async () => undefined } },
+  }
+  assert.deepEqual(await createAgyClient(ctx, { env: { ANTIGRAVITY_ACP_AUTH_METHOD: "oauth-personal" } }).status(),
+    { state: "available", version: "0.9.1" })
+})
+
+test("an entry with no package version is too old", async () => {
+  const ctx = {
+    plugin: { list: async () => [{ id: "opencode-agy-client", source: { type: "local", path: "/x" } }] },
+    integration: { connection: { active: async () => undefined, resolve: async () => undefined } },
+  }
+  assert.deepEqual(await createAgyClient(ctx, { env: { ANTIGRAVITY_ACP_AUTH_METHOD: "oauth-personal" } }).status(),
+    { state: "too_old", version: null })
 })
