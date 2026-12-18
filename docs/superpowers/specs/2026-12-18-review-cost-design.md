@@ -109,7 +109,8 @@ to 64 and dropping the level-3 Google model out of level 3).
 **Author identity.** `review_lab` becomes `review_author`, returning
 `(lab, key, ref)`:
 
-- `ref` is the `reviewing` value's `provider/model` with any `#effort` removed.
+- `ref` is `<provider>/<model>`: the first and last `/` segments of the `reviewing`
+  value, with any `#effort` removed (a three-part ref drops its creator here).
 - For `provider/creator/model`: `lab` from `creator`, `key = scores.normalize(model)`.
 - For `provider/model`: through `_identity`, as today. When that only returns the
   raw provider alias (for example an unresolved Claude alias, because the native
@@ -126,7 +127,10 @@ A candidate is the author when either holds: its version key equals the author
    near-price clause does not apply to reviews), in baseline order, minus the
    author.
 2. If `peers` is empty: today's non-independent path (`_confirm` on the baseline
-   order, which may pick the author). `reviewer_basis: "level"`.
+   order filtered by `qualifies`, which may pick the author). `reviewer_basis:
+   "level"`. Every `_confirm` and `_settle` call for a review receives only routes
+   that pass `qualifies`, so a near-price model never becomes a review's route or
+   alternative.
 3. Effective price of each peer = list price ÷ (quota multiplier × subagent-only
    preference), the same values `_balance` computes (`_multiplier`,
    `with_preference`), for every peer, not only those within the list-price band.
@@ -139,7 +143,8 @@ A candidate is the author when either holds: its version key equals the author
    independent.
 7. Otherwise, or if step 6 confirmed nothing: `_settle(peers′, …)`, where `peers′` is
    `peers` without the routes step 6 excluded. If that confirms nothing, fall back to
-   `_confirm` on the baseline order without excluded routes (the author may win).
+   `_confirm` on the qualifying baseline order without excluded routes (the author
+   may win).
 
 **Answer fields.**
 
@@ -164,11 +169,14 @@ read.
   not independent.
 - A paused route's effective price uses multiplier 1 times the subagent-only
   preference, never its exhausted reading.
-- `cheap` is computed over available `peers`; when there are none, over the
+- "Available peers" means the peers that survived confirmation in `_choose`. When
+  the author won because every peer failed confirmation, there are none.
+- `cheap` is computed over available peers; when there are none, over the
   clearing paused non-author routes.
 - `preferred` = clearing paused routes from another known lab, not the author,
-  within `BAND × cheap`. When available `peers` is empty, `preferred` is every
-  clearing paused non-author route.
+  within `BAND × cheap`. When there are no available peers and `preferred` is empty,
+  `preferred` is every clearing paused non-author route, so a cheaper paused
+  same-lab non-author can reopen before an out-of-band other-lab route counts.
 
 **Named models.** `included_models` keeps its precedence (`_named_fallback`). Inside
 it, the author is excluded when another named model qualifies; the author still
@@ -214,10 +222,11 @@ records each `vibe_council_roster` answer's seats with `status: "ok"`, as
 - `subagent` without `sessionID`. Its model is the `model` input with `#effort`
   removed; with no `model`, the child runs on the session's default model, which
   counts as unmatched.
-- Direct `task` or `agy_subagent` that started a new run: the result reports
-  `status: "started"` (or a child session) and no `sessionID` was passed. Its model
-  is the result's resolved `model_ref` with `#effort` removed. Errors and resumes
-  are skipped.
+- Direct `task` without `sessionID`, or `agy_subagent` without `session_id` (each
+  tool's own resume field), whose result reports `status: "started"` (or a child
+  session). Its model is the result's resolved `model_ref` with `#effort` removed;
+  a `null` `model_ref` (no `model` given) counts as the missing model. Errors and
+  resumes are skipped.
 
 **Note.** No match among the session's offered models or council seats → the
 `execute.after` hook adds this text (user-approved wording):
