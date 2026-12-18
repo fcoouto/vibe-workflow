@@ -1138,6 +1138,7 @@ export default {
       notices.clear()
       picks.clear()
       reminder.clear()
+      agyNotes.close()
       for (const stop of active) stop()
       endpoint?.close()
       endpoint = null

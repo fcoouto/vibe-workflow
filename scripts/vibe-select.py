@@ -2,8 +2,8 @@
 """Forward one vibe-select call to the OpenCode instance that owns the session.
 
 Usage: vibe-select '<json>' selects; vibe-select rate '<json>' rates. Prints one JSON object
-and a newline. Exit 0 on a 200 answer, 2 on a bad argument or session, 1 on any other answer
-(including no usable endpoint).
+and a newline. Exit 0 on a 200 answer, 2 on a bad argument or session (including a session no
+endpoint accepts, `foreign_session`), 1 on any other answer (including no usable endpoint).
 Endpoint files sit in `endpoints` beside this script; the script reads them and nothing else.
 """
 import http.client
@@ -18,6 +18,8 @@ import urllib.request
 FOLDER = Path(__file__).resolve().parent / "endpoints"
 MAX_BYTES = 65536
 MAX_ENDPOINTS = 32
+# Endpoint files read at most, live or not, so a pile of stale files cannot stall the launcher.
+MAX_FILES = 1024
 TIMEOUT_SECONDS = 90
 TOKEN = re.compile(r"[0-9a-f]{64}")
 # Answers that mean this instance does not hold the session or the token: try the next endpoint.
@@ -40,9 +42,13 @@ def refuse(reason, code):
     return emit({"state": "refused", "reason": reason}, code)
 
 
+def reject_constant(name):
+    raise ValueError(f"non-finite number {name}")
+
+
 def parse_object(raw):
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, parse_constant=reject_constant)
     except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
@@ -82,7 +88,13 @@ def candidates():
         names = sorted(name for name in os.listdir(FOLDER) if name.endswith(".json"))
     except OSError:
         return []
-    found = [entry for entry in (load(FOLDER / name) for name in names[:MAX_ENDPOINTS]) if entry]
+    found = []
+    for name in names[:MAX_FILES]:
+        entry = load(FOLDER / name)
+        if entry:
+            found.append(entry)
+            if len(found) == MAX_ENDPOINTS:
+                break
     try:
         cwd = Path.cwd().resolve()
     except OSError:
@@ -120,9 +132,13 @@ def forward(path, body, port, token):
         return None
 
 
+def foreign(status, raw):
+    return status == 403 and (parse_object(raw) or {}).get("reason") == "foreign_session"
+
+
 def judge(status, raw):
     """(answer, exit code) for an HTTP answer, or None when the next endpoint should be tried."""
-    if status in MOVE_ON or (status == 403 and (parse_object(raw) or {}).get("reason") == "foreign_session"):
+    if status in MOVE_ON or foreign(status, raw):
         return None
     if len(raw) > MAX_BYTES:
         return {"state": "failed", "reason": "answer_too_large"}, 1
@@ -147,15 +163,22 @@ def main(argv):
     session = os.environ.get("OPENCODE_SESSION_ID", "")
     if not session:
         return refuse("no_session", 2)
-    body = json.dumps({"session_id": session, "request": request}).encode()
+    try:
+        body = json.dumps({"session_id": session, "request": request}, separators=(",", ":"), ensure_ascii=False,
+                          allow_nan=False).encode()
+    except ValueError:  # a number too large for a float, such as 1e999, parses as infinity
+        return refuse("invalid_request", 2)
+    refused_session = False
     for port, token, _ in candidates():
         result = forward(path, body, port, token)
         if result is None:
             continue
+        refused_session = refused_session or foreign(*result)
         verdict = judge(*result)
         if verdict is not None:
             return emit(*verdict)
-    return refuse("no_endpoint", 1)
+    # An instance that answered foreign_session saw the session and refused it; say so rather than no_endpoint.
+    return refuse("foreign_session", 2) if refused_session else refuse("no_endpoint", 1)
 
 
 if __name__ == "__main__":

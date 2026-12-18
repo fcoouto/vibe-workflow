@@ -28,10 +28,12 @@ export function routerNote(launcher) {
 }
 
 // `notesFor({ sessionID, agentID, canEdit, topLevel })` resolves the note strings for a session. `topLevel` is true only
-// for a session the host reports with no parent. Nothing here throws into the host.
+// for a session the host reports with no parent. Nothing here throws into the host. `close()` stops all later writes.
 export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
   // sessionID -> the text last put, or null once removed. A session not listed is unknown and is written again.
   const remembered = new Map()
+  // True once the plugin closes: no prompt reaches the host after that.
+  let closed = false
   const remember = (sessionID, text) => {
     remembered.delete(sessionID)
     remembered.set(sessionID, text)
@@ -94,8 +96,9 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
 
   return {
     async onPrompt(input) {
+      if (closed) return
       let open = true
-      const live = () => open
+      const live = () => open && !closed
       let timer
       const deadline = new Promise((resolve) => { timer = setTimeout(resolve, deadlineMs) })
       const work = apply(input, live).catch(() => {})
@@ -107,6 +110,10 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     },
     forget(sessionID) {
       remembered.delete(sessionID)
+    },
+    close() {
+      closed = true
+      remembered.clear()
     },
   }
 }
