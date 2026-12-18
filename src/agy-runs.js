@@ -1,15 +1,17 @@
 // Durable records of running AGY turns, so a restarted OpenCode can find and continue orphaned runs.
 import { execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
 import { agyLabel } from "./agy-acp.js"
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 const ANSWER_KEYS = ["status", "error", "hint", "operation", "model_ref", "work_started", "stop_reason"]
 const RECORD_FILE = /^[0-9a-f]{32}\.json$/
+const DELIVERY_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/
 const CLAIM_FILE = /^([0-9a-f]{32}\.json)\.claim-(\d+)-[0-9A-Za-z]+$/
 const BACKGROUND_RUNS = Symbol.for("vibe-workflow.agy-background-runs.v1")
+const LATEST_RUNS = Symbol.for("vibe-workflow.agy-latest-runs.v1")
 
 let lastNow = -1
 let counter = 0
@@ -18,6 +20,12 @@ let counter = 0
 // instance reaches the turn wherever it was launched. Each entry carries its own `drop`, which removes its record.
 export function sharedBackgroundRuns() {
   return globalThis[BACKGROUND_RUNS] ??= new Map()
+}
+
+// The delivery ID of each AGY session's newest turn, shared by every plugin instance in the process: after a same-process
+// reload, an older instance must not treat a newer turn's record as its own.
+export function sharedLatestRuns() {
+  return globalThis[LATEST_RUNS] ??= new Map()
 }
 
 function randomBase62(length) {
@@ -37,9 +45,10 @@ export function messageID(now = Date.now()) {
 
 export function renderResult({ state, label, sessionId, body }) {
   const description = agyLabel(label).replace(/"/g, "'").replace(/</g, "‹").replace(/>/g, "›")
-  // The body cannot close the envelope in any letter case or with spaces before its bracket; the session ID stays on one line.
-  const payload = String(body ?? "").replace(/<\/background-result(?=\s*>)/gi, "<\\/background-result")
-  const session = String(sessionId ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+  // The body cannot open a closing tag in any letter case, so no spelling of the envelope's end survives in it.
+  const payload = String(body ?? "").replace(/<\/background-result/gi, "<\\/background-result")
+  // The session ID is one short line of plain characters: anything else becomes `_`, and the line holds 128 at most.
+  const session = String(sessionId ?? "").replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 128)
   return `<background-result kind="subagent" state="${state}" description="${description}">\nAGY session_id: ${session}\n\n${payload}\n</background-result>`
 }
 
@@ -110,17 +119,35 @@ function pidGone(pid) {
   }
 }
 
+const text = (value) => typeof value === "string" && value.length > 0
+
+// Every field a launch or recovery writes, with the type each must have. A record that breaks any rule is not a run.
+function validRecord(record) {
+  return record?.v === 1 &&
+    Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
+    (record.state === "running" || record.state === "delivering") &&
+    text(record.parent) && text(record.ownerScope) && text(record.sessionId) && text(record.location) &&
+    typeof record.cwd === "string" && isAbsolute(record.cwd) &&
+    typeof record.readOnly === "boolean" &&
+    typeof record.deliveryID === "string" && DELIVERY_ID.test(record.deliveryID) &&
+    (record.modelRef === null || typeof record.modelRef === "string") &&
+    (record.label === undefined || typeof record.label === "string") &&
+    (record.worker === undefined || record.worker === null ||
+      (typeof record.worker === "object" && !Array.isArray(record.worker)))
+}
+
 function readRecord(file) {
+  let fd
   try {
-    // A symlink is never a record: only a regular file a plugin wrote counts.
-    if (!lstatSync(file).isFile()) return null
-    const record = JSON.parse(readFileSync(file, "utf8"))
-    const valid = record?.v === 1 &&
-      Number.isInteger(record.owner?.pid) && record.owner.pid > 0 &&
-      typeof record.location === "string" && typeof record.sessionId === "string"
-    return valid ? record : null
+    // O_NOFOLLOW refuses a symlink, and fstat checks the descriptor that was opened, so no path is read twice.
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    if (!fstatSync(fd).isFile()) return null
+    const record = JSON.parse(readFileSync(fd, "utf8"))
+    return validRecord(record) ? record : null
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
   }
 }
 
@@ -130,8 +157,28 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
   // The claim each record this instance took, by AGY session ID, with the owner the claim replaced: `release` restores it.
   const claims = new Map()
 
+  // The folder is trusted only as a real directory this user owns, with no group or other access. A missing folder is
+  // trusted: the first write creates it with mode 0700.
+  function trusted() {
+    let stat
+    try {
+      stat = lstatSync(dir)
+    } catch (error) {
+      return error?.code === "ENOENT"
+    }
+    // Without `getuid` (not POSIX), only the symlink and mode checks apply.
+    const owned = typeof process.getuid !== "function" || stat.uid === process.getuid()
+    return stat.isDirectory() && owned && (stat.mode & 0o077) === 0
+  }
+  function requireTrusted() {
+    if (!trusted()) throw new Error("the AGY run records folder is not private to this user")
+  }
+
   function writeAtomic(file, data) {
+    requireTrusted()
     mkdirSync(dir, { recursive: true, mode: 0o700 })
+    // Checked again after the create: a symlink or a permissive folder that appeared in the race window is refused.
+    requireTrusted()
     const temp = `${file}.tmp-${pid}-${randomBase62(8)}`
     try {
       // `wx` never reuses a temp file another writer owns.
@@ -157,6 +204,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
     },
 
     mark(sessionId, state) {
+      requireTrusted()
       const file = fileFor(sessionId)
       const record = readRecord(file)
       if (!record) return false
@@ -165,10 +213,11 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
     },
 
     remove(sessionId) {
-      try { unlinkSync(fileFor(sessionId)) } catch {}
+      try { if (trusted()) unlinkSync(fileFor(sessionId)) } catch {}
     },
 
     list() {
+      if (!trusted()) return []
       let names
       try { names = readdirSync(dir) } catch { return [] }
       return names.filter((name) => RECORD_FILE.test(name)).map((name) => readRecord(join(dir, name))).filter(Boolean)
@@ -176,6 +225,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
 
     async orphans(location) {
       const found = []
+      if (!trusted()) return found
       let names
       try { names = readdirSync(dir) } catch { return found }
       for (const name of names) {
@@ -207,7 +257,7 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
           try { renameSync(claim, source) } catch {}
           continue
         }
-        claims.set(owned.sessionId, claimed.owner)
+        claims.set(owned.sessionId, { owner: claimed.owner, deliveryID: claimed.deliveryID })
         found.push(owned)
       }
       return found
@@ -215,13 +265,15 @@ export function createAgyRuns({ dir, pid = process.pid, identity = ownerIdentity
 
     // Gives back a record this instance claimed but never started: its owner returns to the dead one, so a later start claims it.
     release(sessionId) {
-      const previous = claims.get(sessionId)
-      if (!previous) return false
+      const claim = claims.get(sessionId)
+      if (!claim) return false
       claims.delete(sessionId)
+      requireTrusted()
       const file = fileFor(sessionId)
       const record = readRecord(file)
-      if (!record || record.owner?.pid !== pid) return false
-      writeAtomic(file, { ...record, owner: previous })
+      // Only the claimed record itself goes back: another turn of this process may have saved its own under the session.
+      if (!record || record.owner?.pid !== pid || record.deliveryID !== claim.deliveryID) return false
+      writeAtomic(file, { ...record, owner: claim.owner })
       return true
     },
   }

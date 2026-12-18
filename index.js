@@ -16,7 +16,7 @@ import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuida
 import { agyLabel, cleanEnv, createAgyModels, createAgySubagent, disabled as agyDisabled, hostChecks, sharedAgySessionMaps, PROVIDER as AGY_PROVIDER, RUNNER as AGY_RUNNER } from "./src/agy-acp.js"
 import { agyEnabled, registerAgyCommand } from "./src/agy-consent.js"
 import { createAgentSessions } from "./src/agent-sessions.js"
-import { createAgyRuns, messageID as newMessageID, ownerIdentity, sameProcess, sharedBackgroundRuns } from "./src/agy-runs.js"
+import { createAgyRuns, messageID as newMessageID, ownerAlive, ownerIdentity, sameProcess, sharedBackgroundRuns, sharedLatestRuns } from "./src/agy-runs.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -262,6 +262,13 @@ const BACKGROUND_NOTE = "The subagent is working in the background. You will rec
 const CONTINUE_PROMPT = "OpenCode restarted and interrupted your previous turn. Continue the task from where you stopped and give your final answer."
 const REPEAT_PROMPT = "Your final answer was not delivered. Repeat your final answer exactly. Do no other work."
 // The directory a run works in: a requested one as its real path (the launch already checked it), else the session's.
+// The permission source a recovered request is asked with: the tool type and only the string identifiers the launch saved.
+function savedSource(saved) {
+  if (!saved || typeof saved !== "object") return undefined
+  const source = { type: "tool" }
+  for (const key of ["messageID", "id"]) if (typeof saved[key] === "string") source[key] = saved[key]
+  return source
+}
 function launchCwd(request, dir) {
   if (typeof request?.cwd !== "string" || !request.cwd) return dir
   try { return realpathSync(request.cwd) } catch { return dir }
@@ -427,7 +434,8 @@ export default {
     // Launches still in setup, before a session ID exists; a deleted parent cancels them as well.
     const launching = new Set()
     // The delivery ID of each session's newest turn. Only that turn owns the session's durable record and reminder.
-    const latestRun = new Map()
+    // Shared per process, so a reloaded instance's older turn never owns a newer turn's record.
+    const latestRun = sharedLatestRuns()
     const runs = createAgyRuns({ dir: join(state, "agy-runs") })
     // The open picks a run's model may be linked to, oldest first, as the rating reminder reads them.
     const candidatesFor = (sessionID, ref) => ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
@@ -448,7 +456,12 @@ export default {
         running.drop()
         return { status: "cancelled", session_id: sessionId }
       }
-      if (!runs.list().some((record) => record.sessionId === sessionId && record.parent === sessionID)) return invalid
+      const stored = runs.list().find((record) => record.sessionId === sessionId && record.parent === sessionID)
+      if (!stored) return invalid
+      // Another live OpenCode process runs this turn: its record is left to that process.
+      if (stored.owner.pid !== process.pid && ownerAlive(stored.owner)) {
+        return { status: "error", error: "agy_run_elsewhere", session_id: sessionId }
+      }
       runs.remove(sessionId)
       return { status: "cancelled", session_id: sessionId }
     }
@@ -1253,30 +1266,36 @@ export default {
     // or its final answer repeats, under the record's own role and permission source.
     async function recoverRun(record, entry) {
       const { sessionId, parent } = record
+      const label = record.label === undefined ? undefined : agyLabel(record.label)
       let session = null
       try { session = await ctx.session.get({ sessionID: parent }) } catch {}
       // A cancel or a deleted parent already removed the record. A closing plugin hands an unstarted record back to its
       // dead owner, so the next start claims it.
       if (entry.cancelled) return
       if (closed) return void runs.release(sessionId)
+      // A launch or resume registered its own run for this session while the lookup ran: that run keeps its entry and record.
+      if (background.get(sessionId) !== entry) return
       const scope = session ? JSON.stringify([session.projectID ?? null, session.location?.directory ?? null,
         session.location?.workspaceID ?? null]) : null
       if (!session || typeof session.location?.directory !== "string" || scope !== record.ownerScope) return runs.remove(sessionId)
-      latestRun.set(sessionId, record.deliveryID)
-      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label: record.label, modelRef: record.modelRef }
-      if (!agyEnabled()) return settleRun(run, { answer: agyDisabled() })
+      // A newer turn of this process owns the session's record and reminder: this recovery leaves them and gives its claim back.
+      if (latestRun.has(sessionId)) return void runs.release(sessionId)
+      const run = { entry, sessionId, deliveryID: record.deliveryID, parent, session, label, modelRef: record.modelRef }
+      // Nothing else owns the session here (checked above, with no await since), so this recovery owns its delivery.
+      if (!agyEnabled()) { latestRun.set(sessionId, record.deliveryID); return settleRun(run, { answer: agyDisabled() }) }
       // The launch refused without a permission service; a recovered turn refuses the same way, with no AGY traffic.
-      if (typeof ctx.permission?.assert !== "function") return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
+      if (typeof ctx.permission?.assert !== "function") {
+        latestRun.set(sessionId, record.deliveryID)
+        return settleRun(run, { answer: { status: "error", error: "agy_permission_unavailable" } })
+      }
       // A launch without its own cwd ran in the session's directory as given, so it resumes under that same path.
       const sameDirectory = record.cwd === session.location.directory
       let cwd = record.cwd
       try { cwd = realpathSync(record.cwd) } catch {}
       // Registers the session first: a session another owner in this process holds is left to that owner, untouched.
       if (!agySubagent.adopt(sessionId, { parent, ownerScope: record.ownerScope, cwd: sameDirectory ? record.cwd : cwd,
-        readOnly: record.readOnly === true })) {
-        latestRun.delete(sessionId)
-        return
-      }
+        readOnly: record.readOnly === true })) return
+      latestRun.set(sessionId, record.deliveryID)
       // Only a worker provably the recorded process is stopped; an unknown or reused PID never is.
       if (sameProcess(record.worker)) {
         try { process.kill(-record.worker.pid, "SIGTERM") } catch {}
@@ -1284,11 +1303,11 @@ export default {
       const delivering = record.state === "delivering"
       const { answer, error } = await agySubagent.run({ session_id: sessionId, prompt: delivering ? REPEAT_PROMPT : CONTINUE_PROMPT,
         model: record.modelRef ?? undefined, read_only: record.readOnly, cwd: sameDirectory ? undefined : record.cwd,
-        description: record.label },
+        description: label },
       { signal: entry.controller.signal, sessionID: parent, directory: session.location.directory, ownerScope: record.ownerScope,
         // The saved source is the launch's; it gets the type the launch asserted with, and the role the launch's read-only mode gave.
         assert: check => ctx.permission.assert({ sessionID: parent, agent: record.readOnly === true ? "explore" : "general",
-          source: record.source ? { ...record.source, type: "tool" } : undefined, ...check }),
+          source: savedSource(record.source), ...check }),
         // Every recovery needs the turn's history: a repeat on an empty session would invent an answer.
         requireHistory: true, planMode: delivering,
         onStarted: ({ worker }) => {

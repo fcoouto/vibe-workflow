@@ -1176,21 +1176,29 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   `metadata: { source: "subagent", agent: "Vibe", state }`, and `resume` left enabled so OpenCode
   wakes the parent and replays the wake after a crash. The text is one
   `<background-result kind="subagent" state="<state>" description="<label>">` block containing
-  `AGY session_id: <id>` and the reply or JSON error summary. It never carries a `sessionID`
+  `AGY session_id: <id>` and the reply or JSON error summary. Every `</background-result` in the body
+  is escaped (any letter case), and the session ID keeps only `[A-Za-z0-9._:-]`, other characters
+  becoming `_`, at most 128 characters. It never carries a `sessionID`
   attribute or `metadata.childID` for an AGY session ID (Desktop promotes those to clickable
   OpenCode child sessions). `SyntheticConflictError` counts as already delivered.
 - **Run records.** Records live under `<state>/agy-runs/<sha256(sessionId).slice(0, 32)>.json`
-  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). Each file
+  (folder mode `0700`, file mode `0600`, written atomically via temp file and rename). A folder that is
+  a symlink, not owned by this user, or open to group or others is not trusted: `list` and `orphans`
+  return nothing and writes throw (a `remove` does nothing). Each file
   holds `v` (`1`), `owner` (`{ pid, start }` from `ps -o lstart=`), `created`, `state` (`"running"`
   or `"delivering"`), `location`, `parent`, `ownerScope` (`[projectID, directory, workspaceID]`),
   `cwd`, `readOnly`, `role`, `sessionId`, `modelRef`, `label`, `nativeLaunch`, `deliveryID`,
   `source` (`{ type: "tool", messageID, id }`), and `worker` (`{ pid, start }`). No prompts,
-  replies or credentials are written to disk.
+  replies or credentials are written to disk. A file is read only when every field has the type a launch
+  writes (`state` is `running` or `delivering`, `cwd` is absolute, `deliveryID` is a `msg_` upstream ID,
+  `label` and `worker` are optional); any other file is ignored by `list` and `orphans` and left on disk.
 - **States `running` and `delivering`.** Runs start as `running`. Only a `completed` outcome
   marks the record `delivering` before calling `ctx.session.synthetic`. An error outcome whose
   delivery fails stays `running` so the next start continues the turn. A `delivering` record whose
   delivery fails stays on disk so the next start repeats only the delivery. Once delivery succeeds
-  or hits `SyntheticConflictError`, the record is removed.
+  or hits `SyntheticConflictError`, the record is removed. Only the session's newest turn removes it.
+  That turn is tracked per process (shared by every plugin instance in the process, like the running-turn
+  map), so an older instance reloaded in the same process never removes a newer turn's record.
 - **Claiming per location.** Recovery is deferred one macrotask (`setImmediate`) after setup; an
   immediate unload leaves records untouched. Each plugin instance scans `<state>/agy-runs/` and
   claims only records matching its `ctx.location.directory` whose owner process is provably gone
@@ -1206,7 +1214,7 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   (delivering `agy_permission_unavailable` if absent, as a launch does), and registers the session via
   `adopt` so another owner in the same process is left untouched. A record whose `cwd` is the
   session's own directory resumes under that directory as given, not its real path. It sends `SIGTERM` to `-worker.pid` only when `sameProcess` confirms
-  both PID and start identity match; otherwise it leaves the process alone.
+  both PID and start identity match; otherwise it leaves the process alone. A recovery stands aside, keeping the record and returning its claim, when another run of this process has registered the session since the claim, or when a newer turn of this process owns the session's record.
 - **Recovery prompts and history.** Recovery always sets `requireHistory: true` on `session/load`
   for both `running` and `delivering` records. If `session/load` fails with an ACP error or
   replays no non-slash `user_message_chunk`, no prompt is sent and the parent receives
@@ -1216,13 +1224,16 @@ Background runs survive an OpenCode restart through on-disk run records (`src/ag
   (`"Your final answer was not delivered. Repeat your final answer exactly. Do no other work."`).
   Read-only records keep AGY's read-only prefix before either prompt. Recovered runs update the
   record's `worker` on `onStarted`, ask `ctx.permission.assert` with the `explore` role for read-only
-  records and `general` otherwise, and with the saved `source` (`{ ...record.source, type: "tool" }`),
-  and get no Desktop transcript offer (prompts are not stored).
+  records and `general` otherwise, and with the saved `source` reduced to `{ type: "tool", messageID, id }`
+  (only the string `messageID` and `id` are kept), and get no Desktop transcript offer (prompts are not stored).
+  The saved label is cleaned with `agyLabel` before it reaches the delivery.
 - **Cancellation and `session.deleted`.** `agy_subagent { session_id, cancel: true }` from the
   launching parent aborts an active background run that this process runs, in any plugin instance
   in the process (the run map is shared per process, keyed by AGY session ID; sending `session/cancel`) or
   deletes an on-disk record for that parent, returns `{ status: "cancelled", session_id }`, and
-  delivers no `<background-result>`. `session.deleted` aborts in-setup launches and background runs
+  delivers no `<background-result>`. A record another live OpenCode process owns is left alone: the cancel
+  returns `agy_run_elsewhere` (the run belongs to another live OpenCode process; cancel it there).
+  `session.deleted` aborts in-setup launches and background runs
   for that parent, deletes its on-disk records, and delivers nothing. Full server shutdown leaves
   unfinished records on disk for the next start.
 - **Not covered.** OpenCode's native `cancel` tool and job list do not see AGY runs. Recovered

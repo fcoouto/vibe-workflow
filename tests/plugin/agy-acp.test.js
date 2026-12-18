@@ -2254,11 +2254,11 @@ test("deleting the parent cancels its running turn and removes its stored turns,
     const worker = await workerPid(fixture, started.session_id)
     createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent: "parent", sessionId: "agy-ses-stored",
       state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
-      modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_stored", source: { messageID: "m", id: "c" }, worker: null })
+      modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: messageID(), source: { messageID: "m", id: "c" }, worker: null })
     const elsewhere = createAgyRuns({ dir: runsDir(fixture) })
     elsewhere.save({ location: fixture.directory, parent: "elsewhere", sessionId: "agy-ses-other", state: "running", created: 1,
       ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general", modelRef: null, label: "Other",
-      nativeLaunch: false, deliveryID: "msg_other", source: { messageID: "m", id: "c" }, worker: null })
+      nativeLaunch: false, deliveryID: messageID(), source: { messageID: "m", id: "c" }, worker: null })
     events.emit({ type: "session.deleted", data: { sessionID: "parent" } })
     await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
     assert.deepEqual(elsewhere.list().map(record => record.sessionId), ["agy-ses-other"])
@@ -2372,7 +2372,7 @@ test("a stored turn this process does not run is cancelled and removed, with AGY
   const run = await noticeHarness(t, undefined, undefined, { fixture, children })
   const store = (sessionId, parent) => createAgyRuns({ dir: runsDir(fixture) }).save({ location: fixture.directory, parent,
     sessionId, state: "running", created: 1, ownerScope: "scope", cwd: fixture.directory, readOnly: false, role: "general",
-    modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: "msg_x", source: { messageID: "m", id: "c" }, worker: null })
+    modelRef: null, label: "Stored", nativeLaunch: false, deliveryID: messageID(), source: { messageID: "m", id: "c" }, worker: null })
   const cancel = async (session_id, sessionID) => JSON.parse((await run.tools.get("agy_subagent").execute({ session_id, cancel: true },
     { sessionID, agent: "build" })).content)
 
@@ -2387,6 +2387,29 @@ test("a stored turn this process does not run is cancelled and removed, with AGY
     { status: "error", error: "agy_depth_limit" })
   assert.deepEqual(await cancel("agy-ses-depth", "deep"), { status: "cancelled", session_id: "agy-ses-depth" })
   assert.deepEqual(await readdir(runsDir(fixture)), [])
+})
+
+test("a cancel leaves a record a live OpenCode process owns, and removes a dead owner's or this process's record", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  // A live process stands in for another OpenCode; it is killed in `finally`.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
+  try {
+    await new Promise(resolve => other.once("spawn", resolve))
+    const run = await noticeHarness(t, undefined, undefined, { fixture })
+    const cancel = async session_id => JSON.parse((await run.tools.get("agy_subagent").execute({ session_id, cancel: true },
+      { sessionID: "parent", agent: "build" })).content)
+    // Records of another location are never claimed by this plugin's recovery, so only cancel acts on them here.
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
+    createAgyRuns({ dir: runsDir(fixture), pid: other.pid }).save(storedRecord(fixture, { sessionId: "agy-ses-live", location: "/elsewhere" }))
+    createAgyRuns({ dir: runsDir(fixture), pid: dead, identity: () => "dead" }).save(storedRecord(fixture, { sessionId: "agy-ses-dead", location: "/elsewhere" }))
+    createAgyRuns({ dir: runsDir(fixture) }).save(storedRecord(fixture, { sessionId: "agy-ses-mine", location: "/elsewhere" }))
+    assert.deepEqual(await cancel("agy-ses-live"), { status: "error", error: "agy_run_elsewhere", session_id: "agy-ses-live" })
+    assert.deepEqual(await cancel("agy-ses-dead"), { status: "cancelled", session_id: "agy-ses-dead" })
+    assert.deepEqual(await cancel("agy-ses-mine"), { status: "cancelled", session_id: "agy-ses-mine" })
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(record => record.sessionId), ["agy-ses-live"])
+  } finally {
+    other.kill()
+  }
 })
 
 test("a background result the host does not admit stays delivering; a synthetic conflict removes its record", { timeout: 10000 }, async t => {
@@ -2643,6 +2666,34 @@ test("tool requests of a recovered turn are asked as its original role and sourc
   await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
 })
 
+test("a recovered request is asked with only the saved source's string fields", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const calls = []
+  const record = storedRecord(fixture, { sessionId: "agy-ses-source",
+    source: { messageID: "msg-recover", id: "call-recover", type: "other", extra: "leak", nested: { deep: true } } })
+  const probe = { kind: "execute", name: "run_command", title: "Run", rawInput: { CommandLine: "git status" } }
+  await writeHistory(fixture, record.sessionId, [`PROBE ${JSON.stringify(probe)}`])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, check => { calls.push(check) }, { fixture })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  assert.ok(calls.length >= 1)
+  for (const call of calls) assert.deepEqual(call.source, { type: "tool", messageID: "msg-recover", id: "call-recover" })
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovered label is cleaned of line breaks and bidi controls before delivery", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const record = storedRecord(fixture, { sessionId: "agy-ses-label", label: "Recover\n\t<b>x</b>‮" })
+  await writeHistory(fixture, record.sessionId, ["Write the report"])
+  await storeOrphan(fixture, record)
+  const run = await noticeHarness(t, undefined, undefined, { fixture })
+  assert.equal((await untilResult(run.synthetics, record.sessionId)).status, "completed")
+  const [delivery] = subagentDeliveries(run)
+  assert.equal(delivery.description, "Recover <b>x</b>")
+  assert.match(delivery.text, /^<background-result kind="subagent" state="completed" description="Recover ‹b›x‹\/b›">\n/)
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
 test("a delivering record whose AGY history is gone is delivered as agy_restart_lost, never repeated", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
   // `missing-` IDs fail to load; an empty history file loads with nothing to repeat. Both must refuse the repeat.
@@ -2694,14 +2745,20 @@ test("a recovered record whose AGY session another owner holds is left for that 
   assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(r => r.sessionId), [record.sessionId])
 })
 
-test("a record with no owner scope is dropped even when its parent is missing", { timeout: 10000 }, async t => {
+test("a record with no owner scope is ignored and kept, never run, even when its parent is missing", { timeout: 10000 }, async t => {
   const fixture = await fakeCommand(t)
-  await storeOrphan(fixture, storedRecord(fixture, { parent: "gone", sessionId: "agy-ses-scopeless", ownerScope: null }))
+  // A launch always saves a string scope, so this record is invalid: recovery skips it and leaves it on disk.
+  const scopeless = storedRecord(fixture, { parent: "gone", sessionId: "agy-ses-scopeless", ownerScope: null })
+  await storeOrphan(fixture, scopeless)
+  const valid = storedRecord(fixture, { sessionId: "agy-ses-scope-valid" })
+  await writeHistory(fixture, valid.sessionId, ["Write the report"])
+  await storeOrphan(fixture, valid)
   const children = { get: id => { if (id === "gone") throw new Error("Session not found") } }
   const run = await noticeHarness(t, undefined, undefined, { fixture, children })
-  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
-  assert.deepEqual(run.synthetics, [])
-  assert.deepEqual(await readLog(fixture), [])
+  assert.equal((await untilResult(run.synthetics, valid.sessionId)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 1)
+  assert.deepEqual(subagentDeliveries(run).map(n => n.id), [valid.deliveryID])
+  assert.equal((await readLog(fixture)).some(entry => entry.params?.sessionId === scopeless.sessionId), false)
 })
 
 test("an old worker whose PID now belongs to another process is not signalled", { timeout: 10000 }, async t => {
@@ -2815,6 +2872,95 @@ test("a plugin instance's cancel reaches a turn another instance in this process
     assert.deepEqual(createAgyRuns({ dir: runsDir(first) }).list(), [])
   } finally {
     await releaseWait(first, marker)
+  }
+})
+
+test("an old instance's delivery never removes a newer turn's record of the same session in this process", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const marker = join(fixture.directory, "latest-run")
+  // The first instance holds its own delivery until the second instance's turn is running.
+  const gate = Promise.withResolvers()
+  let hold = true
+  const first = await noticeHarness(t, async notice => {
+    if (hold && notice.metadata?.source === "subagent") { hold = false; await gate.promise }
+  }, undefined, { fixture })
+  const second = await noticeHarness(t, undefined, undefined, { fixture })
+  let started
+  try {
+    started = JSON.parse((await first.tools.get("agy_subagent").execute({ prompt: "Write one" },
+      { sessionID: "parent", agent: "build" })).content)
+    // The first turn has finished and its delivery is held; the session is no longer busy, so the second instance resumes it.
+    await untilResult(first.synthetics, started.session_id)
+    const resumed = JSON.parse((await second.tools.get("agy_subagent").execute({ session_id: started.session_id,
+      prompt: `WAIT_FILE ${marker}` }, { sessionID: "parent", agent: "build" })).content)
+    assert.equal(resumed.status, "started")
+    const [running] = createAgyRuns({ dir: runsDir(fixture) }).list()
+    assert.equal(running.sessionId, started.session_id)
+    gate.resolve()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // The first delivery finished and left the newer turn's record alone.
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(record => record.deliveryID), [running.deliveryID])
+  } finally {
+    gate.resolve()
+    // Releases the second turn and waits for its delivery: `releaseWait` would return at the first turn's close, and cleanup
+    // would then remove the marker under a worker that has not polled it yet.
+    if (started) {
+      await writeFile(marker, "").catch(() => {})
+      await untilResult(second.synthetics, started.session_id).catch(() => {})
+    }
+  }
+  // The second turn delivers its own result, and only then is its record removed.
+  assert.equal((await untilResult(second.synthetics, started.session_id)).status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+})
+
+test("a recovery that reaches its session while a live turn runs it leaves that turn's entry and record alone", { timeout: 10000 }, async t => {
+  const fixture = await fakeCommand(t)
+  const first = await noticeHarness(t, undefined, undefined, { fixture })
+  // The session is known to this process: a first turn completes and its delivery finishes, so the session is idle.
+  const done = await first({ prompt: "Write the first report" }, { sessionID: "parent", agent: "build" })
+  assert.equal(done.status, "completed")
+  await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+  const record = storedRecord(fixture, { sessionId: done.session_id })
+  await writeHistory(fixture, record.sessionId, ["Write the first report"])
+  await storeOrphan(fixture, record)
+  // Instance B claims the record and registers its run, then waits at its parent lookup until the live turn has started.
+  const lookup = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let gateNext = false
+  try {
+    const children = { get: async id => {
+      if (id !== "parent") return undefined
+      await lookup.promise
+      return { id, projectID: "test", location: { directory: fixture.directory } }
+    } }
+    const recovering = await noticeHarness(t, undefined, undefined, { fixture, children })
+    await untilAgy(() => createAgyRuns({ dir: runsDir(fixture) }).list().some(r => r.sessionId === record.sessionId &&
+      r.owner.pid === process.pid))
+    // Instance A resumes the same session; its delivery is held until released below.
+    const live = await noticeHarness(t, async notice => {
+      if (gateNext && notice.metadata?.source === "subagent") { gateNext = false; await gate.promise }
+    }, undefined, { fixture })
+    gateNext = true
+    const started = JSON.parse((await live.tools.get("agy_subagent").execute({ session_id: record.sessionId, prompt: "Write one" },
+      { sessionID: "parent", agent: "build" })).content)
+    assert.equal(started.status, "started", JSON.stringify(started))
+    assert.equal((await untilResult(live.synthetics, record.sessionId)).status, "completed")
+    const [running] = createAgyRuns({ dir: runsDir(fixture) }).list()
+    assert.equal(running.sessionId, record.sessionId)
+    // The recovery reaches its session now: the live turn's entry and record stand, and the recovery delivers nothing.
+    lookup.resolve()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual(createAgyRuns({ dir: runsDir(fixture) }).list().map(r => r.deliveryID), [running.deliveryID])
+    assert.deepEqual(subagentDeliveries(recovering), [])
+    // Releasing the held delivery: the live turn removes its record and delivers once.
+    gate.resolve()
+    await untilAgy(async () => (await readdir(runsDir(fixture))).length === 0)
+    assert.deepEqual(subagentDeliveries(live).map(n => n.id), [running.deliveryID])
+    assert.deepEqual(subagentDeliveries(recovering), [])
+  } finally {
+    gate.resolve()
+    lookup.resolve()
   }
 })
 
