@@ -14,7 +14,7 @@ The answer is advice. It launches nothing, reserves no quota and grants no spend
 - Ask before each fresh delegation, and wait for the answer, even for a model the user named.
 - Resuming a child keeps its model. Do not ask again for it.
 - A re-review resumes the earlier reviewer or makes its own request, rated by its own facts.
-- Pass only models the user names or the active skill requires, as given. Add `provider/` or `#effort` only when specified. Never narrow a name to the native catalog. Exclusions win.
+- Pass only models named by the user or required by the active skill (user wins) in `constraints.included_models`, as given, even if a native route is known. Add `provider/` or `#effort` only when specified. Never narrow a name to the native catalog. Exclusions win.
 
 ## Request
 
@@ -25,7 +25,7 @@ Request fields: `v` (2), `work_kind`, `task.files`, `task.spec`, `task.risk`, `c
 - `task.spec`: `exact`, `prose` or `open`. Exact means one task of a written plan that names its files, its expected behavior and the checks that tell success from failure, and leaves the builder nothing to decide. Several plan tasks in one request, or any open choice, is `prose`. Unsure: `prose`. `open` means the approach is undecided.
 - `task.risk`: `reversible`, `shared` or `critical`. Rate by what a mistake would cost, not by size. `critical`: a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a revert, including config, flags, helpers or fixtures that feed such a path. `shared`: it changes code, data or interfaces that other work depends on. `reversible`: local, and a revert undoes it. Unsure whether critical: say `critical` (`shared` for a diff review).
 - `task.estimate_agentic_effort_hours` (optional): hours the delegated agent will work, not a person's hours.
-- An exact plan task stays at `1-2` unless cross-system; its reviews carry the risk. To review a design or plan, use `work_kind` `planning`. To review a diff, give the risk and files of the work reviewed; `spec` is `exact` only if it was built from an exact plan.
+- Implementing or testing an exact plan stays at level 1 unless cross-system; its reviews carry the risk. To review a design or plan, use `work_kind` `planning`. To review a diff, give the risk and files of the work reviewed; `spec` is `exact` only if it was built from an exact plan.
 - `reviewing`: for a review, the author's `model_ref`. Smart Router excludes that model and prefers a reviewer from another lab. Do not exclude models only because they share the author's lab.
 
 Example request:

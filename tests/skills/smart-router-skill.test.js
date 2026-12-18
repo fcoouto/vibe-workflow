@@ -49,6 +49,12 @@ test("the request fields, levels and rules are all named", () => {
   assert.ok(flat.includes("`<command from your notes> rate '<json>'`"))
 })
 
+test("the level rule and the inclusion rule match the router's notes", () => {
+  assert.ok(flat.includes("Implementing or testing an exact plan stays at level 1 unless cross-system"))
+  assert.doesNotMatch(flat, /exact plan task stays at/)
+  assert.ok(flat.includes("Pass only models named by the user or required by the active skill (user wins) in `constraints.included_models`, as given, even if a native route is known"))
+})
+
 test("the body has no model family names", () => {
   assert.doesNotMatch(text, /gemini|claude|gpt|opus|sonnet/i)
 })
