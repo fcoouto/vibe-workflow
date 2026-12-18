@@ -55,6 +55,7 @@
     "src/routes.js",
     "src/agy-client.js",
     "src/agy-upgrade.js",
+    "src/agy-limit-events.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",

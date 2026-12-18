@@ -280,7 +280,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -1304,6 +1304,27 @@ test("a Claude failure does nothing while Smart Router is off", async () => {
     await pause(400)
     assert.deepEqual(await runs(f.root), [])
   } finally { Date.now = real; await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+const agyFailed = (root) => ({ id: "evt_agy_1", created: 1795132800000, type: "session.step.failed", durable: true,
+  location: { directory: root }, data: { sessionID: "ses_1", assistantMessageID: "msg_1", error: { type: "provider.rate-limit",
+    message: "quota exceeded", status: 429, retryAfterMs: 90000,
+    response: { body: '{"error":{"message":"quota exceeded","code":"insufficient_quota"}}' } } } })
+const agyRows = [{ type: "assistant", id: "msg_1", model: { providerID: "agy-client", id: "gemini-4-neon", variant: "high" } }]
+
+test("an agy-client quota error marks the AGY cooldown through one agy_limit run", async () => {
+  const events = feed()
+  const f = await fixture(claudeLog, listed(info(), agyInfo()), { ...agyAvailableCtx(), event: { subscribe: events.subscribe } })
+  try {
+    f.h.ctx.session.context = async () => agyRows
+    events.push(agyFailed(f.root))
+    for (let i = 0; i < 50 && !(await runs(f.root)).length; i++) await pause(50)
+    assert.match((await runs(f.root))[0], /^--state-dir .* --agy-limit$/)
+    const sent = JSON.parse(await readFile(join(f.root, "stdin.log"), "utf8"))
+    assert.equal(Number.isInteger(sent.observed_at_ms), true)
+    assert.deepEqual({ ...sent, observed_at_ms: 0 }, { observed_at_ms: 0, event_id: "evt_agy_1", group: "gemini-pro", retry_after_seconds: 90 })
+    assert.equal((await runs(f.root)).length, 1)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
 test("unloading signals a running probe once, though both the abort and the unload stop it", async () => {

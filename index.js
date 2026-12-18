@@ -18,6 +18,7 @@ import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
+import { createAgyLimitHandler } from "./src/agy-limit-events.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
@@ -595,6 +596,10 @@ export default {
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
       enabled: async () => (await inspectRouter()).state === "on",
       probe: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "claude_limit" }) })
+    // agy-client quota errors, marked in the AGY cooldown; the same stop signal as the probe above.
+    const agyLimit = createAgyLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
+      enabled: async () => (await inspectRouter()).state === "on" && await agyAvailable(),
+      mark: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "agy_limit" }) })
     // Google AI plan pauses and recoveries; the worker's stop signal is the handler's own.
     const googleLimit = createGoogleLimitHandler({ stateDir: state, enabled: async () => (await inspectRouter()).state === "on",
       run: (operation, payload, signal) => runRouter(payload, { directory, stateDir: state, signal, operation }) })
@@ -604,6 +609,7 @@ export default {
         const error = event?.data?.error ?? event?.error ?? event?.properties?.error
         if (error?.type === "provider.chatgpt-limit") markLimit()
         claudeLimit(event)
+        agyLimit(event)
       }
     })().catch(() => {})
     // A subagent's dispatch links it to the newest open pick, by the book's order; its run's end makes that pick ready.
