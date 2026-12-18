@@ -11,7 +11,7 @@ import { registerAdvice } from "./src/advice.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
-import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
 import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
@@ -19,6 +19,7 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createAgyLimitHandler } from "./src/agy-limit-events.js"
+import { createAgyNotes } from "./src/agy-notes.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
@@ -370,11 +371,23 @@ export default {
       .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
       .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
         voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+    // Notes for agy-client sessions: the primary-checkout note (editNote, defined below) when the session may edit, and
+    // the Creative Tim foundation when it is on. Both are read only when a prompt arrives, after setup defines them.
+    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit }) => {
+      const notes = []
+      if (canEdit) {
+        const note = await editNote.note(sessionID)
+        if (note) notes.push(note)
+      }
+      try { if (await creativeTimOn()) notes.push(CREATIVE_TIM_FOUNDATION) } catch {}
+      return notes
+    } })
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
     // link one when it completes afterwards.
     const forgetSession = (sessionID) => {
       for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
       reminder.forgetSession(sessionID)
+      agyNotes.forget(sessionID)
     }
     let closed = false
     const project = createProjectSettings(directory)
@@ -949,6 +962,9 @@ export default {
         }
       } catch {}
     })
+    // agy-client clears input.system in its own context hook, so AGY sessions get their notes through the session's
+    // instruction entry, written on each prompt. Other sessions keep the context hook above.
+    await ctx.session.hook("prompt", agyNotes.onPrompt)
     // HTTP transport fallback; the websocket transport only reports through the event above.
     await ctx.session.hook("http.response", async (event) => {
       const provider = event?.providerID ?? event?.model?.providerID

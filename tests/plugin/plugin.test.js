@@ -114,7 +114,7 @@ test("registers onboarding and keeps the native tool and existing context untouc
   assert.deepEqual([...h.tools.keys()], ["subagent", "smart_router_select", "smart_router_feedback",
     "vibe_workflow_onboard", "vibe_council_roster"])
   assert.equal(h.tools.get("subagent"), original)
-  assert.deepEqual([...h.hooks.keys()], ["context", "http.response"])
+  assert.deepEqual([...h.hooks.keys()], ["context", "prompt", "http.response"])
   assert.deepEqual(h.hookOptionsList("http.response"), [{ providerID: "openai" }, { providerID: "google-ai-plan" }])
   const system = [{ type: "text", text: "Other plugin instructions" }]
   const permissions = Object.freeze({ edit: "ask" })
@@ -126,6 +126,36 @@ test("registers onboarding and keeps the native tool and existing context untouc
   assert.equal(event.permissions, permissions)
   assert.equal(event.tools, h.tools)
   assert.deepEqual(event.options, {})
+})
+
+test("a prompt on an agy-client session puts the notes entry, and a prompt on another model removes it", async (t) => {
+  const plugin = await load()
+  const root = await realpath(await mkdtemp(join(tmpdir(), "agy-notes-")))
+  t.after(() => rm(root, { recursive: true }))
+  execFileSync("git", ["init", "-q"], { cwd: root })
+  // The checkout needs a commit: an unborn HEAD has no branch for the primary-checkout check to read.
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty",
+    "-m", "base"], { cwd: root })
+  await preference(root, JSON.stringify({ version: 1, features: [{ git_workflow: { enabled: true } }] }))
+  const agy = { id: "gemini-4-neon", providerID: "agy-client" }
+  const entries = []
+  const h = host(root, {}, undefined, { session: {
+    get: async ({ sessionID }) => ({ agent: "build", location: { directory: root },
+      model: sessionID === "ses_openai" ? { id: "gpt-x", providerID: "openai" } : agy }),
+    instructions: { entry: {
+      put: async (input) => { entries.push(["put", input]) },
+      remove: async (input) => { entries.push(["remove", input]) },
+    } },
+  } })
+  await plugin.setup(h.ctx)
+  await h.hooks.get("prompt")({ sessionID: "ses_agy", prompt: { text: "hi" } })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0][0], "put")
+  assert.equal(entries[0][1].sessionID, "ses_agy")
+  assert.equal(entries[0][1].key, "vibe-workflow.notes")
+  assert.match(entries[0][1].value, /^vibe-workflow: this session is in the primary checkout \(/)
+  await h.hooks.get("prompt")({ sessionID: "ses_openai", prompt: { text: "hi" } })
+  assert.deepEqual(entries[1], ["remove", { sessionID: "ses_openai", key: "vibe-workflow.notes" }])
 })
 
 test("installed frontend partners advertise scoped guidance without changing hidden or unrelated skills", async (t) => {
@@ -280,7 +310,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
