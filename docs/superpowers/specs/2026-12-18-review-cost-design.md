@@ -153,18 +153,31 @@ change (pre-authorized by `AGENTS.md`).
 
 ### 4. Fresh-dispatch note (`index.js`, user's choice)
 
-The plugin already links `subagent` dispatches to open picks in the same session
-(rating reminder). When a `subagent` call has no `sessionID` (a fresh child) and
-its `model` matches no open, unexpired pick made in that session, the
-`execute.after` hook appends one line to the tool result:
-"vibe-workflow: this fresh subagent had no Smart Router pick. Request one before
-each fresh delegation; resuming a child keeps its model." It never blocks, reads
-nothing new and calls no model. Once per session per model, so a run of
-dispatches does not repeat it. Skipped when Smart Router is off, when the model
-came from a checked Council roster in this session, or when the user named the
-model (no way to tell is accepted: the note is advice only). Direct `task` and
-`agy_subagent` calls get the same check against picks whose runner is
-`agy_subagent`.
+**When.** A fresh dispatch is a `subagent` call without `sessionID`, or a direct
+`task` or `agy_subagent` call that starts a new session (no session ID to
+resume). Its model, with any `#effort` suffix removed, is matched as
+`provider/model` against the session's in-memory pick book (`remember` in
+`index.js`): every unexpired pick's route and alternatives (`pickRefs`), settled
+or not. A `vibe_council_roster` answer in the same session also counts as a match
+for its seats' models, so council runs stay quiet. No match → the note.
+
+**Text** (user-approved wording, appended to that dispatch's tool result by the
+`execute.after` hook):
+
+> vibe-workflow: no Smart Router pick in this session matches this fresh
+> subagent's model. Before a fresh delegation, call smart_router_select; for a
+> model the user named, pass it in constraints.included_models. Resuming a child
+> keeps its model.
+
+**Rules.**
+- At most once per session per model. Never on a resume. Never when Smart Router
+  is off. Never blocks, calls no model and reads nothing new.
+- A user-named model is not exempt: the existing rule already routes named models
+  through `included_models`, which leaves a pick. The wording points to that path
+  instead of blaming the caller.
+- Memory only (user's choice). After an OpenCode restart the book is empty, so a
+  correctly routed dispatch can get the note once per model per session. Accepted;
+  the stored picks are not scanned.
 
 ### 5. Documentation
 
@@ -242,9 +255,10 @@ is the coordinator's call unless marked as the user's.
   `preferred`.
 - Plugin: notice text per `reviewer_basis`; rubric and router-note strings in
   `tests/plugin`.
-- Fresh-dispatch note: fresh dispatch without a pick gets the note once; with a
-  matching pick, a resume (`sessionID`), Smart Router off, or a second dispatch of
-  the same model gets none; AGY `task` path.
+- Fresh-dispatch note: fresh dispatch without a pick gets the note once; none with
+  a matching pick (route or alternative, any effort suffix), a matching council
+  roster seat, a resume, Smart Router off, or a second dispatch of the same model;
+  AGY `task` and `agy_subagent` paths.
 - `--injection` live check after the text change.
 
 ## Left to the builder
