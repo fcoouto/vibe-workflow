@@ -398,6 +398,7 @@ export default {
     // the Creative Tim foundation when it is on. Both are read only when a prompt arrives, after setup defines them.
     // The orchestrator endpoint, once it has started: null until then, and when it cannot start at all.
     let endpoint = null
+    let endpointStart = null
     const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel }) => {
       const notes = []
       if (canEdit) {
@@ -405,9 +406,13 @@ export default {
         if (note) notes.push(note)
       }
       try { if (await creativeTimOn()) notes.push(CREATIVE_TIM_FOUNDATION) } catch {}
-      // Top-level sessions only, and only while Smart Router is on; subagents never see the launcher.
+      // Top-level sessions only, and only while Smart Router is on; subagents never see the launcher, and only a
+      // top-level prompt starts the endpoint.
       try {
-        if (topLevel && endpoint && (await inspectRouter()).state === "on") notes.push(routerNote(endpoint.launcher))
+        if (topLevel && (await inspectRouter()).state === "on") {
+          const started = await ensureEndpoint()
+          if (started) notes.push(routerNote(started.launcher))
+        }
       } catch {}
       return notes
     } })
@@ -1000,18 +1005,37 @@ export default {
         return typeof folder === "string" && typeof providerID === "string" ? { directory: folder, providerID } : null
       } catch { return null }
     }
-    // Started without awaiting, so setup never waits on it. Only an installed opencode-agy-client starts it, at any
-    // version or sign-in state. The launcher comes from this plugin's own copy; closing the plugin closes the endpoint.
-    void (async () => {
-      if (closed || !(await agy.installed())) return
-      const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
-      if (closed) return
-      const started = await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,
-        session: endpointSession,
-        handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer } })
-      if (closed) started?.close()
-      else endpoint = started
-    })().catch(() => {})
+    // Started on first need, never at setup: OpenCode lists no plugins until setup has finished, so an earlier check
+    // reads none. Concurrent callers share one start; a start that found nothing is not kept, so the next call tries
+    // again. Closing the plugin closes the endpoint, including one that starts after it.
+    function ensureEndpoint() {
+      if (endpoint) return Promise.resolve(endpoint)
+      if (closed) return Promise.resolve(null)
+      endpointStart ??= startOnce().then((started) => {
+        endpointStart = null
+        if (closed) {
+          started?.close()
+          return null
+        }
+        endpoint = started
+        return started
+      })
+      return endpointStart
+    }
+    // Only an installed opencode-agy-client starts it, at any version or sign-in state. The launcher comes from this
+    // plugin's own copy.
+    async function startOnce() {
+      try {
+        if (!(await agy.installed())) return null
+        const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
+        if (closed) return null
+        return await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,
+          session: endpointSession,
+          handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer } })
+      } catch {
+        return null
+      }
+    }
     // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
     // note; the session ID is read inside the same guard.
     function readyLine(event) {
