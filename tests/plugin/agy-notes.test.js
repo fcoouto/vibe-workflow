@@ -13,7 +13,7 @@ const names = (h) => h.calls.map(([name]) => name)
 // A fake host. `info` merges into every session the host reports; `agents` maps agent IDs to agents. Entry calls
 // are recorded in `calls`, and each notesFor input in `seen`.
 function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSession, agentGet, put, remove,
-  instructions = true } = {}) {
+  instructions = true, deadlineMs } = {}) {
   const calls = []
   const seen = []
   const entry = {
@@ -27,7 +27,7 @@ function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSe
     },
     agent: { get: agentGet ?? (async ({ agentID }) => agents[agentID]) },
   }
-  const agy = createAgyNotes(ctx, { notesFor: async (input) => {
+  const agy = createAgyNotes(ctx, { deadlineMs, notesFor: async (input) => {
     seen.push(input)
     return typeof notes === "function" ? notes(input) : notes
   } })
@@ -55,6 +55,13 @@ test("a non-AGY prompt model removes the entry even on an AGY session", async ()
   const h = harness({ info: { model: AGY } })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: OPENAI } })
   assert.deepEqual(h.calls, [["remove", { sessionID: "ses_1", key: ENTRY_KEY }]])
+})
+
+test("prompt model with no session info still puts the entry", async () => {
+  const h = harness({ getSession: async () => null })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
+  assert.deepEqual(names(h), ["put"])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true }])
 })
 
 test("uses the session's model when the prompt has none", async () => {
@@ -184,4 +191,40 @@ test("never throws when the host calls fail", async () => {
   await refusing.agy.onPrompt({ sessionID: "ses_1", prompt })
   await refusing.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.equal(rejected, 2, "a refused put is not remembered, so the next prompt tries again")
+})
+
+// The timeouts fail a hung test with a message; node:test has no default per-test timeout.
+test("onPrompt returns by the deadline when session.get never settles", { timeout: 5000 }, async () => {
+  const h = harness({ deadlineMs: 20, getSession: () => new Promise(() => {}) })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(h.calls, [])
+})
+
+test("onPrompt returns by the deadline when entry.put never settles, and the next prompt puts again", { timeout: 5000 }, async () => {
+  const written = []
+  let attempts = 0
+  const h = harness({ deadlineMs: 20, put: (input) => {
+    attempts += 1
+    if (attempts === 1) return new Promise(() => {})
+    written.push(input)
+    return Promise.resolve()
+  } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(attempts, 2)
+  assert.deepEqual(written.map((input) => input.value), ["<note1>\n\n<note2>"])
+})
+
+test("a put that resolves after its deadline is not remembered, so the next prompt puts again", { timeout: 5000 }, async () => {
+  const resolvers = []
+  let attempts = 0
+  const h = harness({ deadlineMs: 20, put: () => {
+    attempts += 1
+    return new Promise((resolve) => { resolvers.push(resolve) })
+  } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  resolvers.shift()()
+  await new Promise((resolve) => setImmediate(resolve))
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(attempts, 2)
 })

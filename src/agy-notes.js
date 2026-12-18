@@ -4,6 +4,8 @@ import { PROVIDER } from "./agy-client.js"
 // instruction entry, written on each prompt and removed when the session stops running AGY or has nothing to say.
 export const ENTRY_KEY = "vibe-workflow.notes"
 const MAX_SESSIONS = 256
+// The longest one prompt may wait on the host. Past it the prompt returns with nothing remembered, so the next one tries again.
+export const DEADLINE_MS = 1500
 
 // False only when a full-scope edit rule denies. A rule with a narrower resource or another action does not decide; the
 // last full rule wins, and `ask` counts as can edit.
@@ -20,7 +22,7 @@ export function canEdit(rules) {
 const rulesOf = (owner) => (Array.isArray(owner?.permissions) ? owner.permissions : [])
 
 // `notesFor({ sessionID, agentID, canEdit })` resolves the note strings for a session. Nothing here throws into the host.
-export function createAgyNotes(ctx, { notesFor }) {
+export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
   // sessionID -> the text last put, or null once removed. A session not listed is unknown and is written again.
   const remembered = new Map()
   const remember = (sessionID, text) => {
@@ -44,39 +46,55 @@ export function createAgyNotes(ctx, { notesFor }) {
     } catch { return [] }
   }
 
-  async function removeEntry(sessionID) {
-    if (remembered.get(sessionID) === null) return
+  // `live()` turns false once this prompt's deadline has passed: no write starts after that, and a write that
+  // resolves late changes nothing remembered.
+  async function removeEntry(sessionID, live) {
+    if (remembered.get(sessionID) === null || !live()) return
     try {
       await ctx.session.instructions.entry.remove({ sessionID, key: ENTRY_KEY })
-      remember(sessionID, null)
+      if (live()) remember(sessionID, null)
     } catch {}
   }
 
-  async function putEntry(sessionID, text) {
-    if (remembered.get(sessionID) === text) return
+  async function putEntry(sessionID, text, live) {
+    if (remembered.get(sessionID) === text || !live()) return
     try {
       await ctx.session.instructions.entry.put({ sessionID, key: ENTRY_KEY, value: text })
-      remember(sessionID, text)
+      if (live()) remember(sessionID, text)
     } catch {}
+  }
+
+  async function apply(input, live) {
+    const sessionID = input?.sessionID
+    if (typeof sessionID !== "string") return
+    const session = await sessionInfo(sessionID)
+    if (!live()) return
+    // The prompt's model wins when it names one; OpenCode 2.6 prompts carry none, so the session's model decides.
+    const providerID = input?.prompt?.model?.providerID ?? session?.model?.providerID
+    if (providerID !== PROVIDER) return removeEntry(sessionID, live)
+    const agentID = typeof session?.agent === "string" ? session.agent : undefined
+    const agent = agentID === undefined ? null : await agentInfo(agentID)
+    if (!live()) return
+    // The agent's rules come first, so the session's rules are the later ones and win.
+    const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])
+    const notes = await notesOf({ sessionID, agentID, canEdit: editable })
+    if (!live()) return
+    if (notes.length === 0) return removeEntry(sessionID, live)
+    return putEntry(sessionID, notes.join("\n\n"), live)
   }
 
   return {
     async onPrompt(input) {
-      try {
-        const sessionID = input?.sessionID
-        if (typeof sessionID !== "string") return
-        const session = await sessionInfo(sessionID)
-        // The prompt's model wins when it names one; OpenCode 2.6 prompts carry none, so the session's model decides.
-        const providerID = input?.prompt?.model?.providerID ?? session?.model?.providerID
-        if (providerID !== PROVIDER) return await removeEntry(sessionID)
-        const agentID = typeof session.agent === "string" ? session.agent : undefined
-        const agent = agentID === undefined ? null : await agentInfo(agentID)
-        // The agent's rules come first, so the session's rules are the later ones and win.
-        const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])
-        const notes = await notesOf({ sessionID, agentID, canEdit: editable })
-        if (notes.length === 0) return await removeEntry(sessionID)
-        await putEntry(sessionID, notes.join("\n\n"))
-      } catch {}
+      let open = true
+      const live = () => open
+      let timer
+      const deadline = new Promise((resolve) => { timer = setTimeout(resolve, deadlineMs) })
+      const work = apply(input, live).catch(() => {})
+      try { await Promise.race([work, deadline]) }
+      finally {
+        clearTimeout(timer)
+        open = false
+      }
     },
     forget(sessionID) {
       remembered.delete(sessionID)
