@@ -14,7 +14,7 @@ from runtime.selection import routing
 from runtime.selection import routing_paths
 from runtime.plans.antigravity import route as antigravity
 from runtime.plans.chatgpt import limit as chatgpt_limit
-from runtime.selection import council, feedback, scores, selector, usage_balance
+from runtime.selection import council, feedback, review, scores, selector, usage_balance
 from runtime.plans.claude import catalog as native_catalog
 from runtime.accounts import opencode_account, routing_observations, subscription_billing
 from unittest import mock
@@ -2359,10 +2359,32 @@ class AntigravityTest(unittest.TestCase):
                 self.assertEqual(selector.rater_id(ag_models(sonnet["id"])[0], state_dir=self.root),
                                  dict(creator="anthropic", key="claude-sonnet-5-5"))
                 for models in ([], ag_models()):
-                    self.assertEqual(selector.review_lab("agy-acp/claude-opus-5-5-high", models,
-                                                         state_dir=self.root), "anthropic")
-                    self.assertEqual(selector.review_lab("agy-acp/gemini-4-neon#xhigh", models,
-                                                         state_dir=self.root), "google")
+                    self.assertEqual(selector.review_author("agy-acp/claude-opus-5-5-high", models,
+                                                            state_dir=self.root).lab, "anthropic")
+                    self.assertEqual(selector.review_author("agy-acp/gemini-4-neon#xhigh", models,
+                                                            state_dir=self.root).lab, "google")
+
+    def test_review_author_of_a_three_part_ref_keeps_its_lab_key_and_route(self):
+        author = selector.review_author("opencode/anthropic/claude-fable-5-2-batch#high", [], state_dir=self.root)
+        self.assertEqual(author, review.Author("anthropic", "claude-fable-5-2", "opencode/claude-fable-5-2-batch"))
+
+    def test_review_author_of_an_unknown_claude_alias_has_no_key(self):
+        author = selector.review_author("claude-agent/fable", [], state_dir=self.root)
+        self.assertEqual(author, review.Author("anthropic", None, "claude-agent/fable"))
+
+    def test_review_author_keeps_a_claude_id_only_when_the_score_cache_knows_it(self):
+        ref = "claude-agent/claude-opus-5-5"
+        self.assertEqual(selector.review_author(ref, [], state_dir=self.root), review.Author("anthropic", None, ref))
+        self.assertEqual(scores.refresh(self.root, [], NOW, fetch=Fetch(AG_BODY)), "stored")
+        self.assertEqual(selector.review_author(ref, [], state_dir=self.root),
+                         review.Author("anthropic", "claude-opus-5-5", ref))
+
+    def test_review_author_of_a_resolved_two_part_ref_has_lab_and_version(self):
+        author = selector.review_author("agy-acp/gemini-4-neon#xhigh", ag_models(), state_dir=self.root)
+        self.assertEqual(author, review.Author("google", "gemini-4-neon", "agy-acp/gemini-4-neon"))
+
+    def test_review_author_never_raises(self):
+        self.assertEqual(selector.review_author(None, [], state_dir=self.root), review.Author(None, None, None))
 
     def test_a_claude_model_from_this_pool_is_not_an_independent_reviewer_of_the_claude_plan(self):
         models = ag_models("claude-opus-5-5-high", "gemini-4-neon-high")

@@ -6,7 +6,7 @@ import re
 import time
 
 from runtime.plans.antigravity import route as antigravity
-from runtime.selection import feedback, routing, routing_paths, scores, usage_balance
+from runtime.selection import feedback, review, routing, routing_paths, scores, usage_balance
 from runtime.plans.claude import catalog as native_catalog
 from runtime.accounts import opencode_account, routing_observations, subscription_billing
 
@@ -689,7 +689,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     size = routing.size_group(request['task'])
     store = _store(state_dir)
     kind, reviewing = request['work_kind'], request.get('reviewing')
-    lab = review_lab(reviewing, request['models'], state_dir=state_dir) if reviewing is not None else None
+    author = review_author(reviewing, request['models'], state_dir=state_dir) if reviewing is not None else None
+    lab = author.lab if author is not None else None
     candidates = [_adjusted(pool, store, item, kind, size, anchor) for item in pool['candidates']]
     chosen, below, independent, group, qualifies = _choose(candidates, level, anchor, pool, reviewing, lab)
     if held and (not chosen or below or lab is not None and not independent):
@@ -783,19 +784,36 @@ def rater_id(entry, *, state_dir, model=None):
     return dict(creator=creator, key=key)
 
 
-def review_lab(reviewing, models, *, state_dir):
-    """The canonical lab (leading ~ dropped) of the model a review names, or None when it cannot be named.
-    provider/creator/model names its creator; provider/model resolves through the one identity rule. Never raises."""
+def _claude_known(model_id, key, state_dir):
+    """True when the native catalog resolves this Claude alias or the score cache holds the key. A bare alias that
+    neither knows is no version: its author is its own route ref alone."""
+    try:
+        catalog = native_catalog.stored(Path(state_dir) / 'router.json', 'claude-code')
+        if any(item['alias'] == model_id and item['resolved'] for item in (catalog or {}).get('models', [])):
+            return True
+        return _creator(scores.load(Path(state_dir)), key) is not None
+    except Exception:
+        return False
+
+
+def review_author(reviewing, models, *, state_dir):
+    """The author of the work a review names: its canonical lab (leading ~ dropped), version key and route ref.
+    provider/creator/model names its creator and key; provider/model resolves through the one identity rule.
+    Never raises."""
+    ref = review.ref_of(reviewing)
     try:
         parts = reviewing.split('#', 1)[0].split('/')
         if len(parts) == 3:
-            return _known_lab(parts[1])
+            return review.Author(_known_lab(parts[1]), scores.version_key(scores.normalize(parts[2])), ref)
         provider, model_id = parts
         entry = next((item for item in models if type(item) is dict and item.get('provider') == provider
                       and item.get('id') == model_id), None)
-        return _known_lab((_identity(entry, dict(provider=provider, id=model_id), state_dir) or (None, None))[0])
+        creator, key = _identity(entry, dict(provider=provider, id=model_id), state_dir) or (None, None)
+        if provider == 'claude-agent' and not _claude_known(model_id, key, state_dir):
+            key = None
+        return review.Author(_known_lab(creator), scores.version_key(key) if key else None, ref)
     except Exception:
-        return None
+        return review.Author(None, None, ref)
 
 
 def _is_self(identity, rated):
