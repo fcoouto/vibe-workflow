@@ -180,33 +180,37 @@ class ScoresTest(unittest.TestCase):
         self.assertEqual(scores.anchor(parse(model('a/x', 70), model('b/y', 62))), 62)
         self.assertIsNone(scores.anchor(parse(model('a/x', None))))
 
+    def assert_skipped(self, bad):
+        # One version: a counted low entry would become the lowest. Five versions: a counted high entry
+        # would move the fifth. Either way the anchor changes unless the entry is skipped.
+        one = {'one': dict(key='x', creator='a', score=70)}
+        five = dict(one, two=dict(key='y', creator='b', score=65), three=dict(key='z', creator='c', score=62.1),
+                    four=dict(key='w', creator='d', score=61.4), five=dict(key='v', creator='e', score=60))
+        for base, expected in ((one, 70), (five, 60)):
+            self.assertEqual(scores.anchor(dict(models=base)), expected)
+            for score in (1, 99):
+                entry = dict(bad, score=bad.get('score', score))
+                self.assertEqual(scores.anchor(dict(models=dict(base, bad=entry))), expected, (entry, base))
+
     def test_anchor_ignores_malformed_creators_and_aggregator_aliases(self):
-        base = parse(model('a/x', 70), model('b/y', 62.1), model('c/z', 61.4))
-        self.assertEqual(scores.anchor(parse(model('a/x', 70), model('b/y', 62.1), model('c/z', 61.4),
-                                             model('~openrouter/auto', 99))), 61.4)
+        self.assert_skipped(dict(key='auto', creator='~openrouter'))
         for creator in (None, '', 5):
-            cache = dict(base, models=dict(base['models'], bad=dict(key='k', creator=creator, score=99.0)))
-            self.assertEqual(scores.anchor(cache), 61.4)
+            self.assert_skipped(dict(key='k', creator=creator))
         for score in (float('nan'), float('inf'), -1, 101, True, '9'):
-            cache = dict(base, models=dict(base['models'], bad=dict(key='k', creator='d', score=score)))
-            self.assertEqual(scores.anchor(cache), 61.4)
+            self.assert_skipped(dict(key='k', creator='f', score=score))
 
     def test_anchor_folds_a_tilde_lab_into_its_plain_lab(self):
         cache = dict(models={'one': dict(key='x', creator='~a', score=70), 'two': dict(key='x', creator='a', score=60)})
         self.assertEqual(scores.anchor(cache), 70)
 
     def test_anchor_skips_a_plain_openrouter_alias(self):
-        cache = dict(models={'one': dict(key='x', creator='a', score=70),
-                             'two': dict(key='auto', creator='openrouter', score=99)})
-        self.assertEqual(scores.anchor(cache), 70)
+        self.assert_skipped(dict(key='auto', creator='openrouter'))
 
     def test_anchor_skips_a_non_string_key(self):
-        cache = dict(models={'one': dict(key='x', creator='a', score=70), 'two': dict(key=5, creator='b', score=99)})
-        self.assertEqual(scores.anchor(cache), 70)
+        self.assert_skipped(dict(key=5, creator='f'))
 
     def test_anchor_skips_a_key_with_an_empty_version_key(self):
-        cache = dict(models={'one': dict(key='x', creator='a', score=70), 'two': dict(key='20260101', creator='a', score=99)})
-        self.assertEqual(scores.anchor(cache), 70)
+        self.assert_skipped(dict(key='20260101', creator='f'))
 
     def test_anchor_keeps_the_best_score_of_a_folded_variant(self):
         cache = dict(models={'one': dict(key='x', creator='a', score=70),
