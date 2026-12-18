@@ -44,6 +44,7 @@ test("readiness gathers full-suite evidence last, after every open round", async
   const readiness = flat.slice(flat.indexOf("## Readiness"), flat.indexOf("When worktree cleanup is on"))
   assert.ok(readiness.includes("Gather full-suite evidence last: run the full gate only once no review, security " +
     "check, UI polish or fix round is open for this head."))
+  assert.ok(readiness.includes("A round that waits only for the full gate's results does not hold it back."))
   assert.ok(readiness.includes("Between rounds, run the affected tests; a full run followed by more changes is wasted."))
 })
 
