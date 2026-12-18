@@ -12,7 +12,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyClient, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
+import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
 import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
@@ -29,6 +29,9 @@ const MAX_PICKS = 64
 const PICK_TTL_MS = 48 * 3600 * 1000
 const MAX_STORED_PICKS = 2000
 const STORAGE_OP_TIMEOUT_MS = 5000
+// A cold start with AGY signed in but no AGY model listed yet re-lists every poll, for at most the wait.
+const AGY_POLL_MS = 2000
+const AGY_WAIT_MS = 20000
 const SIZE_GROUPS = ["short", "long"]
 const blocked = () => ({
   state: "blocked", reason: "selector_unavailable", route: null, excluded: [],
@@ -62,8 +65,7 @@ const ROUTER_NOTE =
   "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
-  "Pass route.model_ref to `subagent` unless route.runner is `agy_subagent`: then use direct `task` (agent: Vibe) " +
-  "only if its description identifies Vibe Workflow, else `agy_subagent`. Use read_only: true on either AGY tool for reviews or exploration. " +
+  "Pass route.model_ref to `subagent`. " +
   "If quota exhaustion or expired provider access blocks launch before work starts, " +
   "repeat the same smart_router_select request, keeping inclusions and adding the failed model_ref to " +
   "constraints.excluded_models. A failed launch does not count as a review. If no pick, show the notice and do not " +
@@ -100,6 +102,14 @@ function boundedAnswer(answer) {
   return content
 }
 const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_models" })
+// Resolves after `ms`, or at once when the signal aborts; the timer is cleared either way.
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms)
+    function done() { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve() }
+    signal?.addEventListener("abort", done, { once: true })
+  })
+}
 const sessionHash = (sessionID) => createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
 // A route or alternative as a ref, or null when its catalog_id is missing or unusable.
 function refOf(entry) {
@@ -226,8 +236,7 @@ const description = "When Smart Router is on, call smart_router_select before or
   "For user- or skill-named models pass constraints.included_models, even if a native route is known. " +
   "The recommendation is advisory and does not launch or authorize execution. " +
   "Describe the task by its observable facts, levels in order: " +
-  Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions +
-  " For runner `agy_subagent` use direct `task` (agent: Vibe) only if its description identifies Vibe Workflow, else `agy_subagent`; otherwise use `subagent`."
+  Object.entries(rubric).map(([key, values]) => `${key}: ${values.join(" | ")}`).join("; ") + ". " + definitions
 
 export default {
   id: "vibe-workflow",
@@ -398,14 +407,30 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
-    async function models() {
+    // agy-client models are offered only while AGY is available. With AGY available but none of its models listed yet
+    // (a cold start), the list is read again every AGY_POLL_MS, for at most AGY_WAIT_MS, unless `wait` is false or the
+    // signal aborts. Rating passes wait: false, so it never waits.
+    async function models({ signal, wait = true } = {}) {
       if (!ctx.model) return []
       try {
         // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
-        const raw = await ctx.model.list()
-        const list = Array.isArray(raw) ? raw : raw?.data
+        const read = async () => {
+          const raw = await ctx.model.list()
+          return Array.isArray(raw) ? raw : raw?.data
+        }
+        let list = await read()
+        const agyOn = await agyAvailable()
+        if (agyOn && wait) {
+          const hasAgy = (rows) => rows.some((m) => m?.providerID === AGY_PROVIDER)
+          for (let waited = 0; waited < AGY_WAIT_MS && !signal?.aborted && !hasAgy(list); waited += AGY_POLL_MS) {
+            await pause(AGY_POLL_MS, signal)
+            if (signal?.aborted) break
+            list = await read()
+          }
+        }
         return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-          && m.providerID !== AGY_PROVIDER && text(m.id) && !m.id.includes("#")
+          && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
+          && text(m.id) && !m.id.includes("#")
           && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
@@ -582,7 +607,7 @@ export default {
         }
         const { models: _ignored, ...own } = request ?? {}
         const included = own.constraints?.included_models
-        const list = await models()
+        const list = await models({ signal })
         let answer = noModels()
         if (!list.length) {
           // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
@@ -608,10 +633,15 @@ export default {
         const after = answer.state === "selected" ? await inspectRouter() : null
         const hasAgyRoute = answer.route?.provider === AGY_PROVIDER
         const hasAgyAlt = Array.isArray(answer.alternatives) && answer.alternatives.some((r) => r?.provider === AGY_PROVIDER)
-        if ((hasAgyRoute || hasAgyAlt) && !(await agyAvailable())) {
+        const namedAgy = Array.isArray(included) && included.some((name) => typeof name === "string" && name.startsWith(`${AGY_PROVIDER}/`))
+        const agyStatus = hasAgyRoute || hasAgyAlt || namedAgy ? (await agyState()).state : "available"
+        if ((hasAgyRoute || hasAgyAlt) && agyStatus !== "available") {
           if (hasAgyRoute) answer = noModels()
           else answer.alternatives = answer.alternatives.filter((r) => r?.provider !== AGY_PROVIDER)
         }
+        // A named AGY model with AGY off cannot be selected: the answer names the AGY state instead of "no model".
+        const agyNamedOff = namedAgy && agyStatus !== "available" && answer.state !== "selected" ? agyStatus : null
+        if (agyNamedOff !== null) answer = { ...noModels(), reason: `agy_${agyNamedOff}` }
         let notice = null
         const identified = typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256
         const belowLevel = answer.state === "selected" && answer.below_level === true && Number.isSafeInteger(answer.level)
@@ -619,7 +649,8 @@ export default {
         const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
         if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
         if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
-          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice : failureAdvice(answer)
+          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice
+            : agyNamedOff !== null ? [`agy_${agyNamedOff}`, AGY_NOTICES[agyNamedOff]] : failureAdvice(answer)
           const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
           if (!seen.has(cause)) notice = message
           if (identified) {
@@ -701,7 +732,7 @@ export default {
       if (rater?.providerID === ref.provider && rater.id === ref.model) return refused("self_rating")
       let rater_entry = null
       if (rater) {
-        const found = (await models()).find((m) => m.provider === rater.providerID && m.id === rater.id)
+        const found = (await models({ wait: false })).find((m) => m.provider === rater.providerID && m.id === rater.id)
         if (found) { const { name: _name, ...entry } = found; rater_entry = entry }
       }
       // Turning the router off while the lookups ran forgot the pick; a card for it must not be written.
