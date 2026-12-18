@@ -95,7 +95,8 @@ silenced record until explicit replacement or session deletion, even after deliv
 
 Reuse `classify`, `record`, `branchOf` and `readFacts`. Only trust a completed,
 single foreground delivery command with explicit zero exit. Reject previews, help,
-undo, failed or background launches, all compound commands and repository overrides.
+undo, failed or background launches, all compound commands and repository overrides. (2026-12-18: `&&`-only chains are accepted; see
+`2026-12-18-title-sync-delivery-chains-design.md`.)
 Keep this stricter filter local to Title Sync; the advice classifier alone cannot
 prove which part of a compound command ran.
 Record a verified non-default branch at push, PR creation, ready or merge time, even
