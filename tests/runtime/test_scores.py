@@ -153,16 +153,30 @@ class ScoresTest(unittest.TestCase):
                       dict(id='a/nocreated', pricing='x'))
         self.assertEqual(list(cache['models']), ['a/ok'])
 
-    def test_anchor_is_the_third_lab_best(self):
-        cache = parse(model('a/x-1', 70), model('a/x-2', 65), model('b/y', 62.1), model('c/z', 61.4),
-                      model('d/w', 50), model('~a/x-latest', 99), model('openrouter/auto', 99))
-        self.assertEqual(scores.anchor(cache), 61.4)
-        newer = parse(model('a/x-1', 80), model('b/y', 62.1), model('c/z', 61.4), model('d/w', 50))
-        self.assertEqual(scores.anchor(newer), 61.4)
-        entrant = parse(model('a/x-1', 70), model('b/y', 62.1), model('c/z', 61.4), model('e/v', 63))
-        self.assertEqual(scores.anchor(entrant), 62.1)
+    def test_version_key(self):
+        self.assertEqual(scores.version_key('claude-fable-5-2-batch'), 'claude-fable-5-2')
+        self.assertEqual(scores.version_key('gpt-6-1-terra-fast'), 'gpt-6-1-terra')
+        self.assertEqual(scores.version_key('x-free'), 'x')
+        self.assertEqual(scores.version_key('model-batch-20260101'), 'model')
+        self.assertEqual(scores.version_key('claude-sonnet-4-20250514'), 'claude-sonnet-4')
+        self.assertEqual(scores.version_key('gemini-4-neon-preview'), 'gemini-4-neon-preview')
+        self.assertEqual(scores.version_key('20260101'), '')
 
-    def test_anchor_with_fewer_labs(self):
+    def test_anchor_is_the_fifth_version(self):
+        cache = parse(model('a/x', 65), model('b/y', 64), model('c/z', 62), model('b/y2', 62),
+                      model('c/w', 60), model('a/v', 59), model('a/x-batch', 65), model('b/y-batch', 64),
+                      model('c/z-batch', 62))
+        self.assertEqual(scores.anchor(cache), 60)
+
+    def test_anchor_folds_tiers_and_dates(self):
+        cache = parse(model('a/x', 70), model('a/x-fast', 70), model('a/x-free', 70),
+                      model('a/x-batch-20260101', 70), model('b/y', 60))
+        self.assertEqual(scores.anchor(cache), 60)
+
+    def test_anchor_keeps_labs_apart(self):
+        self.assertEqual(scores.anchor(parse(model('a/m', 70), model('b/m', 69))), 69)
+
+    def test_anchor_with_fewer_than_five(self):
         self.assertEqual(scores.anchor(parse(model('a/x', 70), model('b/y', 62))), 62)
         self.assertIsNone(scores.anchor(parse(model('a/x', None))))
 
