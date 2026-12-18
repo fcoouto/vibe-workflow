@@ -153,29 +153,69 @@ class ScoresTest(unittest.TestCase):
                       dict(id='a/nocreated', pricing='x'))
         self.assertEqual(list(cache['models']), ['a/ok'])
 
-    def test_anchor_is_the_third_lab_best(self):
-        cache = parse(model('a/x-1', 70), model('a/x-2', 65), model('b/y', 62.1), model('c/z', 61.4),
-                      model('d/w', 50), model('~a/x-latest', 99), model('openrouter/auto', 99))
-        self.assertEqual(scores.anchor(cache), 61.4)
-        newer = parse(model('a/x-1', 80), model('b/y', 62.1), model('c/z', 61.4), model('d/w', 50))
-        self.assertEqual(scores.anchor(newer), 61.4)
-        entrant = parse(model('a/x-1', 70), model('b/y', 62.1), model('c/z', 61.4), model('e/v', 63))
-        self.assertEqual(scores.anchor(entrant), 62.1)
+    def test_version_key(self):
+        self.assertEqual(scores.version_key('claude-fable-5-2-batch'), 'claude-fable-5-2')
+        self.assertEqual(scores.version_key('gpt-6-1-terra-fast'), 'gpt-6-1-terra')
+        self.assertEqual(scores.version_key('x-free'), 'x')
+        self.assertEqual(scores.version_key('model-batch-20260101'), 'model')
+        self.assertEqual(scores.version_key('claude-sonnet-4-20250514'), 'claude-sonnet-4')
+        self.assertEqual(scores.version_key('gemini-4-neon-preview'), 'gemini-4-neon-preview')
+        self.assertEqual(scores.version_key('20260101'), '')
 
-    def test_anchor_with_fewer_labs(self):
+    def test_anchor_is_the_fifth_version(self):
+        cache = parse(model('a/x', 65), model('b/y', 64), model('c/z', 62), model('b/y2', 62),
+                      model('c/w', 60), model('a/v', 59), model('a/x-batch', 65), model('b/y-batch', 64),
+                      model('c/z-batch', 62))
+        self.assertEqual(scores.anchor(cache), 60)
+
+    def test_anchor_folds_tiers_and_dates(self):
+        cache = parse(model('a/x', 70), model('a/x-fast', 70), model('a/x-free', 70),
+                      model('a/x-batch-20260101', 70), model('b/y', 60))
+        self.assertEqual(scores.anchor(cache), 60)
+
+    def test_anchor_keeps_labs_apart(self):
+        self.assertEqual(scores.anchor(parse(model('a/m', 70), model('b/m', 69))), 69)
+
+    def test_anchor_with_fewer_than_five(self):
         self.assertEqual(scores.anchor(parse(model('a/x', 70), model('b/y', 62))), 62)
         self.assertIsNone(scores.anchor(parse(model('a/x', None))))
 
+    def assert_skipped(self, bad):
+        # One version: a counted low entry would become the lowest. Five versions: a counted high entry
+        # would move the fifth. Either way the anchor changes unless the entry is skipped.
+        one = {'one': dict(key='x', creator='a', score=70)}
+        five = dict(one, two=dict(key='y', creator='b', score=65), three=dict(key='z', creator='c', score=62.1),
+                    four=dict(key='w', creator='d', score=61.4), five=dict(key='v', creator='e', score=60))
+        for base, expected in ((one, 70), (five, 60)):
+            self.assertEqual(scores.anchor(dict(models=base)), expected)
+            for score in (1, 99):
+                entry = dict(bad, score=bad.get('score', score))
+                self.assertEqual(scores.anchor(dict(models=dict(base, bad=entry))), expected, (entry, base))
+
     def test_anchor_ignores_malformed_creators_and_aggregator_aliases(self):
-        base = parse(model('a/x', 70), model('b/y', 62.1), model('c/z', 61.4))
-        self.assertEqual(scores.anchor(parse(model('a/x', 70), model('b/y', 62.1), model('c/z', 61.4),
-                                             model('~openrouter/auto', 99))), 61.4)
+        self.assert_skipped(dict(key='auto', creator='~openrouter'))
         for creator in (None, '', 5):
-            cache = dict(base, models=dict(base['models'], bad=dict(key='k', creator=creator, score=99.0)))
-            self.assertEqual(scores.anchor(cache), 61.4)
+            self.assert_skipped(dict(key='k', creator=creator))
         for score in (float('nan'), float('inf'), -1, 101, True, '9'):
-            cache = dict(base, models=dict(base['models'], bad=dict(key='k', creator='d', score=score)))
-            self.assertEqual(scores.anchor(cache), 61.4)
+            self.assert_skipped(dict(key='k', creator='f', score=score))
+
+    def test_anchor_folds_a_tilde_lab_into_its_plain_lab(self):
+        cache = dict(models={'one': dict(key='x', creator='~a', score=70), 'two': dict(key='x', creator='a', score=60)})
+        self.assertEqual(scores.anchor(cache), 70)
+
+    def test_anchor_skips_a_plain_openrouter_alias(self):
+        self.assert_skipped(dict(key='auto', creator='openrouter'))
+
+    def test_anchor_skips_a_non_string_key(self):
+        self.assert_skipped(dict(key=5, creator='f'))
+
+    def test_anchor_skips_a_key_with_an_empty_version_key(self):
+        self.assert_skipped(dict(key='20260101', creator='f'))
+
+    def test_anchor_keeps_the_best_score_of_a_folded_variant(self):
+        cache = dict(models={'one': dict(key='x', creator='a', score=70),
+                             'two': dict(key='x-batch', creator='a', score=80)})
+        self.assertEqual(scores.anchor(cache), 80)
 
     def test_dated_match_stays_with_the_plain_entrys_creator(self):
         cache = parse(model('lab-a/small'), model('lab-b/small-0902', 88))

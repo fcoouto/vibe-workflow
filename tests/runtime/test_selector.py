@@ -14,7 +14,7 @@ from runtime.selection import routing
 from runtime.selection import routing_paths
 from runtime.plans.antigravity import route as antigravity
 from runtime.plans.chatgpt import limit as chatgpt_limit
-from runtime.selection import council, feedback, scores, selector, usage_balance
+from runtime.selection import council, feedback, review, scores, selector, usage_balance
 from runtime.plans.claude import catalog as native_catalog
 from runtime.accounts import opencode_account, routing_observations, subscription_billing
 from unittest import mock
@@ -96,18 +96,24 @@ def body(*rows):
     return json.dumps(dict(data=data)).encode()
 
 
+def fillers(anchor):
+    """Five catalog entries from labs no test routes, all at `anchor`. Under the five-version rule they keep the anchor at
+    the third lab's best that the fixture was built around. They are never candidates, so they cannot be picked."""
+    return [(f"filler{n}/filler-model-{n}", 1, 0.1, 0.5, anchor) for n in range(5)]
+
+
 BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("anthropic/claude-sonnet-5-5", 20, 3, 15, 76),
             ("anthropic/claude-haiku-5-5", 30, 1, 5, 50), ("openai/gpt-6-2-sol", 40, 3, 15, 78),
             ("openai/gpt-6-3-sol", 50, 3, 15, None))
 BODY3 = body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6), ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
              ("google/gemini-4-neon", 30, 4, 20, 61.4), ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 36.5),
-             ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 27.8))
+             ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 27.8), *fillers(61.4))
 
 
 # Anchor 61.4 (third lab). glm-5.3-flash is the cheap 34.8 candidate, kimi-x-1 the pricier 40.
 FEEDBACK_BODY = body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6), ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
                      ("google/gemini-4-neon", 30, 4, 20, 61.4), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 34.8),
-                     ("moonshot/kimi-x-1", 50, 3, 15, 40))
+                     ("moonshot/kimi-x-1", 50, 3, 15, 40), *fillers(61.4))
 
 
 def model(provider, name, **extra):
@@ -269,7 +275,7 @@ class SelectionTest(unittest.TestCase):
                                 ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
                                 ("google/gemini-4-neon", 30, 4, 20, 61.4),
                                 ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
-                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60)))
+                                ("z-ai/glm-5-3-flash", 50, 0.03, 0.11, 60), *fillers(61.4)))
         self.warm()
         models = [model("claude-agent", "claude-haiku-5-5"), model("openai", "gpt-6-2-astra"),
                   model("opencode-go", "glm-5.3-flash")]
@@ -290,7 +296,8 @@ class SelectionTest(unittest.TestCase):
                                         ("openai/gpt-6-2-astra", 20, 8, 40, gpt),
                                         ("google/gemini-4-neon", 30, 4, 20, 61.4),
                                         ("moonshot/kimi-x-1", 35, 3, 15, 59),
-                                        ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25)))
+                                        ("anthropic/claude-haiku-5-5", 40, 0.1, 0.5, 25),
+                                        *fillers(61.4 if gpt > 61.4 else 59)))  # third lab: gpt above 61.4, else 59
                 self.warm()
                 result = self.run_select(request)
                 self.assertEqual(result["route"]["provider"], expected)
@@ -435,7 +442,8 @@ class SelectionTest(unittest.TestCase):
                 return fact
         self.source = OnePath()
         self.fetch = Fetch(body(("openai/gpt-6-2-sol", 10, 3, 15, 80), ("google/gemini-4-neon", 20, 3, 15, 70),
-                                ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59)))
+                                ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59),
+                                 *fillers(60)))
         result = self.run_select(self.request(task=dict(files="1-2", spec="exact", risk="critical"), models=[
             model("claude-agent", "claude-opus-5-5"), model("opencode-go", "glm-5.3-flash")]))
         self.assertEqual((result["state"], result["route"], result["below_level"], result["level"]),
@@ -444,7 +452,8 @@ class SelectionTest(unittest.TestCase):
     def test_a_qualifying_route_is_confirmed_past_three_near_picks(self):
         self.fetch = Fetch(body(("openai/gpt-6-2-sol", 10, 3, 15, 80), ("google/gemini-4-neon", 20, 3, 15, 70),
                                 ("anthropic/claude-opus-5-5", 30, 4, 20, 60), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 59),
-                                ("z-ai/glm-5-3-air", 50, 0.1, 0.5, 59), ("z-ai/glm-5-3-lite", 60, 0.1, 0.5, 59)))
+                                ("z-ai/glm-5-3-air", 50, 0.1, 0.5, 59), ("z-ai/glm-5-3-lite", 60, 0.1, 0.5, 59),
+                                *fillers(60)))
         result = self.run_select(self.request(task=dict(files="1-2", spec="exact", risk="critical"), models=[
             model("claude-agent", "claude-opus-5-5"), model("opencode-go", "glm-5.3-flash"),
             model("opencode-go", "glm-5.3-air"), model("opencode-go", "glm-5.3-lite")]))
@@ -1090,7 +1099,7 @@ class ReviewingTest(unittest.TestCase):
         ])
 
     def test_reviewing_below_level_not_reordered(self):
-        raw = self.catalog(a_small=60, b_small=50)
+        raw = self.catalog(a_small=60, b_small=50, extra=fillers(66))  # third lab: c-top's 66
         plain = self.run_select(self.request(), raw)
         result = self.run_select(self.request("opencode-go/a-small"), raw)
         self.assertTrue(result["below_level"])
@@ -1107,7 +1116,8 @@ class ReviewingTest(unittest.TestCase):
     def test_reviewing_off_plan_model_resolves(self):
         raw = self.catalog(extra=[("a/a-other", 70, 0.1, 0.5, 60)])
         result = self.run_select(self.request("openai/a-other"), raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-small", False, "price"))
 
     def test_reviewing_variant_and_alias(self):
         result = self.run_select(self.request("opencode-go/a-small#high"), self.catalog(lab="~a"))
@@ -1117,19 +1127,22 @@ class ReviewingTest(unittest.TestCase):
         raw = self.catalog(lab="~a", extra=[("a/a-peer", 70, 0.2, 0.5, 67)])
         models = [model("opencode-go", "a-small"), model("opencode-go", "a-peer"), model("opencode-go", "b-small")]
         result = self.run_select(self.request("opencode-go/a-small", models=models), raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-peer", False, "price"))
 
     def test_reviewing_unscored_author_never_borrows_a_family_lab(self):
         # The author is catalogued under lab a with no score; a family row of lab b must not name its lab.
         raw = self.catalog(extra=[("a/a-x-1", 70, 1, 5, None), ("b/a-x-0", 80, 1, 5, 67)])
         result = self.run_select(self.request("opencode-go/a-x-1"), raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-small", False, "price"))
 
     def test_reviewing_openrouter_candidate_is_never_independent(self):
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("openrouter/o-small", 60, 1, 5, 67), *REVIEW_TOP)
         models = [model("opencode-go", "a-small"), model("opencode-go", "o-small")]
         result = self.run_select(self.request("opencode-go/a-small", models=models), raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("a-small", False))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("o-small", False, "level"))
 
     def test_reviewing_keeps_the_normal_pick_when_no_other_lab_confirms(self):
         class Flaky(Facts):
@@ -1149,7 +1162,8 @@ class ReviewingTest(unittest.TestCase):
     def test_reviewing_unique_dated_row_names_an_unscored_author_lab(self):
         raw = self.catalog(extra=[("a/a-d-1-0101", 70, 1, 5, None), ("b/a-d-0", 80, 1, 5, 67)])
         result = self.run_select(self.request("opencode-go/a-d-1"), raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-small", False, "price"))
 
     def test_reviewing_openrouter_author_is_unknown(self):
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("b/b-small", 60, 1, 5, 67),
@@ -1162,11 +1176,13 @@ class ReviewingTest(unittest.TestCase):
         for reference in ("openrouter/a/whatever", "openrouter/~a/whatever#high"):
             with self.subTest(reference=reference):
                 result = self.run_select(self.request(reference), raw)
-                self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+                self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                                 ("a-small", False, "price"))
         for reference in ("openrouter/openrouter/x", "openrouter/Bad Lab/x"):
             with self.subTest(reference=reference):
                 result = self.run_select(self.request(reference), raw)
-                self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("a-small", False))
+                self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                                 ("a-small", False, "level"))
 
     def test_a_pick_and_its_card_agree_on_the_model_identity(self):
         # An unscored model catalogued under lab a, with a score borrowed from lab b's family.
@@ -1274,9 +1290,10 @@ CHATGPT_SOON = {"5h": fresh(50, 3000, 18000), "7d": fresh(10, 6 * 86400, 604800)
 def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), gemini=(4, 20, 61.4), extra=()):
     """Prices are (3 * input + output) / 4. The third lab's best is 75, so the level 2 bar is 60. Sonnet (price 6) is
     the cheapest baseline; gpt (7), kimi (8) and gemini (8) are within 15/8 of it."""
+    third = sorted((max(80, claude[2]), gpt[2], gemini[2], go[2]), reverse=True)[2]  # the anchor before the five-version rule
     return body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, *gpt),
                 ("google/gemini-4-neon", 30, *gemini), ("anthropic/claude-sonnet-5-5", 40, *claude),
-                ("moonshot/kimi-x-1", 50, *go), *extra)
+                ("moonshot/kimi-x-1", 50, *go), *extra, *fillers(third))
 
 
 def with_subagent_only():
@@ -1517,7 +1534,7 @@ class BalanceTest(unittest.TestCase):
     def test_below_level_keeps_the_strongest_baseline(self):
         raw = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, 3, 19, 78),
                    ("google/gemini-4-neon", 30, 4, 20, 90), ("anthropic/claude-sonnet-5-5", 40, 3, 15, 76),
-                   ("moonshot/kimi-x-1", 50, 4, 20, 75))
+                   ("moonshot/kimi-x-1", 50, 4, 20, 75), *fillers(78))
         result = self.select(Hinted(self.hints), raw=raw, task=TASK_CRITICAL)
         self.assertEqual((result["state"], result["route"]["route"], result["below_level"], result["level"]),
                          ("selected", CLAUDE_ROUTE, True, 3))
@@ -1698,13 +1715,25 @@ class ReviewBalanceTest(unittest.TestCase):
 
     def test_the_known_independent_route_wins_over_a_same_lab_route_with_stronger_expiry(self):
         # Claude-path rows carry the anthropic creator and ChatGPT-path rows the openai creator, as the scorer requires.
+        # b-small (0.3) is within 15/8 of a-peer's boosted effective price (0.275 / 1.5 = 0.1833; bound 0.34375).
+        raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("a/a-peer", 55, 0.2, 0.5, 67),
+                   ("anthropic/b-small", 60, 0.2, 0.6, 67), ("openai/c-x", 70, 2, 4, 67))
+        models = [model("opencode-go", "a-small"), model("opencode-go", "a-peer"), model("claude-agent", "b-small")]
+        source = Hinted({"opencode-go-subscription:a-peer": GO_HEALTHY,
+                         "opencode-claude-subscription:b-small": CLAUDE_PLAIN})
+        result = self.review(source, models, raw)
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_out_of_band_independent_route_yields_to_same_lab_on_price(self):
         raw = body(("a/a-small", 50, 0.1, 0.5, 67), ("a/a-peer", 55, 0.2, 0.5, 67),
                    ("anthropic/b-small", 60, 1, 5, 67), ("openai/c-x", 70, 2, 4, 67))
         models = [model("opencode-go", "a-small"), model("opencode-go", "a-peer"), model("claude-agent", "b-small")]
         source = Hinted({"opencode-go-subscription:a-peer": GO_HEALTHY,
                          "opencode-claude-subscription:b-small": CLAUDE_PLAIN})
         result = self.review(source, models, raw)
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("b-small", True))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-peer", False, "price"))
 
     def test_independent_routes_compare_against_their_own_group_anchor(self):
         # Overall, a-small (0.2) is the baseline; c-x (2.5) is outside its band but inside b-small's band (2).
@@ -1732,8 +1761,9 @@ class ReviewBalanceTest(unittest.TestCase):
         self.assertEqual([entry for entry in result["excluded"] if entry["reason"] == "account_changed"],
                          [dict(route="opencode-go-subscription:c-x", reason="account_changed")])
 
-    def test_no_independent_route_confirms_keeps_the_fallback_without_balancing(self):
-        # The author is on Claude (lab anthropic); a same-lab Go route would score 4.5 and so win if balanced.
+    def test_out_of_band_drifted_peer_leaves_same_lab_peer_with_hints_read_and_no_refresh(self):
+        # Author is on Claude (anthropic); b-small (openai) is out of band and drifts at confirmation, leaving only
+        # same-lab a-peer (Go). Peer hints are read for pricing; author is excluded; one surviving plan asks no refresh.
         raw = body(("anthropic/a-small", 50, 0.1, 0.5, 67), ("anthropic/a-peer", 55, 0.2, 0.5, 67),
                    ("openai/b-small", 60, 1, 5, 67))
         models = [model("claude-agent", "a-small"), model("opencode-go", "a-peer"), model("openai", "b-small")]
@@ -1745,16 +1775,18 @@ class ReviewBalanceTest(unittest.TestCase):
                       "opencode-chatgpt-subscription:b-small": CHATGPT_SOON},
                      drift={"opencode-chatgpt-subscription"})
         result = self.review(source, models, raw, reviewing="claude-agent/a-small")
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("a-small", False))
-        self.assertEqual([item["model"] for item in result["alternatives"]], ["a-peer"])  # baseline order, unbalanced
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("a-peer", False, "price"))
+        self.assertEqual([item["model"] for item in result["alternatives"]], [])  # author a-small is excluded
         self.assertIn(dict(route="opencode-chatgpt-subscription:b-small", reason="account_changed"), result["excluded"])
-        self.assertEqual(source.hint_reads, [])  # the fallback group is never balanced, so no hint is read there
-        self.assertEqual(source.due_reads, [])  # and it is no decision group for a usage read
+        self.assertEqual(set(source.hint_reads), {"opencode-go-subscription:a-peer",
+                                                  "opencode-chatgpt-subscription:b-small"})
+        self.assertEqual(source.due_reads, [])
         self.assertNotIn("usage_refresh", result)
 
-    def test_a_fallback_group_that_keeps_chatgpt_and_a_rival_is_neither_balanced_nor_a_reason_to_read(self):
-        # The author is on ChatGPT (lab openai). The only independent route, on Claude, changes account, so the
-        # fallback holds ChatGPT's c-x (2.5) and a same-lab Go route c-y (2.75) that would score 4.5 if balanced.
+    def test_in_band_drifted_other_lab_falls_to_same_lab_peer_with_hints_read_and_no_refresh(self):
+        # Author is on ChatGPT (openai). In-band independent b-small (Claude) drifts in step 6, so step 7 picks
+        # same-lab c-y (Go) with basis "level" and excludes author c-x. Peer hints are read; one plan asks no refresh.
         raw = body(("anthropic/b-small", 60, 1, 5, 67), ("openai/c-x", 70, 2, 4, 67), ("openai/c-y", 75, 2, 5, 67))
         models = [model("claude-agent", "b-small"), model("openai", "c-x"), model("opencode-go", "c-y")]
         strong = {"5h": fresh(10, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800),
@@ -1762,10 +1794,12 @@ class ReviewBalanceTest(unittest.TestCase):
         source = Due({"opencode-chatgpt-subscription:c-x": {"7d": fresh(0, 604800, 604800)},
                       "opencode-go-subscription:c-y": strong}, drift={"opencode-claude-subscription"})
         result = self.review(source, models, raw, reviewing="openai/c-x")
-        self.assertEqual((result["route"]["model"], result["reviewer_independent"]), ("c-x", False))
-        self.assertEqual([item["model"] for item in result["alternatives"]], ["c-y"])
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("c-y", False, "level"))
+        self.assertEqual([item["model"] for item in result["alternatives"]], [])
         self.assertIn(dict(route="opencode-claude-subscription:b-small", reason="account_changed"), result["excluded"])
-        self.assertEqual((source.hint_reads, source.due_reads), ([], []))
+        self.assertEqual((set(source.hint_reads), source.due_reads),
+                         ({"opencode-claude-subscription:b-small", "opencode-go-subscription:c-y"}, []))
         self.assertNotIn("usage_refresh", result)
 
     def test_an_independent_group_with_chatgpt_and_another_subscription_asks_for_a_due_read(self):
@@ -2091,7 +2125,7 @@ class UsageRefreshTest(AgyStore, unittest.TestCase):
         below = Due()
         raw = body(("anthropic/claude-opus-5-5", 10, 5, 25, 80), ("openai/gpt-6-2-sol", 20, 3, 19, 78),
                    ("google/gemini-4-neon", 30, 4, 20, 90), ("anthropic/claude-sonnet-5-5", 40, 3, 15, 76),
-                   ("moonshot/kimi-x-1", 50, 4, 20, 85))  # the third lab's best is 80: neither route reaches level 3
+                   ("moonshot/kimi-x-1", 50, 4, 20, 85), *fillers(80))  # the third lab's best is 80: neither route reaches level 3
         result = self.select(below, raw=raw, task=TASK_CRITICAL)
         self.assertIs(result["below_level"], True)
         self.assertNotIn("usage_refresh", result)
@@ -2258,7 +2292,7 @@ class GoogleAiPlanTest(unittest.TestCase):
 AG_PATH = "agy-acp-subscription"
 AG_BODY = body(("anthropic/claude-opus-5-5", 10, 5, 25, 59), ("anthropic/claude-sonnet-5-5", 10, 3, 15, 55),
                ("google/gemini-4-neon", 10, 4, 20, 62), ("google/gemini-4-hydrogen", 10, 1, 5, 54),
-               ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12))
+               ("google/gemini-3-5-flash-lite", 10, 0.1, 0.4, 12), *fillers(59))
 AG_IDS = ("claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
           "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium",
           "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
@@ -2360,10 +2394,32 @@ class AntigravityTest(unittest.TestCase):
                 self.assertEqual(selector.rater_id(ag_models(sonnet["id"])[0], state_dir=self.root),
                                  dict(creator="anthropic", key="claude-sonnet-5-5"))
                 for models in ([], ag_models()):
-                    self.assertEqual(selector.review_lab("agy-client/claude-opus-5-5#high", models,
-                                                         state_dir=self.root), "anthropic")
-                    self.assertEqual(selector.review_lab("agy-client/gemini-4-neon#xhigh", models,
-                                                         state_dir=self.root), "google")
+                    self.assertEqual(selector.review_author("agy-client/claude-opus-5-5#high", models,
+                                                            state_dir=self.root).lab, "anthropic")
+                    self.assertEqual(selector.review_author("agy-client/gemini-4-neon#xhigh", models,
+                                                            state_dir=self.root).lab, "google")
+
+    def test_review_author_of_a_three_part_ref_keeps_its_lab_key_and_route(self):
+        author = selector.review_author("opencode/anthropic/claude-fable-5-2-batch#high", [], state_dir=self.root)
+        self.assertEqual(author, review.Author("anthropic", "claude-fable-5-2", "opencode/claude-fable-5-2-batch"))
+
+    def test_review_author_of_an_unknown_claude_alias_has_no_key(self):
+        author = selector.review_author("claude-agent/fable", [], state_dir=self.root)
+        self.assertEqual(author, review.Author("anthropic", None, "claude-agent/fable"))
+
+    def test_review_author_keeps_a_claude_id_only_when_the_score_cache_knows_it(self):
+        ref = "claude-agent/claude-opus-5-5"
+        self.assertEqual(selector.review_author(ref, [], state_dir=self.root), review.Author("anthropic", None, ref))
+        self.assertEqual(scores.refresh(self.root, [], NOW, fetch=Fetch(AG_BODY)), "stored")
+        self.assertEqual(selector.review_author(ref, [], state_dir=self.root),
+                         review.Author("anthropic", "claude-opus-5-5", ref))
+
+    def test_review_author_of_a_resolved_two_part_ref_has_lab_and_version(self):
+        author = selector.review_author("agy-client/gemini-4-neon#xhigh", ag_models(), state_dir=self.root)
+        self.assertEqual(author, review.Author("google", "gemini-4-neon", "agy-client/gemini-4-neon"))
+
+    def test_review_author_never_raises(self):
+        self.assertEqual(selector.review_author(None, [], state_dir=self.root), review.Author(None, None, None))
 
     def test_a_claude_model_from_this_pool_is_not_an_independent_reviewer_of_the_claude_plan(self):
         models = ag_models("claude-opus-5-5-high", "gemini-4-neon-high")
@@ -2604,6 +2660,346 @@ class HomePlanTest(unittest.TestCase):
 
     def test_plugin_file_five_hour_alone_no_longer_boosts(self):
         self.assertEqual(self.routes(self.balance(self.hinted(20)))[0], CLAUDE_OPUS)
+
+
+class ReviewPriceBandTest(unittest.TestCase):
+    """Price-bounded reviewer independence, author exclusion, basis, named fallback and peer refresh."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def catalog(self, *, astra=(8, 40, 64), fable=(8, 40, 65), neon=(3, 15, 62), carbon=(4, 20, 60), extra=()):
+        # Anchor 60 across 5 distinct identities (fable 65, astra 64, neon 62, gpt-6-1-astra 61, carbon 60).
+        return body(
+            ("anthropic/claude-fable-5-2", 10, *fable),
+            ("openai/gpt-6-2-astra", 20, *astra),
+            ("google/gemini-4-neon", 30, *neon),
+            ("openai/gpt-6-1-astra", 40, 8, 40, 61),
+            ("google/gemini-4-carbon", 50, *carbon),
+            *fillers(60),
+            *extra,
+        )
+
+    def run_select(self, models, *, reviewing="google-ai-plan/gemini-4-neon", source=None, raw=None,
+                   work_kind="review", constraints=None):
+        request = dict(v=2, work_kind=work_kind, task=dict(TASK_CRITICAL), models=models)
+        if reviewing is not None:
+            request["reviewing"] = reviewing
+        if constraints is not None:
+            request["constraints"] = constraints
+        state = Path(tempfile.mkdtemp(dir=self.root))
+        return select(request, state_dir=state, source=source or Facts(), fetch=Fetch(raw or self.catalog()), now=NOW)
+
+    def test_review_prefers_other_lab_in_band(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * 8
+        result = self.run_select(models, raw=raw)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_review_same_lab_when_other_labs_out_of_band(self):
+        # Worked example: author g at 6; g' at 8 subagent-only (eff 16/3), a at 16, o at 16 -> bound 10 < 16.
+        models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
+                  model("claude-agent", "claude-fable-5-2"), model("openai", "gpt-6-2-astra")]
+        result = self.run_select(models)
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", AG_PATH + ":gemini-4-carbon", False, "price"))
+
+    def test_review_level_basis_when_no_other_lab_qualifies(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(5, 25, 55))
+        result = self.run_select(models, raw=raw)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-carbon", False, "level"))
+
+    def test_review_never_picks_author_when_peer_qualifies(self):
+        raw = self.catalog(extra=[("google/gemini-4-neon-fast", 55, 2, 10, 62)])
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-neon-fast"),
+                  model("google-ai-plan", "gemini-4-carbon")]
+        for reviewing in ("google-ai-plan/gemini-4-neon", "google-ai-plan/gemini-4-neon-fast"):
+            with self.subTest(reviewing=reviewing):
+                result = self.run_select(models, reviewing=reviewing, raw=raw)
+                self.assertEqual((result["route"]["model"], result["reviewer_independent"],
+                                  result["reviewer_basis"]),
+                                 ("gemini-4-carbon", False, "level"))
+
+    def test_review_author_only_qualifier(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("claude-agent", "claude-fable-5-2")]
+        raw = self.catalog(fable=(8, 40, 55))
+        result = self.run_select(models, raw=raw)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-neon", False, "level"))
+
+    def test_review_settle_other_fails_falls_to_peers(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * (16/3), so astra is in `other`
+        source = Hinted(drift={"opencode-chatgpt-subscription"})
+        result = self.run_select(models, source=source, raw=raw)
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", AG_PATH + ":gemini-4-carbon", False, "level"))
+        self.assertIn(dict(route="opencode-chatgpt-subscription:gpt-6-2-astra", reason="account_changed"),
+                      result["excluded"])
+
+    def test_review_quota_penalty_pushes_out_of_band(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(6.5, 32.5, 64))  # list price 13 <= 15; penalty 4/5 -> 16.25 > 15
+        unpenalized = self.run_select(models, raw=raw)
+        self.assertEqual((unpenalized["route"]["model"], unpenalized["reviewer_independent"]),
+                         ("gpt-6-2-astra", True))
+        penalized = self.run_select(models, source=Hinted({"opencode-chatgpt-subscription:gpt-6-2-astra":
+                                                           {"7d": fresh(95, 3 * 86400, 604800)}}), raw=raw)
+        self.assertEqual((penalized["route"]["model"], penalized["reviewer_independent"],
+                          penalized["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "price"))
+
+    def test_review_subagent_preference_pulls_in(self):
+        raw = self.catalog()  # fable list price 16; carbon 8 -> bound 15
+        native = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("claude-agent", "claude-fable-5-2")]
+        out_of_band = self.run_select(native, raw=raw)
+        self.assertEqual((out_of_band["route"]["model"], out_of_band["reviewer_independent"],
+                          out_of_band["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "price"))
+        subagent = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                    *ag_models("claude-fable-5-2-high")]  # 16 / 1.5 = 10.67 <= 15
+        pulled_in = self.run_select(subagent, raw=raw)
+        self.assertEqual((pulled_in["route"]["route"], pulled_in["reviewer_independent"]),
+                         (AG_PATH + ":claude-fable-5-2", True))
+        self.assertNotIn("reviewer_basis", pulled_in)
+
+    def test_review_near_price_model_never_reviewer(self):
+        raw = self.catalog(extra=[("anthropic/claude-haiku-5-5", 60, 1, 5, 58.5)])  # 58.5 >= 0.97 * 60, price 2
+        models = [model("google-ai-plan", "gemini-4-neon"), model("claude-agent", "claude-haiku-5-5")]
+        non_review = self.run_select(models, reviewing=None, work_kind="implementation", raw=raw)
+        self.assertEqual(non_review["route"]["model"], "claude-haiku-5-5")
+        reviewed = self.run_select(models, raw=raw)
+        self.assertEqual((reviewed["route"]["model"], reviewed["alternatives"], reviewed["reviewer_independent"],
+                          reviewed["reviewer_basis"]),
+                         ("gemini-4-neon", [], False, "level"))
+        with_peer = self.run_select([*models, model("google-ai-plan", "gemini-4-carbon")], raw=raw)
+        self.assertEqual((with_peer["route"]["model"], with_peer["alternatives"], with_peer["reviewer_basis"]),
+                         ("gemini-4-carbon", [], "level"))
+
+    def test_review_included_models_excludes_author(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon")]
+        result = self.run_select(models, constraints=dict(included_models=["gemini-4-neon", "gemini-4-carbon"]))
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "level"))
+
+    def test_review_named_fallback_order(self):
+        raw = self.catalog(extra=[("anthropic/claude-haiku-5-5", 60, 1, 5, 50)])
+        named = ["gemini-4-neon", "gemini-4-carbon", "claude-haiku-5-5"]
+        models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
+                  model("claude-agent", "claude-haiku-5-5")]
+        peer_wins = self.run_select(models, constraints=dict(included_models=named), raw=raw)
+        self.assertEqual((peer_wins["route"]["model"], peer_wins["below_level"],
+                          peer_wins["reviewer_independent"], peer_wins["reviewer_basis"]),
+                         ("gemini-4-carbon", False, False, "level"))
+        peer_drifts = self.run_select(models, source=Hinted(drift={AG_PATH}),
+                                      constraints=dict(included_models=named), raw=raw)
+        self.assertEqual((peer_drifts["route"]["model"], peer_drifts["below_level"],
+                          peer_drifts["reviewer_independent"], peer_drifts["reviewer_basis"]),
+                         ("gemini-4-neon", False, False, "level"))
+        author_over_below = self.run_select([models[0], models[2]],
+                                            constraints=dict(included_models=["gemini-4-neon", "claude-haiku-5-5"]),
+                                            raw=raw)
+        self.assertEqual((author_over_below["route"]["model"], author_over_below["below_level"],
+                          author_over_below["reviewer_independent"], author_over_below["reviewer_basis"]),
+                         ("gemini-4-neon", False, False, "level"))
+
+    def test_review_step7_confirms_out_of_band_other_lab(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        source = Hinted(drift={"opencode-google-subscription"})
+        result = self.run_select(models, source=source)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+        self.assertIn(dict(route="opencode-google-subscription:gemini-4-carbon", reason="account_changed"),
+                      result["excluded"])
+
+    def test_non_review_usage_refresh_keeps_band(self):
+        models = [model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
+        source = Due()
+        result = self.run_select(models, reviewing=None, work_kind="implementation", source=source)
+        self.assertEqual(result["route"]["model"], "gemini-4-carbon")
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(source.due_reads, [])
+
+    def test_review_usage_refresh_sees_peers(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        source = Due()
+        result = self.run_select(models, source=source)
+        self.assertEqual((result["route"]["model"], result["reviewer_basis"]), ("gemini-4-carbon", "price"))
+        self.assertEqual(result["usage_refresh"], ["chatgpt"])
+        self.assertEqual(source.due_reads, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+
+    def test_review_all_peers_fail_confirmation_author_wins_with_empty_peers(self):
+        # Author neon (google-ai-plan) survives while both peers (agy carbon, chatgpt astra) fail confirmation.
+        models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
+                  model("openai", "gpt-6-2-astra")]
+        source = Due(drift={AG_PATH, "opencode-chatgpt-subscription"})
+        returned_peers = []
+        real_choose = selector._choose
+
+        def spy_choose(*args, **kwargs):
+            outcome = real_choose(*args, **kwargs)
+            returned_peers.append(outcome[6])
+            return outcome
+
+        with mock.patch.object(selector, "_choose", side_effect=spy_choose):
+            result = self.run_select(models, source=source)
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-neon", False, "level"))
+        self.assertNotIn("usage_refresh", result)
+        self.assertEqual(source.due_reads, [])
+        self.assertEqual(returned_peers, [[]])
+
+    def _paused_source(self, exhausted, *, recheckable=None, reopen=None, hints=None, drift=()):
+        recheck_paths = set(exhausted if recheckable is None else recheckable)
+        reopen_paths = set(recheck_paths if reopen is None else reopen)
+
+        class PausedSource(Hinted):
+            def __init__(self):
+                super().__init__(hints=hints, drift=drift)
+                self.exhausted = set(exhausted)
+                self.rechecks = []
+
+            def quota_recheck_key(self, route):
+                return route["path"] if route["path"] in recheck_paths else None
+
+            def recheck_quota(self, route, *, marker, deadline, cancelled):
+                self.rechecks.append(route["route"])
+                if route["path"] in reopen_paths:
+                    self.exhausted.discard(route["path"])
+                    return True
+                return False
+
+        return PausedSource()
+
+    def test_held_review_reopens_in_band_other_lab(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * 8
+        source = self._paused_source({"opencode-chatgpt-subscription"})
+        result = self.run_select(models, source=source, raw=raw)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_held_review_out_of_band_other_lab_not_preferred(self):
+        models = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
+                  model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-chatgpt-subscription"})  # astra price 16 > 15/8 * 8
+        result = self.run_select(models, source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gemini-4-carbon", False, "level"))
+
+    def test_held_review_priced_without_exhausted_reading(self):
+        # Paused routes use multiplier 1 * subagent_only preference, never reading or using their exhausted meter.
+        base = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon")]
+        raw = self.catalog(astra=(7, 35, 64), fable=(10, 50, 65))  # carbon 8 (bound 15); astra 14; ag fable 20/1.5=13.33
+        meter_100 = {"7d": fresh(100, 3 * 86400, 604800)}
+        for paused_models, paused_path, route_id in (
+            ([model("openai", "gpt-6-2-astra")], "opencode-chatgpt-subscription",
+             "opencode-chatgpt-subscription:gpt-6-2-astra"),
+            (ag_models("claude-fable-5-2-high"), AG_PATH, AG_PATH + ":claude-fable-5-2"),
+        ):
+            with self.subTest(route_id=route_id):
+                source = self._paused_source({paused_path}, reopen=(), hints={route_id: meter_100})
+                result = self.run_select([*base, *paused_models], source=source, raw=raw)
+                self.assertEqual(source.rechecks, [route_id])
+                self.assertNotIn(route_id, source.hint_reads)
+                self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                                 ("gemini-4-carbon", False, "level"))
+        # A 0% boost meter on an out-of-band paused route (16 > 15) is likewise never read or used.
+        boost = {"5h": fresh(0, 100, 18000), "7d": fresh(0, 3 * 86400, 604800)}
+        source = self._paused_source({"opencode-chatgpt-subscription"},
+                                     hints={"opencode-chatgpt-subscription:gpt-6-2-astra": boost})
+        result = self.run_select([*base, model("openai", "gpt-6-2-astra")], source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertNotIn("opencode-chatgpt-subscription:gpt-6-2-astra", source.hint_reads)
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "level"))
+
+    def test_held_review_no_available_peers_reopens_same_lab_non_author(self):
+        # Author neon (agy) wins first pass because claude peer fails confirmation; cheaper paused carbon (8)
+        # reopens before out-of-band astra (16).
+        models = [*ag_models("gemini-4-neon-high"), model("claude-agent", "claude-fable-5-2"),
+                  model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"},
+                                     drift={"opencode-claude-subscription"})
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual(source.rechecks, ["opencode-google-subscription:gemini-4-carbon"])
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "opencode-google-subscription:gemini-4-carbon", False, "level"))
+
+    def test_held_review_only_author_copies_paused(self):
+        models = [*ag_models("gemini-4-neon-high"), model("google-ai-plan", "gemini-4-neon"),
+                  model("claude-agent", "claude-fable-5-2")]
+        source = self._paused_source({"opencode-google-subscription"}, drift={"opencode-claude-subscription"})
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual(source.rechecks, [])
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", AG_PATH + ":gemini-4-neon", False, "level"))
+
+    def test_held_review_unknown_author_lab(self):
+        raw = self.catalog(extra=[("openrouter/o-small", 70, 1, 5, 63)])
+        models = [model("opencode-go", "o-small"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-chatgpt-subscription"})
+        result = self.run_select(models, reviewing="opencode-go/o-small", source=source, raw=raw)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "gpt-6-2-astra", False, "level"))
+
+    def test_held_review_never_reopens_author_before_non_author(self):
+        # All routes paused; cheaper paused author (neon 6) must not reopen before paused non-author (astra 16).
+        models = [model("google-ai-plan", "gemini-4-neon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"})
+        result = self.run_select(models, source=source)
+        self.assertEqual(source.rechecks, ["opencode-chatgpt-subscription:gpt-6-2-astra"])
+        self.assertEqual((result["state"], result["route"]["model"], result["reviewer_independent"]),
+                         ("selected", "gpt-6-2-astra", True))
+        self.assertNotIn("reviewer_basis", result)
+
+    def test_held_review_second_choose_reports_price_basis_after_reconsider(self):
+        # Both paused carbon (8) and out-of-band astra (16) reopen together; second _choose picks carbon with "price".
+        models = [*ag_models("gemini-4-neon-high"), model("claude-agent", "claude-fable-5-2"),
+                  model("google-ai-plan", "gemini-4-carbon"), model("openai", "gpt-6-2-astra")]
+        source = self._paused_source({"opencode-google-subscription", "opencode-chatgpt-subscription"},
+                                     drift={"opencode-claude-subscription"})
+        source.quota_recheck_key = lambda route: "shared" if route["path"] in (
+            "opencode-google-subscription", "opencode-chatgpt-subscription") else None
+        real_recheck = source.recheck_quota
+
+        def reopen_both(route, **kw):
+            source.exhausted.discard("opencode-google-subscription")
+            source.exhausted.discard("opencode-chatgpt-subscription")
+            return real_recheck(route, **kw)
+
+        source.recheck_quota = reopen_both
+        result = self.run_select(models, reviewing="agy-acp/gemini-4-neon-high", source=source)
+        self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
+                          result["reviewer_basis"]),
+                         ("selected", "opencode-google-subscription:gemini-4-carbon", False, "price"))
 
 
 if __name__ == "__main__":

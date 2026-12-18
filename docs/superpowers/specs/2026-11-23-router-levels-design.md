@@ -1,5 +1,7 @@
 # Smart Router levels anchored on the frontier labs
 
+Superseded in part by docs/superpowers/specs/2026-12-18-review-cost-design.md (anchor and reviewer independence).
+
 Date: 23 November 2026. Status: agreed in conversation; awaiting the user's review
 of this document.
 

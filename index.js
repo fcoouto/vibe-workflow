@@ -7,7 +7,8 @@ import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
-import { registerAdvice } from "./src/advice.js"
+import { appendNote, registerAdvice } from "./src/advice.js"
+import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
@@ -63,8 +64,9 @@ const MODEL_NOTE =
 // Smart Router's instruction rides on the same parameter: it reaches every provider from the first call, which the
 // system prompt (dropped by claude-agent) and session entries (one step late) never did.
 const ROUTER_NOTE =
-  "Smart Router is on: before delegating outside Council, call smart_router_select with files, spec and risk " +
-  "and wait for its result, even for a named model. For reviews set reviewing to the author's model_ref. " +
+  "Smart Router is on: before each fresh delegation outside Council, call smart_router_select with files, spec and risk " +
+  "and wait for its result, even for a named model. Resuming a child keeps its model. A re-review resumes the earlier " +
+  "reviewer or makes its own request, rated by its own facts. For reviews set reviewing to the author's model_ref. " +
   "Only for models named by the user or required by the active skill (user wins), pass their names as given in " +
   "constraints.included_models. Add provider/ or #effort only if specified. Never narrow names to the native catalog. " +
   "Pass route.model_ref to `subagent`. " +
@@ -161,8 +163,10 @@ const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", 
 
 const belowLevelAdvice = (level) => [`below_level_${level}`,
   `vibe-workflow: Smart Router could not confirm a level ${level} match for the selected model. Tell your human partner.`]
-const sameLabAdvice = ["same_lab_review",
-  "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
+// One same-lab notice per session, whichever basis comes first: both share the dedup key.
+const sameLabAdvice = (basis) => ["same_lab_review", basis === "price"
+  ? "vibe-workflow: Smart Router chose a reviewer from the author's lab because reviewers from other labs cost much more at this level. It is not the author model."
+  : "vibe-workflow: Smart Router recommended an eligible reviewer without confirming a different lab. Use the pick if authorized; a different lab is a preference."]
 // A selected pick without below_level ends the session's failure notices; below-level and same-lab notices last the session.
 const forgetFailures = (notices, sessionID) => {
   const seen = notices.get(sessionID)
@@ -187,6 +191,14 @@ function failureAdvice(answer) {
   }
   return [cause, message]
 }
+// Every provider/model a selected answer offers, rateable or not: a fresh dispatch's model is checked against these.
+function offeredRefs(answer) {
+  return [answer.route, ...(Array.isArray(answer.alternatives) ? answer.alternatives : [])]
+    .filter((entry) => typeof entry?.provider === "string" && typeof entry?.model === "string")
+    .map((entry) => `${entry.provider}/${entry.model}`)
+}
+// A subagent's model as provider/model, its #effort dropped; null when there is no model.
+const refOfModel = (model) => typeof model === "string" ? model.split("#")[0] || null : null
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
 const modelRef = (pick) => {
   if (!pick || typeof pick !== "object") return pick
@@ -218,7 +230,8 @@ const input = {
           "Use provider/name or name#effort only when specified. Exclusions win." } } },
     reviewing: { type: "string",
       description: "For a review, give the author's model_ref (provider/model or provider/creator/model). " +
-        "Smart Router prefers a reviewer from another lab who meets the requested level and falls back to the usual pick. " +
+        "Smart Router excludes the author model and prefers a reviewer from another lab who meets the level, unless that " +
+        "reviewer costs more than 15/8 of the cheapest qualifying one. " +
         "Do not exclude models solely because they share the author's lab." },
   },
 }
@@ -237,7 +250,7 @@ const definitions = "One request per delegated task unless quota exhaustion or e
   "a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a " +
   "revert, including config, flags, helpers or fixtures that feed such a path; shared = it changes code, data or " +
   "interfaces that other work depends on; reversible = local and undone by a revert. Unsure whether it is critical: " +
-  "say critical. spec: exact = this request is one task of a written plan that names its files, its expected behavior " +
+  "say critical (shared for a diff review). spec: exact = this request is one task of a written plan that names its files, its expected behavior " +
   "and the checks that tell success from failure, and leaves the builder nothing to decide; several plan tasks in one " +
   "request, or any open choice, is prose. Unsure whether it is exact: say prose. prose = described in words; open = " +
   "approach undecided. files: files changed; cross-system = changes " +
@@ -261,6 +274,8 @@ export default {
     const notices = new Map()
     // session → Map(pick_id → { work_kind, size_group, refs }), bounded like notices.
     const picks = new Map()
+    // Models each session was offered by a pick or a council seat, for the fresh-dispatch note. Memory only.
+    const dispatchNotes = createDispatchNotes({ ttl: PICK_TTL_MS, maxSessions: MAX_NOTICE_SESSIONS, maxRefs: MAX_PICKS })
     // Picks also live in OpenCode's plugin storage, so they survive a restart. Without a usable set, memory only.
     const store = typeof ctx.storage?.set === "function" ? ctx.storage : null
     const storedKey = (pickID) => `pick/${pickID}`
@@ -336,7 +351,7 @@ export default {
     // that started before it may not store its pick.
     let generation = 0
     const forgetOff = () => {
-      notices.clear(); generation += 1; picks.clear(); reminder.clear()
+      notices.clear(); generation += 1; picks.clear(); reminder.clear(); dispatchNotes.clear()
       // A clear is queued only while stored picks may exist, so repeated observations of off do not rescan storage.
       if (!store || !storageDirty) return
       storageDirty = false
@@ -386,6 +401,7 @@ export default {
     // link one when it completes afterwards.
     const forgetSession = (sessionID) => {
       for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
+      dispatchNotes.forget(sessionID)
       reminder.forgetSession(sessionID)
       agyNotes.forget(sessionID)
     }
@@ -625,6 +641,11 @@ export default {
         agyLimit(event)
       }
     })().catch(() => {})
+    // The fresh-dispatch note for a model, or null: only while Smart Router is on, and only once per model per session.
+    const freshNote = async (sessionID, ref) => {
+      if ((await inspectRouter()).state !== "on" || closed) return null
+      return dispatchNotes.noteFor(sessionID, ref)
+    }
     // A subagent's dispatch links it to the newest open pick, by the book's order; its run's end makes that pick ready.
     try {
       await ctx.tool.hook("execute.after", async (event) => {
@@ -634,12 +655,18 @@ export default {
           if (typeof sessionID !== "string") return
           if (event.tool === "subagent") {
             const child = childSession(event.result)
-            if (!child) return
-            const model = event.input?.model
-            // A dispatch with no model has no candidates, but still counts as the child's latest run.
-            const ref = typeof model === "string" ? model.split("#")[0] : null
-            // The host puts the child's ID in the tool input only when the caller resumes an existing child.
-            reminder.dispatched(sessionID, ref, child, candidatesFor(sessionID, ref), typeof event.input?.sessionID === "string")
+            if (child) {
+              const model = event.input?.model
+              // A dispatch with no model has no candidates, but still counts as the child's latest run.
+              const ref = typeof model === "string" ? model.split("#")[0] : null
+              // The host puts the child's ID in the tool input only when the caller resumes an existing child.
+              reminder.dispatched(sessionID, ref, child, candidatesFor(sessionID, ref), typeof event.input?.sessionID === "string")
+            }
+            // A resume keeps its model, so only a fresh dispatch can need the note. Read after the reminder, which reads the result.
+            if (typeof event.input?.sessionID !== "string") {
+              const note = await freshNote(sessionID, refOfModel(event.input?.model))
+              if (note) appendNote(event, note)
+            }
             return
           }
         } catch {}
@@ -716,7 +743,7 @@ export default {
         const sameLab = answer.state === "selected" && !belowLevel && answer.reviewer_independent === false
         if (answer.state === "selected" && !belowLevel) forgetFailures(notices, sessionID)
         if ((answer.state !== "selected" || belowLevel || sameLab) && !closed && !signal?.aborted) {
-          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice
+          const [cause, message] = belowLevel ? belowLevelAdvice(answer.level) : sameLab ? sameLabAdvice(answer.reviewer_basis)
             : agyNamedOff !== null ? [`agy_${agyNamedOff}`, AGY_NOTICES[agyNamedOff]] : failureAdvice(answer)
           const seen = identified ? notices.get(sessionID) ?? new Set() : new Set()
           if (!seen.has(cause)) notice = message
@@ -747,6 +774,7 @@ export default {
               rateable: sized && answer.below_level !== true && refs.size > 0, refs }
             remember(sessionID, pickID, pick)
             storePick(pickID, { v: 1, ...pick, refs: [...refs] })
+            dispatchNotes.offered(sessionID, offeredRefs(answer))
             // In memory only, after the stored record was built: a reloaded pick never carries it.
             pick.local = true
           }
@@ -906,7 +934,11 @@ export default {
           { directory, stateDir: state, signal, operation: "council_pick" })
         refreshLater(refresh)
         return rest
-      } }) })
+      } }),
+      // Seats count only while Smart Router is on; the router's own check forgets them when it is off.
+      onRoster: async (sessionID, refs) => {
+        if (!closed && typeof sessionID === "string" && (await inspectRouter()).state === "on") dispatchNotes.seats(sessionID, refs)
+      } })
     await registerSkill(ctx, "vibe-project-layout")
     await registerSkill(ctx, "vibe-security-review")
     await registerSkillCommand(ctx, {

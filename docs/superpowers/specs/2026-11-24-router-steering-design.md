@@ -1,5 +1,7 @@
 # Smart Router: narrowing without pinning, and reviewer independence
 
+Superseded in part by docs/superpowers/specs/2026-12-18-review-cost-design.md (anchor and reviewer independence).
+
 Date: 24 November 2026. Status: decided by the user after the council
 `docs/vibe-workflow/council-sessions/2026-11-24_router-constraints/result.md`; this short
 design records the decisions for the plan.
