@@ -59,6 +59,7 @@
     "src/agy-limit-events.js",
     "src/agy-notes.js",
     "src/request-check.js",
+    "src/orchestrator-endpoint.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",
