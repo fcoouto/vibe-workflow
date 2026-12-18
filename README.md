@@ -55,7 +55,7 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
    files, a vaguer ask or a riskier change can raise it.
 2. **Pick.** It suggests a model strong enough for that level, or the strongest
    you have when none is. A reviewer comes from a different lab than the code’s
-   author when one qualifies.
+   author when one qualifies at a similar price, and never the author model.
 3. **Balance.** When models meet the level and are close in price, Smart Router
    can favor a plan whose quota would reset unused. In this example, Antigravity
    moves ahead of ChatGPT because its quota resets three hours sooner.
@@ -126,7 +126,7 @@ follows the work:
 
 When a design, a plan, or a risky change is ready, your agent asks a fresh
 reviewer to check it. With Smart Router on, that reviewer comes from a different
-AI company when possible, so the work isn’t just checked by its own author.
+AI company when one is available at a similar price, and never the author model, so the work isn’t just checked by its own author.
 
 - The effort matches the stakes. Money, passwords, or live users get the
   strongest reviewer. Small, easy-to-undo changes get a light check, or none.
