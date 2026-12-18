@@ -3177,17 +3177,17 @@ async function until2(check) {
   while (!check() && Date.now() < deadline) await flush()
   assert.ok(check(), "the wait did not reach its step")
 }
-// Each step advances the fake clock by one poll, once the wait has listed models again, until `pending` settles.
-async function stepPolls(t, pending, lists) {
-  let settled = false, stepped = 0
-  pending.then(() => { settled = true }, () => { settled = true })
+// Each step advances the fake clock by one poll, once a wait has listed models again, until every pick settles.
+async function stepPolls(t, picks, lists) {
+  let settled = 0, stepped = lists()
+  for (const pick of picks) pick.then(() => { settled++ }, () => { settled++ })
   const deadline = Date.now() + 10000
-  while (!settled && Date.now() < deadline) {
+  while (settled < picks.length && Date.now() < deadline) {
     await flush()
     if (lists() > stepped) { stepped = lists(); t.mock.timers.tick(2000) }
   }
-  assert.ok(settled, "the pick did not finish")
-  return pending
+  assert.equal(settled, picks.length, "the picks did not finish")
+  return Promise.all(picks)
 }
 
 test("cold start waits for agy-client models, every 2 s and at most 20 s", async (t) => {
@@ -3196,7 +3196,7 @@ test("cold start waits for agy-client models, every 2 s and at most 20 s", async
   const f = await fixture(selected, late, agyHost("available"))
   t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
   t.mock.timers.enable({ apis: ["setTimeout"] })
-  await stepPolls(t, f.execute(), () => lists)
+  await stepPolls(t, [f.execute()], () => lists)
   assert.equal(lists, 3)
   const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
   assert.ok(models.some((m) => m.provider === "agy-client"))
@@ -3207,10 +3207,38 @@ test("a cold start gives up after 20 s with no agy-client models, and a later pi
   const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
   t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
   t.mock.timers.enable({ apis: ["setTimeout"] })
-  await stepPolls(t, f.execute(), () => lists)
+  await stepPolls(t, [f.execute()], () => lists)
   assert.equal(lists, 11)
   const models = JSON.parse(await readFile(join(f.root, "models.json"), "utf8"))
   assert.deepEqual(models.map((m) => m.provider), ["openai"])
+})
+
+test("cold-start wait happens once: a later pick does not wait again", async (t) => {
+  let lists = 0
+  const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  await stepPolls(t, [f.execute()], () => lists)
+  assert.equal(lists, 11, "the first pick waits the full 20 s, one read per 2 s")
+  const before = lists
+  await stepPolls(t, [f.execute(undefined, "ses_second")], () => lists)
+  assert.equal(lists - before, 1, "the second pick reads the list once and does not wait")
+})
+
+test("concurrent picks share one cold-start wait", async (t) => {
+  let lists = 0
+  const f = await fixture(selected, () => { lists++; return listed(info()) }, agyHost("available"))
+  t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  // The first pick's wait is pending before the second pick reads, so the second joins it rather than starting its own.
+  const first = f.execute(undefined, "ses_a")
+  await until2(() => lists >= 1)
+  const second = f.execute(undefined, "ses_b")
+  await until2(() => lists >= 2)
+  t.mock.timers.tick(2000) // the shared wait's first poll; stepPolls then steps on each new listing
+  const answers = await stepPolls(t, [first, second], () => lists)
+  assert.equal(lists, 12, "two first reads and one shared wait of 10 polls, not two waits")
+  for (const { content } of answers) assert.equal(JSON.parse(content).state, "selected")
 })
 
 test("a cold start stops at once when the tool's signal aborts", async (t) => {

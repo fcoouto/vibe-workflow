@@ -110,6 +110,16 @@ function pause(ms, signal) {
     signal?.addEventListener("abort", done, { once: true })
   })
 }
+// Resolves to the promise's value, or to undefined as soon as the signal aborts; the caller's own signal only.
+function unlessAborted(promise, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(undefined)
+    const stop = () => resolve(undefined)
+    signal?.addEventListener("abort", stop, { once: true })
+    promise.then((value) => { signal?.removeEventListener("abort", stop); resolve(value) })
+  })
+}
+const hasAgy = (rows) => rows.some((m) => m?.providerID === AGY_PROVIDER)
 const sessionHash = (sessionID) => createHash("sha256").update(sessionID).digest("hex").slice(0, 32)
 // A route or alternative as a ref, or null when its catalog_id is missing or unusable.
 function refOf(entry) {
@@ -407,9 +417,30 @@ export default {
     const text = (value) => typeof value === "string" && value.length > 0 && value.length <= 256
       && !/[\p{C}\p{Z}]/u.test(value.replaceAll(" ", ""))
     const amount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null
-    // agy-client models are offered only while AGY is available. With AGY available but none of its models listed yet
-    // (a cold start), the list is read again every AGY_POLL_MS, for at most AGY_WAIT_MS, unless `wait` is false or the
-    // signal aborts. Rating passes wait: false, so it never waits.
+    // The one cold-start wait of this instance: AGY available but no agy-client model listed, re-read every AGY_POLL_MS
+    // for at most AGY_WAIT_MS. The first pick that needs it starts it and owns its signal; a pick that arrives meanwhile
+    // joins it. Once it has ended (models appeared, the limit passed, or its owner aborted), no later pick waits again.
+    let coldStart = null
+    let coldStartEnded = false
+    function startColdStart(read, signal) {
+      if (!coldStart) {
+        coldStart = (async () => {
+          let list = null
+          try {
+            for (let waited = 0; waited < AGY_WAIT_MS && !closed; waited += AGY_POLL_MS) {
+              await pause(AGY_POLL_MS, signal)
+              if (closed || signal?.aborted) break
+              list = await read()
+              if (hasAgy(list)) break
+            }
+          } catch { list = null } finally { coldStartEnded = true }
+          return list
+        })()
+      }
+      return coldStart
+    }
+    // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
+    // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
     async function models({ signal, wait = true } = {}) {
       if (!ctx.model) return []
       try {
@@ -420,13 +451,9 @@ export default {
         }
         let list = await read()
         const agyOn = await agyAvailable()
-        if (agyOn && wait) {
-          const hasAgy = (rows) => rows.some((m) => m?.providerID === AGY_PROVIDER)
-          for (let waited = 0; waited < AGY_WAIT_MS && !signal?.aborted && !hasAgy(list); waited += AGY_POLL_MS) {
-            await pause(AGY_POLL_MS, signal)
-            if (signal?.aborted) break
-            list = await read()
-          }
+        if (agyOn && wait && !coldStartEnded && !signal?.aborted && !hasAgy(list)) {
+          const waited = await unlessAborted(startColdStart(read, signal), signal)
+          if (waited) list = waited
         }
         return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
           && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
