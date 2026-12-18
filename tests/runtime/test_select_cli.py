@@ -146,72 +146,12 @@ class AgySignInCliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        self.marker = self.root / "entered"
-        self.state = self.root / "unused-state"
-        self.env = dict(PATH=str(self.bin), HOME=str(self.root))
+        self.state = Path(self.tmp.name).resolve() / "unused-state"
 
-    def run_status(self, raw=b"{}", *flags):
-        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--state-dir", str(self.state), *flags,
-                               "--agy-sign-in"], input=raw, capture_output=True, timeout=12, env=self.env)
-        self.assertEqual(done.returncode, 0, done.stderr.decode())
-        self.assertFalse(done.stderr)
-        return json.loads(done.stdout)
-
-    def fake(self, reply, *, before_reply=""):
-        cli = self.bin / "agy"
-        cli.write_text(f"#!{sys.executable}\nimport sys\n"
-                       f"with open({str(self.marker)!r}, 'a') as marker:\n"
-                       "    marker.write(' '.join(sys.argv[1:]) + '\\n')\n"
-                       f"{before_reply}\nprint({reply!r})\n")
-        cli.chmod(0o700)
-
-    def test_agy_sign_in_reports_status_without_recording_usage(self):
-        from tests.runtime.test_readers import enable_agy
-
-        self.fake('{"status":"UNAUTHENTICATED"}')
-        self.assertEqual(self.run_status(), {"state": "off"})
-        self.assertFalse(self.marker.exists())
-        (self.bin / "agy").unlink()
-        grant = enable_agy(self.root)
-        self.assertEqual(self.run_status(), {"state": "not_found"})
-        self.assertFalse(self.marker.exists())
-
-        success = json.dumps(dict(status="SUCCESS", usage=dict(total_tokens=0),
-                                  command=dict(name="usage", data=dict(groups=[dict(buckets=[
-                                      dict(id="3p-weekly", window="weekly", remaining_fraction=0.75)
-                                  ])])), private="DO NOT RETURN"))
-        for reply, state in ((success, "signed_in"), ('{"status":"UNAUTHENTICATED"}', "signed_out"),
-                             ("unreadable reply", "unknown")):
-            with self.subTest(state=state):
-                self.fake(reply)
-                self.assertEqual(self.run_status(), {"state": state})
-        self.assertEqual(grant.read_bytes(), b"true\n")
-        self.fake(success, before_reply=f"open({str(grant)!r}, 'w').write('false\\n')")
-        self.assertEqual(self.run_status(), {"state": "off"})
-        self.assertEqual(self.marker.read_text().splitlines(), ["usage --json"] * 4)
-        self.assertFalse(self.state.exists())
-
-    def test_agy_sign_in_rejects_input_and_combined_modes(self):
-        from tests.runtime.test_readers import enable_agy
-
-        grant = enable_agy(self.root)
-        self.fake('{"status":"UNAUTHENTICATED"}')
-        for raw in (b"", b"[]", b'{"command":["agy"]}', b"{}{}",
-                    b"{}" + b" " * 65536):
-            with self.subTest(raw=raw[:64]):
-                self.assertEqual(self.run_status(raw), {"state": "unknown"})
-        for flag in ("--allow-fetch", "--check-setup", "--refresh", "--chatgpt-limit", "--claude-limit",
-                     "--council-roster", "--council-pick", "--feedback", "--google-limit", "--google-limit-clear",
-                     "--agy-limit"):
-            with self.subTest(flag=flag):
-                self.assertEqual(self.run_status(b"{}", flag), {"state": "unknown"})
-        self.assertEqual(self.run_status(b'{"plans":["antigravity"]}', "--usage-refresh"), {"state": "failed"})
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.state.exists())
-        self.assertEqual(grant.read_bytes(), b"true\n")
+    def test_agy_sign_in_flag_rejected(self):
+        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--state-dir", str(self.state),
+                               "--agy-sign-in"], input=b"{}", capture_output=True, timeout=12)
+        self.assertNotEqual(done.returncode, 0)
 
 
 class UsageRefreshCliTest(unittest.TestCase):

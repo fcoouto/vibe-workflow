@@ -29,8 +29,7 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./index.js",
-    "./gui-experimental": "./src/agent-desktop.cjs"
+    ".": "./index.js"
   },
   "publishConfig": {
     "access": "public",
@@ -55,11 +54,7 @@
     "src/rating-reminder.js",
     "src/routes.js",
     "src/agy-client.js",
-    "src/agy-acp.js",
-    "src/agy-runs.js",
-    "src/agy-consent.js",
-    "src/agent-sessions.js",
-    "src/agent-desktop.cjs",
+    "src/agy-upgrade.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",

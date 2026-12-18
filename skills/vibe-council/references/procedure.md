@@ -40,8 +40,9 @@ picked ones.
      answer.
    - If `ready` is false, or any seat is not `ok`, stop and ask the user. Statuses:
      `unknown_model`, `unknown_variant`, `provider_not_on_plan`, `billing_unverified`,
-     `quota_exhausted`, `agy_disabled`, `unchecked`. For `agy_disabled`, tell
-     the user that `/vibe-agy-cli on` enables the CLI across all projects.
+     `quota_exhausted`, `agy_unavailable`, `unchecked`. For `agy_unavailable`, tell
+     the user that AGY seats need the `opencode-agy-client` plugin signed in with
+     Google login.
      Offer a seat's `candidates` only as options.
      Never substitute a model yourself.
    - If the tool returns `ready` false with a reason (`invalid_request`,
@@ -73,29 +74,16 @@ picked ones.
 
    The brief never contains its own folder path. Never put secrets or personal data
    in it.
-5. **Dispatch** every member in parallel:
-   - For seats with `runner: "agy_subagent"` (provider `agy-acp`), use Vibe Workflow's direct
-     `task` with `agent: "Vibe"` only if its description identifies Vibe Workflow.
-     Otherwise call `agy_subagent`. On either tool pass:
-     - `description`: a short public task label
-     - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
-     - `read_only: true`
-     - `prompt`: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
-   - For all other seats, call the `subagent` tool:
-     - `agent: "explore"`
-     - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
-       (the `#<variant>` suffix)
-     - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
+5. **Dispatch** every member in parallel using the `subagent` tool (including AGY
+   seats, with the seat's `model_ref`):
+   - `agent: "explore"`
+   - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
+     (the `#<variant>` suffix)
+   - prompt: `Read <absolute brief path> and follow it exactly. Answer in your final message.`
 
-   Every member gets the same prompt. No member sees another's answer. AGY seats
-   (`agy_subagent` or Vibe's direct `task`) return `started` at once; each seat's
-   answer arrives later as a `<background-result kind="subagent">` message. Wait for
-   one result per seat before synthesizing, and do not sleep or poll. The native
-   `explore` agent still allows shell commands. AGY uses plan mode with `--sandbox`, and
-   can retry a sandbox-blocked command outside it under the same shell rules as native
-   `explore`. Its CLI rules govern automatic workspace reads, including files it can read without
-   asking OpenCode. Keep sensitive data out of the brief and workspace. "No Git writes"
-   also rests on the brief.
+   Every member gets the same prompt. No member sees another's answer. The native
+   `explore` agent still allows shell commands. Keep sensitive data out of the brief
+   and workspace. "No Git writes" also rests on the brief.
 6. **Save answers** to `answers/<seat>.md`. Use the lowercased seat name with spaces
    turned into `-`; seat names that give the same file name count as the same seat.
    Round 2 answers go to `answers/<seat>-r2.md`.

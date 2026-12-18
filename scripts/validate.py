@@ -52,7 +52,7 @@ def validate(root, exported=False):
         elif path.suffix == ".json":
             json.loads(text)
     package = json.loads((root / "package.json").read_text())
-    if package.get("dependencies") or package.get("exports") != {".": "./index.js", "./gui-experimental": "./src/agent-desktop.cjs"}:
+    if package.get("dependencies") or package.get("exports") != {".": "./index.js"}:
         raise ValueError("plugin_metadata_invalid")
     return len(FILES), sum((root / name).stat().st_size for name in FILES)
 

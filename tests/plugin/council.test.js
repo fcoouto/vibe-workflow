@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { createRoster } from "../../src/council.js"
 
@@ -116,48 +117,113 @@ test("candidates with no release date keep their list order", async () => {
   assert.deepEqual(a.seats[0].candidates, ["openai/gpt-6.3-luna", "openai/gpt-6.1-luna", "openai/gpt-6.2-luna"])
 })
 
-test("named disabled seat is not substituted, even when the catalog is empty", async () => {
-  for (const list of [[], [entry("agy-acp", "bird")]]) {
-    const roster = createRoster({ models: async () => list, agyEnabled: () => false, providers: new Set(["agy-acp"]) })
-    const result = await roster(req(seat("Bird", "agy-acp/bird")))
+test("council imports neither agy-acp nor agy-consent", async () => {
+  const source = await readFile(new URL("../../src/council.js", import.meta.url), "utf8")
+  assert.doesNotMatch(source, /agy-acp|agy-consent/)
+})
+
+test("AGY seats are skipped when unavailable", async () => {
+  for (const list of [[], [entry("agy-client", "bird")]]) {
+    const roster = createRoster({ models: async () => list, agyAvailable: async () => false, providers: new Set(["agy-client"]) })
+    const result = await roster(req(seat("Bird", "agy-client/bird")))
     assert.equal(result.ready, false)
-    assert.equal(result.seats[0].status, "agy_disabled")
+    assert.equal(result.reason, "agy_unavailable")
+    assert.equal(result.seats[0].status, "agy_unavailable")
     assert.equal(result.seats[0].runner, undefined)
   }
-})
-
-test("automatic seats recheck AGY consent after selection", async () => {
-  let enabled = true
-  const roster = createRoster({ models: async () => [entry("agy-acp", "bird")], agyEnabled: () => enabled,
+  let available = true
+  const roster = createRoster({
+    models: async () => [entry("agy-client", "bird"), entry("openai", "gpt-6.2-astra")],
+    agyAvailable: async () => available,
     pick: async () => {
-      enabled = false
-      return { state: "picked", reason: null, attribution: "scores", seats: [
-        { provider: "agy-acp", id: "bird", variant: null, score: 55, creator: null, paid_overflow: "unknown" }] }
-    } })
-  const result = await roster({ v: 1, count: 1 })
-  assert.equal(result.ready, false)
-  assert.deepEqual(result.seats, [])
+      available = false
+      return {
+        state: "picked", reason: null, attribution: "scores", seats: [
+          { provider: "agy-client", id: "bird", variant: null, score: 55, creator: null, paid_overflow: "unknown" },
+          { provider: "openai", id: "gpt-6.2-astra", variant: "high", score: 60, creator: "openai", paid_overflow: "blocked" },
+        ],
+      }
+    },
+  })
+  const filtered = await roster({ v: 1, count: 2 })
+  assert.equal(filtered.ready, false)
+  assert.equal(filtered.reason, "fewer_seats")
+  assert.deepEqual(filtered.seats.map((s) => s.model), ["openai/gpt-6.2-astra"])
+
+  const allAgy = createRoster({
+    models: async () => [entry("agy-client", "bird")],
+    agyAvailable: async () => false,
+    pick: async () => ({
+      state: "picked", reason: null, attribution: "scores", seats: [
+        { provider: "agy-client", id: "bird", variant: null, score: 55, creator: null, paid_overflow: "unknown" },
+      ],
+    }),
+  })
+  const empty = await allAgy({ v: 1, count: 1 })
+  assert.equal(empty.ready, false)
+  assert.equal(empty.reason, "no_models")
+  assert.deepEqual(empty.seats, [])
 })
 
-test("council named seat rejects plain google and marks agy-acp seat with runner agy_subagent", async () => {
-  const routable = (provider) => ["agy-acp", "openai", "anthropic"].includes(provider)
-  const list = [...LIST, entry("agy-acp", "gemini-4-neon"), entry("google", "gemini-4-neon")]
+test("AGY seats use agy-client refs without runner", async () => {
+  const routable = (provider) => ["agy-client", "openai", "anthropic"].includes(provider)
+  const list = [...LIST, entry("agy-client", "gemini-4-neon"), entry("google", "gemini-4-neon")]
   const calls = []
   const check = async (entries) => {
     calls.push(entries)
     return { state: "checked", seats: entries.map((e) => ({ provider: e.provider, id: e.id, status: "ok", paid_overflow: "blocked" })), ...FALSE }
   }
-  const roster = createRoster({ models: async () => list, check, providers: new Set(["agy-acp", "openai", "anthropic"]), routable,
-    agyEnabled: () => true })
-  const a = await roster(req(seat("Plain", "google/gemini-4-neon"), seat("Gem", "agy-acp/gemini-4-neon", "high"),
+  const roster = createRoster({ models: async () => list, check, providers: new Set(["agy-client", "openai", "anthropic"]), routable,
+    agyAvailable: async () => true })
+  const a = await roster(req(seat("Plain", "google/gemini-4-neon"), seat("Gem", "agy-client/gemini-4-neon", "high"),
     seat("Astra", "openai/gpt-6.2-astra", "high")))
   assert.equal(a.seats[0].status, "provider_not_on_plan")
   assert.equal(a.seats[1].status, "ok")
-  assert.equal(a.seats[1].runner, "agy_subagent")
+  assert.equal(a.seats[1].model, "agy-client/gemini-4-neon")
+  assert.equal("runner" in a.seats[1], false)
   assert.equal(a.seats[2].status, "ok")
-  assert.equal(a.seats[2].runner, undefined)
+  assert.equal("runner" in a.seats[2], false)
   assert.notEqual(a.reason, "roster_unavailable")
-  assert.deepEqual(calls[0].map((e) => `${e.provider}/${e.id}`), ["agy-acp/gemini-4-neon", "openai/gpt-6.2-astra"])
+  assert.deepEqual(calls[0].map((e) => `${e.provider}/${e.id}`), ["agy-client/gemini-4-neon", "openai/gpt-6.2-astra"])
+
+  const pickedRoster = createRoster({
+    models: async () => list,
+    agyAvailable: async () => true,
+    pick: async () => picked([ps("agy-client", "gemini-4-neon", { creator: "google" })]),
+    providers: new Set(["agy-client"]),
+  })
+  const p = await pickedRoster({ v: 1, count: 1 })
+  assert.equal(p.ready, true)
+  assert.equal(p.seats[0].model, "agy-client/gemini-4-neon")
+  assert.equal("runner" in p.seats[0], false)
+})
+
+test("orchestrator models are never seated", async () => {
+  const list = [entry("agy-client", "gemini-pro-orchestrator-neon"), entry("agy-client", "gemini-4-neon")]
+  const checked = []
+  const pickEntries = []
+  const roster = createRoster({
+    models: async () => list,
+    providers: new Set(["agy-client"]),
+    agyAvailable: async () => true,
+    check: async (entries) => {
+      checked.push(...entries)
+      return { state: "checked", seats: entries.map((e) => ({ provider: e.provider, id: e.id, status: "ok", paid_overflow: "blocked" })), ...FALSE }
+    },
+    pick: async (entries) => {
+      pickEntries.push(...entries)
+      return picked([ps("agy-client", "gemini-pro-orchestrator-neon", { creator: "google" })])
+    },
+  })
+  const named = await roster(req(seat("Orch", "agy-client/gemini-pro-orchestrator-neon")))
+  assert.equal(named.ready, false)
+  assert.equal(named.seats[0].status, "unknown_model")
+  assert.equal(checked.length, 0)
+
+  const auto = await roster({ v: 1, count: 1 })
+  assert.equal(auto.ready, false)
+  assert.deepEqual(pickEntries.map((e) => e.id), ["gemini-4-neon"])
+  assert.deepEqual(auto.seats, [])
 })
 
 test("empty model list", async () => {

@@ -227,13 +227,8 @@ class PickTest(unittest.TestCase):
         self.assertEqual((seat["id"], seat["variant"]), ("gemini-3.5-flash-lite", None))
 
     def test_js_catalog_mixes_with_native_google_for_selection_and_both_council_paths(self):
-        script = """
-            import { parseAgyModelsOutput } from './src/agy-acp.js'
-            const models = parseAgyModelsOutput('claude-opus-5-5-high\\tClaude Opus (High)')
-            console.log(JSON.stringify(models.map(({name, ...entry}) => entry)))
-        """
-        entries = json.loads(subprocess.check_output(
-            ["node", "--input-type=module", "-e", script], cwd=Path(__file__).resolve().parents[2]))
+        entries = [dict(provider="agy-acp", id="claude-opus-5-5", model="claude-opus-5-5", family=None,
+                        variants=["high"], context=None, released=None)]
         self.models = [sel.model("google-ai-plan", "gemini-4-neon"), *entries]
         self.fetch = sel.Fetch(sel.AG_BODY)
         self.warm()
