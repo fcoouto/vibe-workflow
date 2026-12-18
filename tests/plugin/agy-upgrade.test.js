@@ -21,7 +21,8 @@ function record(overrides = {}) {
   const location = overrides.location ?? "/repo"
   return {
     v: 1,
-    owner: { pid: 12345, start: "Thu Jan  1 00:00:00 2026" },
+    // This process by default, so no live-owner probe can skip it; the live-owner tests set another pid.
+    owner: { pid: process.pid, start: "Thu Jan  1 00:00:00 2026" },
     created: 1700000000000,
     state: "running",
     location,

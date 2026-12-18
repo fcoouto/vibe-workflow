@@ -3545,7 +3545,7 @@ test("setup notices open 0.27.0 AGY run records once and removes them", async (t
   await mkdir(runsDir, { recursive: true, mode: 0o700 })
   const recordFile = join(runsDir, `${"a".repeat(32)}.json`)
   await writeFile(recordFile, JSON.stringify({
-    v: 1, owner: { pid: 12345, start: "s" }, created: 1, state: "running",
+    v: 1, owner: { pid: process.pid, start: "s" }, created: 1, state: "running",
     location: root, parent: "ses_parent", ownerScope: JSON.stringify([null, root, null]),
     cwd: root, readOnly: true, role: "explore", sessionId: "agy_old_1",
     modelRef: "agy-acp/gemini-4-neon#high", label: "Review", nativeLaunch: false,
