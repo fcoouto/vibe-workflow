@@ -4053,3 +4053,29 @@ test("endpoint bounds excluded_models, pick_id and model_ref that the tools leav
     assert.equal((await ask(info, "rate", "ses_test", { pick_id: "", model_ref: "a", rating: 3 })).status, 400)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
+
+test("an oversized pending_ratings list is trimmed from the oldest end and the answer stays within the limit", async (t) => {
+  withoutAgyEnv(t)
+  const f = await pickFixture(undefined, (root) => orchestrated(root))
+  try {
+    const info = await endpointOf(f.root)
+    // Each pick names about 100 models, so eight picks list far more than one answer may carry.
+    const alternatives = Array.from({ length: 100 }, (_, n) => ({ provider: "claude-agent",
+      model: `m${n}-${"x".repeat(100)}`, catalog_id: { key: `k${n}-${"y".repeat(100)}`, creator: "c", family: "f" } }))
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ ...picked, alternatives }))
+    const ids = []
+    for (let n = 0; n < 8; n += 1) ids.push((await selectVia(info, "ses_a")).pick_id)
+    const response = await ask(info, "select", "ses_a", { v: 2, work_kind: "review", task })
+    assert.equal(response.status, 200)
+    assert.ok(Buffer.byteLength(response.body) <= 65536, `${Buffer.byteLength(response.body)} bytes`)
+    const answer = JSON.parse(response.body)
+    const kept = answer.pending_ratings.map((rating) => rating.pick_id)
+    assert.ok(kept.length >= 1 && kept.length < 8, `kept ${kept.length}`)
+    assert.deepEqual(kept, ids.slice(-kept.length).reverse())
+    assert.equal(answer.alternatives.length, 100)
+    // The tool's answer carries no pending list, and it stays within the limit too.
+    const fromTool = (await f.execute()).content
+    assert.equal("pending_ratings" in JSON.parse(fromTool), false)
+    assert.ok(Buffer.byteLength(fromTool) <= 65536)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})

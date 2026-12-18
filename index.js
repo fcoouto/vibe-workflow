@@ -106,6 +106,11 @@ function boundedAnswer(answer) {
     answer = cut(low)
     content = JSON.stringify(answer)
   }
+  // Pending ratings come newest first: the oldest go first, from the end, until the answer fits.
+  while (answer.pending_ratings?.length && Buffer.byteLength(content) > MAX_BYTES) {
+    answer = { ...answer, pending_ratings: answer.pending_ratings.slice(0, -1) }
+    content = JSON.stringify(answer)
+  }
   return content
 }
 const noModels = () => ({ ...blocked(), state: "no_selection", reason: "no_models" })
@@ -712,8 +717,10 @@ export default {
       if (preference.state !== "on") {
         const reason = preference.state === "off" ? "project_disabled" :
           preference.state === "not_onboarded" ? "project_not_onboarded" : "project_settings_invalid"
-        return JSON.stringify({ ...blocked(), state: "no_selection", reason, notice: null,
-          ...(pending && { pending_ratings: pendingRatings(sessionID) }) })
+        const refusal = { ...blocked(), state: "no_selection", reason, notice: null }
+        // Tool answers keep their exact bytes; only the endpoint's carries the pending list, bounded like the rest.
+        if (!pending) return JSON.stringify(refusal)
+        return boundedAnswer({ ...refusal, pending_ratings: pendingRatings(sessionID) })
       }
       const { models: _ignored, ...own } = request ?? {}
       const included = own.constraints?.included_models
@@ -998,6 +1005,7 @@ export default {
     void (async () => {
       if (closed || !(await agy.installed())) return
       const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
+      if (closed) return
       const started = await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,
         session: endpointSession,
         handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer } })
