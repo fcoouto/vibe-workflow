@@ -8,7 +8,8 @@ import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRoster, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
-import { registerAdvice } from "./src/advice.js"
+import { appendNote, registerAdvice } from "./src/advice.js"
+import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools, primaryCheckoutNote } from "./src/primary-checkout-note.js"
@@ -170,6 +171,14 @@ function failureAdvice(answer) {
   }
   return [cause, message]
 }
+// Every provider/model a selected answer offers, rateable or not: a fresh dispatch's model is checked against these.
+function offeredRefs(answer) {
+  return [answer.route, ...(Array.isArray(answer.alternatives) ? answer.alternatives : [])]
+    .filter((entry) => typeof entry?.provider === "string" && typeof entry?.model === "string")
+    .map((entry) => `${entry.provider}/${entry.model}`)
+}
+// A subagent's model as provider/model, its #effort dropped; null when there is no model.
+const refOfModel = (model) => typeof model === "string" ? model.split("#")[0] || null : null
 // The subagent tool's `model` takes provider/model#effort; agents must not rebuild it from the route string.
 // Picks on `agy-acp` carry `runner: "agy_subagent"` so callers dispatch them through the local `agy acp` tool.
 const modelRef = (pick) => {
@@ -328,6 +337,8 @@ export default {
     const notices = new Map()
     // session → Map(pick_id → { work_kind, size_group, refs }), bounded like notices.
     const picks = new Map()
+    // Models each session was offered by a pick or a council seat, for the fresh-dispatch note. Memory only.
+    const dispatchNotes = createDispatchNotes({ ttl: PICK_TTL_MS, maxSessions: MAX_NOTICE_SESSIONS, maxRefs: MAX_PICKS })
     // Picks also live in OpenCode's plugin storage, so they survive a restart. Without a usable set, memory only.
     const store = typeof ctx.storage?.set === "function" ? ctx.storage : null
     const storedKey = (pickID) => `pick/${pickID}`
@@ -403,7 +414,7 @@ export default {
     // that started before it may not store its pick.
     let generation = 0
     const forgetOff = () => {
-      notices.clear(); generation += 1; picks.clear(); reminder.clear()
+      notices.clear(); generation += 1; picks.clear(); reminder.clear(); dispatchNotes.clear()
       // A clear is queued only while stored picks may exist, so repeated observations of off do not rescan storage.
       if (!store || !storageDirty) return
       storageDirty = false
@@ -483,6 +494,7 @@ export default {
     }
     const forgetSession = (sessionID) => {
       for (const pick of picks.get(sessionID)?.values() ?? []) pick.local = false
+      dispatchNotes.forget(sessionID)
       reminder.forgetSession(sessionID)
       agentSessions.forget(sessionID)
       forgetRuns(sessionID)
@@ -684,6 +696,11 @@ export default {
         claudeLimit(event)
       }
     })().catch(() => {})
+    // The fresh-dispatch note for a model, or null: only while Smart Router is on, and only once per model per session.
+    const freshNote = async (sessionID, ref) => {
+      if ((await inspectRouter()).state !== "on" || closed) return null
+      return dispatchNotes.noteFor(sessionID, ref)
+    }
     // A subagent's dispatch links it to the newest open pick, by the book's order; its run's end makes that pick ready.
     try {
       await ctx.tool.hook("execute.after", async (event) => {
@@ -693,12 +710,18 @@ export default {
           if (typeof sessionID !== "string") return
           if (event.tool === "subagent") {
             const child = childSession(event.result)
-            if (!child) return
-            const model = event.input?.model
-            // A dispatch with no model has no candidates, but still counts as the child's latest run.
-            const ref = typeof model === "string" ? model.split("#")[0] : null
-            // The host puts the child's ID in the tool input only when the caller resumes an existing child.
-            reminder.dispatched(sessionID, ref, child, candidatesFor(sessionID, ref), typeof event.input?.sessionID === "string")
+            if (child) {
+              const model = event.input?.model
+              // A dispatch with no model has no candidates, but still counts as the child's latest run.
+              const ref = typeof model === "string" ? model.split("#")[0] : null
+              // The host puts the child's ID in the tool input only when the caller resumes an existing child.
+              reminder.dispatched(sessionID, ref, child, candidatesFor(sessionID, ref), typeof event.input?.sessionID === "string")
+            }
+            // A resume keeps its model, so only a fresh dispatch can need the note. Read after the reminder, which reads the result.
+            if (typeof event.input?.sessionID !== "string") {
+              const note = await freshNote(sessionID, refOfModel(event.input?.model))
+              if (note) appendNote(event, note)
+            }
             return
           }
         } catch {}
@@ -794,6 +817,7 @@ export default {
               rateable: sized && answer.below_level !== true && refs.size > 0, refs }
             remember(sessionID, pickID, pick)
             storePick(pickID, { v: 1, ...pick, refs: [...refs] })
+            dispatchNotes.offered(sessionID, offeredRefs(answer))
             // In memory only, after the stored record was built: a reloaded pick never carries it.
             pick.local = true
           }
@@ -1072,7 +1096,10 @@ export default {
           .finally(releaseAgyCall)
         void ended.then(complete)
         if (deleted) return reject({ status: "cancelled", session_id: sessionId, model_ref: modelRef })
-        const launched = { status: "started", session_id: sessionId, model_ref: modelRef, note: BACKGROUND_NOTE }
+        // A fresh launch whose model no pick offered gets the note inside the JSON's note string, so the content stays JSON.
+        const dispatchNote = resumed ? null : await freshNote(sessionID, refOfModel(modelRef))
+        const launched = { status: "started", session_id: sessionId, model_ref: modelRef,
+          note: dispatchNote ? `${BACKGROUND_NOTE} ${dispatchNote}` : BACKGROUND_NOTE }
         return nativeLaunch ? { content: JSON.stringify(launched), metadata: { runner: AGY_RUNNER } }
           : { content: JSON.stringify(launched) }
       }
@@ -1145,7 +1172,11 @@ export default {
           { directory, stateDir: state, signal, operation: "council_pick" })
         refreshLater(refresh)
         return rest
-      } }) })
+      } }),
+      // Seats count only while Smart Router is on; the router's own check forgets them when it is off.
+      onRoster: async (sessionID, refs) => {
+        if (!closed && typeof sessionID === "string" && (await inspectRouter()).state === "on") dispatchNotes.seats(sessionID, refs)
+      } })
     await registerSkill(ctx, "vibe-project-layout")
     await registerSkill(ctx, "vibe-security-review")
     await registerSkillCommand(ctx, {

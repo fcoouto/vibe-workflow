@@ -172,7 +172,8 @@ const SEAT_PATTERN = SEAT.source
 const VARIANT_PATTERN = VARIANT.source
 
 // Registers the skill, the roster tool and, when the host has a command API, the command that starts the skill.
-export async function registerCouncil(ctx, { roster }) {
+// `onRoster(sessionID, refs)` gets the provider/model of each seat that checked ok; a failure there never fails the answer.
+export async function registerCouncil(ctx, { roster, onRoster }) {
   await registerSkill(ctx, "vibe-council")
   await ctx.tool.transform((editor) => editor.add({
     name: "vibe_council_roster",
@@ -197,7 +198,14 @@ export async function registerCouncil(ctx, { roster }) {
         },
       },
     },
-    execute: async (request, { signal } = {}) => ({ content: JSON.stringify(await roster(request, signal)) }),
+    execute: async (request, { signal, sessionID } = {}) => {
+      const answer = await roster(request, signal)
+      try {
+        const seats = Array.isArray(answer?.seats) ? answer.seats : []
+        await onRoster?.(sessionID, seats.filter((seat) => seat?.status === "ok" && typeof seat.model === "string").map((seat) => seat.model))
+      } catch {}
+      return { content: JSON.stringify(answer) }
+    },
   }))
   await registerSkillCommand(ctx, {
     name: "vibe-council",

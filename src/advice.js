@@ -3,7 +3,7 @@ import { createSkillAdvisor } from "./skill-advice.js"
 
 // The host gives the model `result.content` (a string, or text parts) and falls back to `result.output` only when
 // `content` is empty, so the note goes into `content`. Any shape not listed here is left alone.
-function appendNote(event, note) {
+export function appendNote(event, note) {
   try {
     const result = event.result
     const text = `\n\n${note}`

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeRoutable } from "../../src/routes.js"
+import { DISPATCH_NOTE } from "../../src/dispatch-note.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -267,7 +268,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-acp.js", "src/agy-runs.js", "src/agy-consent.js", "skills/vibe-onboard-project/SKILL.md",
     "src/agent-sessions.js", "src/agent-desktop.cjs", "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -3424,6 +3425,144 @@ print(Path("answer.json").read_text())
     assert.match(text, expected)
   } finally {
     // A failed assertion must not leave the gated run holding its worker open.
+    gate.resolve()
+    await f.cleanup?.()
+    await rm(f.root, { recursive: true })
+  }
+})
+
+// Fresh-dispatch note: the execute.after hooks run for a completed subagent call; returns the result they leave.
+async function afterSubagent(r, { sessionID = "ses_parent", input = {}, child = "ses_child", status = "completed" } = {}) {
+  const event = { tool: "subagent", status, sessionID, input,
+    result: { content: [{ type: "text", text: `Started subagent.\nsessionID: ${child}` }] } }
+  for (const handler of r.after) await handler(event)
+  return event.result
+}
+const dispatchNoted = (result) => result.content.at(-1).text === `\n\n${DISPATCH_NOTE}`
+
+test("a fresh subagent with no matching pick gets the dispatch note once per model; a resume, an error and no model do not repeat it", async () => {
+  const r = await reminded()
+  try {
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" } })))
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" }, child: "ses_again" })), "once per model")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/other#high", sessionID: "ses_child" } })), "a resume")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/failed#high" }, status: "error" })), "an error")
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: {} })), "no model counts as one model")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "" } })), "an empty model is the same missing model")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a fresh subagent on an offered pick model, unrateable pick included, gets no dispatch note", async () => {
+  const r = await reminded()
+  try {
+    // A pick with no catalog_id on its route: unrateable, yet its models still count as offered.
+    await writeFile(join(r.root, "answer.json"), JSON.stringify({ ...picked, route: { provider: "openai", model: "gpt-x", effort: "high" },
+      size_group: null }))
+    assert.match(JSON.parse((await r.execute(undefined, "ses_parent")).content).pick_id, /^[0-9a-f]{16}$/)
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-x#high" } })), "the route")
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/other#high" } })), "an alternative")
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-y#high" } })), "a model no pick offered")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+test("a council seat that the roster checked gets no fresh dispatch note", async () => {
+  const after = []
+  const f = await fixture(checkedSelect, listed(info()), { tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } } })
+  try {
+    const answer = JSON.parse((await f.h.tools.get("vibe_council_roster").execute(seatsRequest,
+      { signal: new AbortController().signal, sessionID: "ses_council" })).content)
+    assert.equal(answer.seats[0].status, "ok")
+    const event = { tool: "subagent", status: "completed", sessionID: "ses_council", input: { model: "openai/gpt-x#high" },
+      result: { content: [{ type: "text", text: "Started subagent.\nsessionID: ses_child" }] } }
+    for (const handler of after) await handler(event)
+    assert.ok(!dispatchNoted(event.result))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a council roster answer while Smart Router is off records no seat", async () => {
+  const after = []
+  const f = await fixture(checkedSelect, listed(info()), { tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } } })
+  try {
+    await preference(f.root, false)
+    await f.h.tools.get("vibe_council_roster").execute(seatsRequest, { signal: new AbortController().signal, sessionID: "ses_council" })
+    await preference(f.root, true)
+    const event = { tool: "subagent", status: "completed", sessionID: "ses_council", input: { model: "openai/gpt-x#high" },
+      result: { content: [{ type: "text", text: "Started subagent.\nsessionID: ses_child" }] } }
+    for (const handler of after) await handler(event)
+    assert.ok(dispatchNoted(event.result), "the seat was not recorded")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("turning Smart Router off gives no dispatch note and forgets the offered models", async () => {
+  const r = await reminded()
+  try {
+    await writeFile(join(r.root, "answer.json"), JSON.stringify(picked))
+    await r.execute(undefined, "ses_parent")
+    await preference(r.root, false)
+    assert.ok(!dispatchNoted(await afterSubagent(r, { input: { model: "claude-agent/unlisted#high" } })), "off gives no note")
+    await preference(r.root, true)
+    assert.ok(dispatchNoted(await afterSubagent(r, { input: { model: "openai/gpt-x#high" } })), "the offer was forgotten while off")
+  } finally { await r.cleanup?.(); await rm(r.root, { recursive: true }) }
+})
+
+const AGY_PICK = { state: "selected", reason: null, size_group: "short", below_level: false,
+  route: { provider: "agy-acp", model: "gemini-4-neon", effort: "high", catalog_id: { key: "gemini-4-neon", creator: "google", family: "gemini" } },
+  alternatives: [], admission: false, reservation: false, spend_permit: false }
+for (const tool of ["agy_subagent", "task"]) test(`${tool} fresh launch gets the dispatch note in valid JSON only without a matching pick`, { timeout: 10000 }, async t => {
+  await enableAgy(t)
+  const gate = Promise.withResolvers()
+  let broken = false
+  const acp = `import sys,json
+n = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=dict(
+            sessionUpdate="agent_message_chunk", content="ok")))), flush=True)
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(stopReason="end_turn"))), flush=True)
+    elif m == "session/new":
+        n += 1
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(sessionId=f"note-{n}"))), flush=True)
+    elif "id" in msg:
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(protocolVersion=1))), flush=True)`
+  const f = await fixture(`from pathlib import Path
+print(Path("answer.json").read_text())
+`, listed(info()), { editorGet: true, options: { agy_acp_command: ["python3", "-c", acp] }, permission: { assert: async () => {} },
+    session: { get: async () => (broken ? {} : { location: { directory: f.root } }),
+      synthetic: async (notice) => { if (notice.metadata?.source === "subagent") await gate.promise } } })
+  try {
+    const call = (input) => f.h.tools.get(tool).execute(input, { sessionID: `ses_note_${tool}`, agent: "build" })
+    const launch = (model, extra = {}) => tool === "task"
+      ? { agent: "Vibe", description: "Review", prompt: "review", model, ...extra }
+      : { prompt: "review", model, read_only: true, ...extra }
+    const fresh = JSON.parse((await call(launch("agy-acp/gemini-9#high"))).content)
+    assert.equal(fresh.status, "started")
+    assert.ok(fresh.note.startsWith("The subagent is working in the background."))
+    assert.ok(fresh.note.endsWith(` ${DISPATCH_NOTE}`), "the note joins the background note inside the JSON")
+
+    await writeFile(join(f.root, "answer.json"), JSON.stringify(AGY_PICK))
+    await f.execute(undefined, `ses_note_${tool}`)
+    const matched = JSON.parse((await call(launch("agy-acp/gemini-4-neon#high"))).content)
+    assert.equal(matched.status, "started")
+    assert.ok(!matched.note.includes(DISPATCH_NOTE), "an offered model gets no note")
+
+    // A direct task resumes by the desktop child it was linked to, which this host does not create; the resumed flag
+    // is the same for both tools, so the agy_subagent resume covers the note's resume rule.
+    if (tool === "agy_subagent") {
+      const resumed = JSON.parse((await call({ prompt: "continue", session_id: fresh.session_id, read_only: true })).content)
+      assert.equal(resumed.status, "started")
+      assert.ok(!resumed.note.includes(DISPATCH_NOTE), "a resume gets no note")
+    }
+
+    broken = true
+    const failure = tool === "task"
+      ? await call(launch("agy-acp/gemini-9#high")).then(() => assert.fail("expected a tool error"), (error) => JSON.parse(error.message))
+      : JSON.parse((await call(launch("agy-acp/gemini-9#high"))).content)
+    broken = false
+    assert.deepEqual(failure, { status: "error", error: "invalid_session" })
+  } finally {
     gate.resolve()
     await f.cleanup?.()
     await rm(f.root, { recursive: true })
