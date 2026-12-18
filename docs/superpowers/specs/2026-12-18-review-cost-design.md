@@ -82,14 +82,18 @@ level-3 Google model out of level 3.
 ### 1. Anchor (`runtime/selection/scores.py`, `anchor`)
 
 - For each scored catalog entry (creator not empty or `openrouter`, score 0–100),
-  take its key and strip one trailing `-batch`, `-fast` or `-free` segment. Its
-  identity is `family_key` of that stripped key.
+  take its key, strip one trailing `-batch`, `-fast` or `-free` segment, and drop
+  8+-digit date segments. Its identity is `(creator, stripped key)`: one model per
+  version (user's choice, 18 December 2026), not per family.
 - Keep the best score per identity. Sort descending. The anchor is the fifth value;
   with fewer than five, the lowest value; with none, `None` (strongest-available
   fallback, unchanged).
 - Constant `ANCHOR_RANK = 5` in `routing.py` beside `BAR`.
-- Today's catalog: Fable family 65, Astra family 64, Neon family 62, Carbon family
-  60, Opus family 59 → anchor 59; bars 59 / 47.2 / 32.45 (today 62 / 49.6 / 34.1).
+- Today's catalog: Fable 65, Astra 6.3 64, Neon 62, Astra 6.2 62, Carbon 60 →
+  anchor 60; bars 60 / 48 / 33 (today 62 / 49.6 / 34.1). The orchestrator's model
+  (59) stays level 2.
+- Accepted residual (user's choice): a lab listing several versions near the top
+  can lift the bar.
 - The anchor also feeds feedback caps (`feedback.adjustment(..., anchor=...)`), so
   rating adjustments scale slightly with it. Accepted.
 
@@ -147,7 +151,22 @@ change (pre-authorized by `AGENTS.md`).
   reviewers from other labs cost much more at this level. It is not the author
   model." Shown once per session, like today.
 
-### 4. Documentation
+### 4. Fresh-dispatch note (`index.js`, user's choice)
+
+The plugin already links `subagent` dispatches to open picks in the same session
+(rating reminder). When a `subagent` call has no `sessionID` (a fresh child) and
+its `model` matches no open, unexpired pick made in that session, the
+`execute.after` hook appends one line to the tool result:
+"vibe-workflow: this fresh subagent had no Smart Router pick. Request one before
+each fresh delegation; resuming a child keeps its model." It never blocks, reads
+nothing new and calls no model. Once per session per model, so a run of
+dispatches does not repeat it. Skipped when Smart Router is off, when the model
+came from a checked Council roster in this session, or when the user named the
+model (no way to tell is accepted: the note is advice only). Direct `task` and
+`agy_subagent` calls get the same check against picks whose runner is
+`agy_subagent`.
+
+### 5. Documentation
 
 - `docs/development.md` "Levels and reviews": the anchor rule and the review rule.
 - `docs/superpowers/specs/2026-11-23-router-levels-design.md` and
@@ -159,13 +178,14 @@ change (pre-authorized by `AGENTS.md`).
 ## Worked example (today's catalog and quota)
 
 Review of a change built by the level-3 Google model, `files 3+`, `spec prose`,
-`risk critical` → level 3, bar 59.
+`risk critical` → level 3, bar 60.
 
 - Qualifying non-author peers: Fable 16, Astra 16 (if ChatGPT is not paused), Carbon
-  8 (Antigravity copy effective 5.33 with the subagent-only preference; plan copy 8),
-  Opus 8.
-- `cheap` = 5.33; band ceiling 10. Other-lab peers in band: Opus (8). Pick: Opus.
-- Before: Fable at 16. After: Opus at 8, still on the Claude plan.
+  8 (Antigravity copy effective 5.33 with the subagent-only preference; plan copy 8).
+- `cheap` = 5.33; band ceiling 10. No other-lab peer in band. Pick: Carbon on
+  Antigravity, `reviewer_independent: false`, `reviewer_basis: "price"`.
+- Before: Fable at 16 on the Claude plan. After: Carbon at effective 5.33 on
+  Antigravity; the Claude plan pays nothing for it.
 
 Same review rated shared under the new tie-break → level 2: Terra (2) or Sonnet (4),
 both other-lab.
@@ -173,22 +193,43 @@ both other-lab.
 Review of a change built by the level-1 Anthropic model, critical → level 3: other
 labs' cheapest is Neon at effective 4 (Antigravity) → Neon, independent.
 
-## Open question for the user
+## Builder check: coordinator's calls
 
-With one model per family, the anchor is 59 and the orchestrator's own model clears
-level 3 at price 8. Reviews of Google-built work then land on it (worked example), on
-the plan the user wants to protect: half the cost of today's pick, but the same plan.
-Choices, to settle before planning:
+An independent builder check (level-3 reviewer from another lab) raised these. Each
+is the coordinator's call unless marked as the user's.
 
-- **A. Accept it.** Simplest; the Claude plan still pays for those reviews, at half
-  today's price.
-- **B. Count one model per version, not per family** (still ignoring batch, fast and
-  free copies). The top five are Fable 65, Astra 6.3 64, Neon 62, Astra 6.2 62 and
-  Carbon 60 → anchor 60. The
-  orchestrator's model (59) stays level 2. Reviews of Google-built work: peers Fable
-  16, Astra 16, Carbon effective 5.33; band ceiling 10; no other lab in band → Carbon
-  on Antigravity, `reviewer_basis: "price"`. The Claude plan is spared. Cost: the bar
-  again depends on how many versions a lab keeps listed (the anti-goal above).
+- **Identity includes the lab.** Anchor and author identity use `(creator, key)`
+  so two labs' same-named families never merge. Only `-batch`, `-fast` and `-free`
+  are stripped, as the user asked; `-preview`, `-mini` and similar stay separate
+  models (accepted residual: a lab can still list several previews).
+- **Author identity folds tiers.** The author key is compared after stripping
+  `-batch`/`-fast`/`-free` and 8+-digit date segments, so a tier of the author
+  model counts as the author. An author that cannot be resolved (for example a
+  missing native catalog) leaves the key unknown: `peers` is every qualifier,
+  today's behavior.
+- **Effective price is unconditional.** Every qualifying peer's list price is
+  divided by its multiplier (quota reading × subagent-only preference), not only
+  those in band of the list-cheapest as `weigh` does. A failed or stale reading is
+  multiplier 1.
+- **Gate safety.** The gate reads the same cached meters `_balance` reads; it adds
+  no read. The chosen group then goes through `_settle`, which keeps its account
+  recheck and expiry rollback for the winner. The gate decision itself is not
+  rolled back if the cheap same-lab peer's reading expires during the pick
+  (accepted residual: one pick at most, readings expire on their own). The
+  usage-refresh check receives `peers`, not only `other`, so the peer that set
+  `cheap` can be refreshed.
+- **Paused (held) routes.** `cheap` comes from available candidates only. When
+  deciding which paused routes to recheck, a paused route's effective price uses
+  multiplier 1 times the subagent-only preference, never its exhausted reading,
+  so a reset reviewer is not priced out of its own recheck. When `peers` is empty
+  and the author is the only pick, paused non-author routes may reopen, as today's
+  non-independent path allows.
+- **Fallbacks and basis.** If `_settle(other)` confirms nothing, fall through to
+  `_settle(peers)`. `reviewer_independent` is computed from the final pick's lab.
+  `reviewer_basis: "price"` only when the author key is known and the pick is a
+  non-author model from the author's lab; otherwise `"level"`. With
+  `included_models`, `_named_fallback` keeps its precedence and the author is
+  excluded inside it when another named model qualifies.
 
 ## Testing
 
@@ -201,6 +242,9 @@ Choices, to settle before planning:
   `preferred`.
 - Plugin: notice text per `reviewer_basis`; rubric and router-note strings in
   `tests/plugin`.
+- Fresh-dispatch note: fresh dispatch without a pick gets the note once; with a
+  matching pick, a resume (`sessionID`), Smart Router off, or a second dispatch of
+  the same model gets none; AGY `task` path.
 - `--injection` live check after the text change.
 
 ## Left to the builder
