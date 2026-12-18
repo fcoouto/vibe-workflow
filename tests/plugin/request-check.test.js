@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { checkRequest } from "../../src/request-check.js"
 
@@ -122,4 +125,31 @@ test("rejects arrays, null and strings at the top", () => {
 
 test("fails closed on an unknown keyword", () => {
   assert.equal(checkRequest({ type: "string", pattern: "x" }, "x"), false)
+})
+
+// The schemas the two tools register, read from a setup run; `description` is text the checker ignores.
+async function registeredSchemas() {
+  const root = await mkdtemp(join(tmpdir(), "schema-fixtures-"))
+  try {
+    const tools = new Map()
+    const ctx = { location: { directory: root }, options: { state_dir: join(root, "state") },
+      tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) },
+      skill: { transform: async (callback) => callback({ add() {}, get() {}, update() {} }) },
+      session: { hook: async () => {}, get: async () => undefined } }
+    const cleanup = await (await import("../../index.js")).default.setup(ctx)
+    await cleanup?.()
+    return tools
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+const withoutDescriptions = (value) => Array.isArray(value) ? value.map(withoutDescriptions)
+  : value !== null && typeof value === "object"
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "description").map(([key, item]) => [key, withoutDescriptions(item)]))
+    : value
+
+test("fixtures match the live schemas", async () => {
+  const tools = await registeredSchemas()
+  assert.deepEqual(withoutDescriptions(tools.get("smart_router_select").input), input)
+  assert.deepEqual(withoutDescriptions(tools.get("smart_router_feedback").input), feedbackInput)
 })

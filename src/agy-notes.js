@@ -21,7 +21,14 @@ export function canEdit(rules) {
 
 const rulesOf = (owner) => (Array.isArray(owner?.permissions) ? owner.permissions : [])
 
-// `notesFor({ sessionID, agentID, canEdit })` resolves the note strings for a session. Nothing here throws into the host.
+// The Smart Router note for a top-level AGY session: the skill to load, and the launcher to run.
+export function routerNote(launcher) {
+  return "vibe-workflow: Smart Router is on. Before you delegate, load the smart-router skill and follow it. " +
+    "Launch subagents only with OpenCode's subagent tool, never your built-in subagent. Smart Router command: " + launcher
+}
+
+// `notesFor({ sessionID, agentID, canEdit, topLevel })` resolves the note strings for a session. `topLevel` is true only
+// for a session the host reports with no parent. Nothing here throws into the host.
 export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
   // sessionID -> the text last put, or null once removed. A session not listed is unknown and is written again.
   const remembered = new Map()
@@ -77,7 +84,9 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     if (!live()) return
     // The agent's rules come first, so the session's rules are the later ones and win.
     const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])
-    const notes = await notesOf({ sessionID, agentID, canEdit: editable })
+    // A missing session is not top-level: only a session the host reports, with no parent, gets the top-level notes.
+    const topLevel = session !== null && typeof session.parentID !== "string"
+    const notes = await notesOf({ sessionID, agentID, canEdit: editable, topLevel })
     if (!live()) return
     if (notes.length === 0) return removeEntry(sessionID, live)
     return putEntry(sessionID, notes.join("\n\n"), live)
