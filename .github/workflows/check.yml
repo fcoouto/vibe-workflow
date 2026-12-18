@@ -44,7 +44,7 @@ jobs:
         run: python3 -B -m unittest discover -s tests -t .
 
       - name: Node tests
-        run: node --test "tests/**/*.test.js"
+        run: node --test --test-timeout=120000 "tests/**/*.test.js"
 
       - name: Export and validate
         run: |

@@ -11,7 +11,7 @@ Write behavior tests before nontrivial changes. Validate, commit, then run:
 
 ```sh
 python3 -B -m unittest discover -s tests -t .
-node --test "tests/**/*.test.js"
+node --test --test-timeout=120000 "tests/**/*.test.js"
 python3 -B scripts/validate.py
 python3 -B scripts/package.py --output dist
 python3 -B scripts/validate.py --root dist
@@ -128,7 +128,7 @@ node --version
 python3 -B scripts/run_queued.py --deadline-minutes 60 -- sh -ec '
   python3 -B scripts/validate.py
   python3 -B -m unittest discover -s tests -t .
-  node --test "tests/**/*.test.js"
+  node --test --test-timeout=120000 "tests/**/*.test.js"
   out=$(mktemp -d)
   cleanup() { rm -rf -- "$out"; }
   trap cleanup EXIT
@@ -1061,6 +1061,22 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   quota groups `gemini-pro` (`gemini-*`) and `claude` (`3p-*`) across `5h` and `weekly` (`7d`)
   windows, scores each model by its own lab's OpenRouter entry, breaks ties in favor of the
   model's home plan, and gates exhausted groups until a fresh reading or reset clears the pause.
+- **Orchestrator (`src/orchestrator-endpoint.js`, `scripts/vibe-select.py`).** Started in `index.js`
+  only when `opencode-agy-client` is installed. Listens on `127.0.0.1` with a random port and a
+  32-byte random bearer token compared in constant time (`timingSafeEqual` on SHA-256 digests),
+  requires `Host: 127.0.0.1:<port>` and `POST` to `/v1/select` or `/v1/rate`, enforces a `65536`-byte
+  (`MAX_BYTES`) streaming body limit (413 `too_large`), checks `session_id` and `request` via
+  `src/request-check.js`, and refuses unless the session exists, matches `directory`, and runs on
+  `agy-client` (fail closed). Endpoint files live in `<state>/orchestrator/endpoints/<pid>-<hash16>-<nonce16>.json`
+  (mode `0600` inside `0700` user-owned folders); dead PIDs are pruned on start and the instance's
+  file is removed on close. The standalone launcher is installed to `<state>/orchestrator/vibe-select`
+  (mode `0700`), reads up to `32` endpoint files sorted with nearest working directory first, refuses
+  invalid or over-`65536`-byte arguments or missing `OPENCODE_SESSION_ID` locally, forwards over
+  loopback with no redirects or proxies (`90` s timeout), moves on for `401`/`404`/`405`/`421` or
+  `foreign_session`, and caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
+  (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
+  `src/agy-notes.js` adds `routerNote(launcher)` only to top-level `agy-client` sessions while Smart
+  Router is on; AGY subagents receive no Smart Router note.
 
 ## Claude subscription limits: what is known
 
