@@ -23,6 +23,12 @@ test("procedure carries the process, roster and failure rules", async () => {
   ])
 })
 
+test("AGY seats build the subagent model from the roster model and variant, not a model_ref", async () => {
+  const text = await read("references/procedure.md")
+  assert.ok(!text.includes("model_ref"), "procedure still names model_ref")
+  hasAll(text, ["`<model>#<variant>`", "just `<model>` when variant is null"])
+})
+
 test("the README says councils keep the scores fresh", async () => {
   const readme = await readFile(new URL("../../README.md", import.meta.url), "utf8")
   const notice = readme.split(/\n\s*\n|\n- /).find((part) => /\bcouncil\b/i.test(part) && /\bscores\b/i.test(part) && /\brefresh/i.test(part))

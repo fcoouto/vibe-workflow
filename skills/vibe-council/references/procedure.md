@@ -74,8 +74,9 @@ picked ones.
 
    The brief never contains its own folder path. Never put secrets or personal data
    in it.
-5. **Dispatch** every member in parallel using the `subagent` tool (including AGY
-   seats, with the seat's `model_ref`):
+5. **Dispatch** every member in parallel using the `subagent` tool. For AGY seats,
+   build `model` from the seat's `model` and `variant` as `<model>#<variant>`, or
+   just `<model>` when variant is null:
    - `agent: "explore"`
    - `model: "<provider/id>"`, or `"<provider/id>#<variant>"` when a variant is set
      (the `#<variant>` suffix)
