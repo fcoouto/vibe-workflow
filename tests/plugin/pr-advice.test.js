@@ -24,8 +24,14 @@ test("title actions accept && chains of strict parts and record every delivery p
   for (const command of ["builtin cd ../wt && git push origin HEAD", "command cd ../wt && git push origin HEAD",
     "declare -x GH_REPO=o/r && gh pr merge 7", "typeset -x GH_REPO=o/r && gh pr merge 7", "local x && gh pr merge 7",
     "readonly GH_REPO=o/r && gh pr merge 7", "X+=1 && gh pr merge 7", "git push origin HEAD && git checkout feat/b",
-    "git push origin HEAD && git status && gh pr create", "gh pr merge 7 && git pull", "gh repo set-default up/r && gh pr merge 7"])
+    "git push origin HEAD && git status && gh pr create", "gh pr merge 7 && git pull", "gh repo set-default up/r && gh pr merge 7",
+    // Only git and gh may run before a delivery: anything else could change PATH, the folder or the environment.
+    "hash gh=/tmp/gh && gh pr merge 7", "printf -v GH_REPO o/r && gh pr merge 7", "chdir ../wt && git push origin HEAD",
+    "noglob gh pr merge 7", "echo x && gh pr merge 7", "env GH_REPO=o/r gh pr merge 7 && gh pr merge 8",
+    "gh alias set m 'pr list' && gh pr merge 7", "gh config set git_protocol ssh && gh pr merge 7",
+    Array(9).fill("gh pr merge 7").join(" && ")])
     assert.equal(titleActions(command), null, command)
+  assert.equal(titleActions(Array(8).fill("gh pr merge 7").join(" && ")).length, 8)
   for (const command of ["cd ../wt && git push origin HEAD", "export GH_REPO=o/r && gh pr merge 5", "X=1 && gh pr merge 5",
     "pushd a && gh pr merge 5", "source env && gh pr merge 5", ". env && gh pr merge 5", "eval x && gh pr merge 5",
     "git push -n origin x && gh pr create", "gh pr create -R o/r && gh pr merge 5", "&& gh pr merge 3", "gh pr merge 3 &&",

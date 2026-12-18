@@ -162,9 +162,10 @@ function isPreview(words) {
   return false
 }
 
-// Parts that change the folder, environment or command meaning for later parts of a chain.
-const CONTEXT = new Set(["cd", "pushd", "popd", "export", "unset", "set", "source", ".", "eval", "exec", "alias",
-  "builtin", "command", "declare", "typeset", "local", "readonly"])
+// Only git and gh may run before a delivery: any other command could change PATH, the folder or the environment
+// a later part runs in. gh subcommands that change its own repository, aliases or settings are excluded too.
+const GH_SETUP = new Set(["repo", "alias", "config", "extension"])
+const MAX_ACTIONS = 8
 const isDelivery = (words) => (words[0] === "git" && (words[1] === "push" || (words[1] === "-C" && words[3] === "push"))) ||
   (words[0] === "gh" && words[1] === "pr" && ["create", "merge", "ready"].includes(words[2]))
 
@@ -175,14 +176,12 @@ export function titleActions(command) {
   const actions = []
   for (const part of parts) {
     const words = part.map(word => word.text)
-    if (CONTEXT.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[0])) return null
     if (words[0] === "rtk") words.shift()
-    if (words[0] === "gh" && words[1] === "repo" && words[2] === "set-default") return null
+    if (!["git", "gh"].includes(words[0]) || (words[0] === "gh" && GH_SETUP.has(words[1]))) return null
     // The checkout is read after the whole call: once a delivery ran, a later part must not move HEAD or the branch.
     if (!isDelivery(words)) { if (actions.length) return null; continue }
     const action = deliveryOf(words)
-    if (!action) return null
-    actions.push(action)
+    if (!action || actions.push(action) > MAX_ACTIONS) return null
   }
   return actions.length ? actions : null
 }

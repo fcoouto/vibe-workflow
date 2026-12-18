@@ -31,8 +31,8 @@ An explicit request from the user authorizes one merge either way.
    never evidence of readiness, and one set by anyone else establishes nothing.
 6. **Run delivery commands plainly.** Run `git push`, `gh pr create` and
    `gh pr merge` on their own or joined only by `&&`, with no `;`, `||`, pipes,
-   redirects or `cd`, and nothing after them but other delivery commands, so
-   Title Sync can record them.
+   redirects or `cd`. Before them only other `git` or `gh` commands may run, and
+   after them only other delivery commands, so Title Sync can record them.
 
 ## Readiness
 
