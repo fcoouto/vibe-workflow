@@ -1062,21 +1062,27 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   windows, scores each model by its own lab's OpenRouter entry, breaks ties in favor of the
   model's home plan, and gates exhausted groups until a fresh reading or reset clears the pause.
 - **Orchestrator (`src/orchestrator-endpoint.js`, `scripts/vibe-select.py`).** Started in `index.js`
-  only when `opencode-agy-client` is installed. Listens on `127.0.0.1` with a random port and a
+  lazily, on the first top-level `agy-client` prompt while Smart Router is on, and only when
+  `opencode-agy-client` is installed. It is not started at setup, because OpenCode 2.6.3 returns an
+  empty `ctx.plugin.list()` during plugin setup; after close, no prompt starts it. Listens on `127.0.0.1` with a random port and a
   32-byte random bearer token compared in constant time (`timingSafeEqual` on SHA-256 digests),
   requires `Host: 127.0.0.1:<port>` and `POST` to `/v1/select` or `/v1/rate`, enforces a `65536`-byte
   (`MAX_BYTES`) streaming body limit (413 `too_large`), checks `session_id` and `request` via
   `src/request-check.js`, and refuses unless the session exists, matches `directory`, and runs on
-  `agy-client` (fail closed). Endpoint files live in `<state>/orchestrator/endpoints/<pid>-<hash16>-<nonce16>.json`
+  `agy-client` (fail closed; otherwise `not_agy_session`). A child session, one with a string `parentID`,
+  is refused as `foreign_session` (403), so only top-level sessions reach a handler. The state folder
+  must be a directory this user owns with no group or other write access, or nothing starts. Endpoint files live in `<state>/orchestrator/endpoints/<pid>-<hash16>-<nonce16>.json`
   (mode `0600` inside `0700` user-owned folders); dead PIDs are pruned on start and the instance's
   file is removed on close. The standalone launcher is installed to `<state>/orchestrator/vibe-select`
   (mode `0700`), reads up to `32` endpoint files sorted with nearest working directory first, refuses
   invalid or over-`65536`-byte arguments or missing `OPENCODE_SESSION_ID` locally, forwards over
-  loopback with no redirects or proxies (`90` s timeout), moves on for `401`/`404`/`405`/`421` or
-  `foreign_session`, and caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
+  loopback with no redirects or proxies (`90` s timeout), moves on after a failed connection (no HTTP answer) and for `401`/`404`/`405`/`421` or
+  `foreign_session`; other answers, including `not_agy_session`, are returned as refusals. It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
   (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
   `src/agy-notes.js` adds `routerNote(launcher)` only to top-level `agy-client` sessions while Smart
   Router is on; AGY subagents receive no Smart Router note.
+  No shell allow rule is offered for the launcher: the workspace procedure says OpenCode's default policy
+  already allows shell commands, and a `<launcher path> *` rule would also allow commands chained after it.
 
 ## Claude subscription limits: what is known
 

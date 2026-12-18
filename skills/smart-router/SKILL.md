@@ -11,7 +11,7 @@ The answer is advice. It launches nothing, reserves no quota and grants no spend
 
 ## When to ask
 
-- Ask before each fresh delegation, and wait for the answer, even for a model the user named.
+- Ask before each fresh delegation outside Council, and wait for the answer, even for a model the user named.
 - Resuming a child keeps its model. Do not ask again for it.
 - A re-review resumes the earlier reviewer or makes its own request, rated by its own facts.
 - Pass only models named by the user or required by the active skill (user wins) in `constraints.included_models`, as given, even if a native route is known. Add `provider/` or `#effort` only when specified. Never narrow a name to the native catalog. Exclusions win.

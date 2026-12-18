@@ -67,7 +67,7 @@ function writeAtomic(folder, name, content, mode) {
 function installLauncher(folder, source) {
   const target = join(folder, LAUNCHER_NAME)
   const info = lstatSync(target, { throwIfNoEntry: false })
-  if (info?.isFile() && ownedByUser(info) && (info.mode & 0o777) === 0o700 && readFileSync(target, "utf8") === source) return
+  if (info?.isFile() && ownedByUser(info) && (info.mode & 0o7777) === 0o700 && readFileSync(target, "utf8") === source) return
   writeAtomic(folder, LAUNCHER_NAME, source, 0o700)
 }
 
@@ -119,6 +119,9 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
     if (typeof directory !== "string" || !isAbsolute(directory)) return null
     mkdirSync(stateDir, { recursive: true, mode: 0o700 })
     const base = realpathSync(stateDir)
+    // The state folder itself must be this user's, with no group or other write access; its children are checked below.
+    const baseInfo = lstatSync(base)
+    if (!baseInfo.isDirectory() || !ownedByUser(baseInfo) || (baseInfo.mode & 0o022) !== 0) return null
     const orchestrator = join(base, LAUNCHER_DIR)
     const endpoints = join(orchestrator, "endpoints")
     if (!privateFolder(orchestrator) || !privateFolder(endpoints)) return null

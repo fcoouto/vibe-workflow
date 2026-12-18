@@ -411,7 +411,7 @@ export default {
       try {
         if (topLevel && (await inspectRouter()).state === "on") {
           const started = await ensureEndpoint()
-          if (started) notes.push(routerNote(started.launcher))
+          if (started && !closed) notes.push(routerNote(started.launcher))
         }
       } catch {}
       return notes
@@ -996,21 +996,23 @@ export default {
       Object.assign(rate.properties.model_ref, { minLength: 1, maxLength: 256 })
       return { select, rate }
     })()
-    // The session the endpoint checks: its folder and model provider, or null when the host cannot say.
+    // The session the endpoint checks: its folder and model provider, or null when the host cannot say or the session is
+    // a child (it has a parent), so the endpoint refuses it.
     async function endpointSession(sessionID) {
       try {
         const info = await ctx.session.get({ sessionID })
         const folder = info?.location?.directory
         const providerID = info?.model?.providerID
+        if (typeof info?.parentID === "string") return null
         return typeof folder === "string" && typeof providerID === "string" ? { directory: folder, providerID } : null
       } catch { return null }
     }
     // Started on first need, never at setup: OpenCode lists no plugins until setup has finished, so an earlier check
     // reads none. Concurrent callers share one start; a start that found nothing is not kept, so the next call tries
-    // again. Closing the plugin closes the endpoint, including one that starts after it.
+    // again. Closing the plugin closes the endpoint, including one that starts after it; after close, nothing starts.
     function ensureEndpoint() {
-      if (endpoint) return Promise.resolve(endpoint)
       if (closed) return Promise.resolve(null)
+      if (endpoint) return Promise.resolve(endpoint)
       endpointStart ??= startOnce().then((started) => {
         endpointStart = null
         if (closed) {
@@ -1138,6 +1140,7 @@ export default {
       reminder.clear()
       for (const stop of active) stop()
       endpoint?.close()
+      endpoint = null
     }
   },
 }

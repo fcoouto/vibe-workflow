@@ -19,7 +19,7 @@ before it can merge.
 ```sh
 python3 -B scripts/validate.py
 python3 -B -m unittest discover -s tests -t .
-node --test "tests/**/*.test.js"
+node --test --test-timeout=120000 "tests/**/*.test.js"
 python3 -B scripts/package.py --output dist && python3 -B scripts/validate.py --root dist
 ```
 

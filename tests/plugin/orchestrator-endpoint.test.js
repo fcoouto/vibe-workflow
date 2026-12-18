@@ -196,6 +196,16 @@ test("refuses an unsafe private folder and writes nothing", async (t) => {
   })
 })
 
+test("refuses a state folder that group or other users can write, and writes nothing", async (t) => {
+  const sb = sandbox(t)
+  mkdirSync(sb.stateDir, { mode: 0o700 })
+  chmodSync(sb.stateDir, 0o775)
+  const endpoint = await startEndpoint(options(sb))
+  t.after(() => endpoint?.close())
+  assert.equal(endpoint, null)
+  assert.deepEqual(readdirSync(sb.stateDir), [])
+})
+
 test("accepts a symlinked state folder and resolves it", async (t) => {
   const sb = sandbox(t)
   const real = join(sb.root, "real-state")

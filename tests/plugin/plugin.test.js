@@ -3848,6 +3848,46 @@ test("an AGY child session gets no router note and does not start the endpoint",
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("an AGY child session is refused by the endpoint and its handler does not run", async (t) => {
+  withoutAgyEnv(t)
+  const childAware = (root) => async (input) =>
+    agySession(root, input.sessionID === "ses_child" ? { parentID: "ses_parent" } : {})(input)
+  // The stub leaves a marker when it runs, so a handler that ran is visible on disk.
+  const marking = `import sys
+from pathlib import Path
+Path("invoked").write_text("1")
+sys.stdin.read()
+print(Path("answer.json").read_text())
+`
+  const f = await fixture(marking, listed(info(), otherModel), (root) => orchestrated(root, { session: { get: childAware(root) } }))
+  try {
+    await writeFile(join(f.root, "answer.json"), JSON.stringify(picked))
+    const info = await startedEndpoint(f)
+    const refused = await ask(info, "select", "ses_child", { v: 2, work_kind: "review", task })
+    assert.equal(refused.status, 403)
+    assert.equal(JSON.parse(refused.body).reason, "foreign_session")
+    await assert.rejects(readFile(join(f.root, "invoked")), "the child's select reached the handler")
+    const answered = await ask(info, "select", "ses_test", { v: 2, work_kind: "review", task })
+    assert.equal(answered.status, 200)
+    await readFile(join(f.root, "invoked"))
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a prompt after cleanup writes no router note and starts no endpoint", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  try {
+    await startedEndpoint(f)
+    await f.cleanup()
+    const before = entries.length
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.deepEqual(await listEndpoints(f.root), [], "a prompt after cleanup started an endpoint")
+    const after = entries.slice(before)
+    assert.ok(after.every(([, input]) => !String(input.value ?? "").includes("Smart Router command")), JSON.stringify(after))
+  } finally { await rm(f.root, { recursive: true }) }
+})
+
 test("Smart Router off removes the router note on the next prompt", async (t) => {
   withoutAgyEnv(t)
   const entries = []

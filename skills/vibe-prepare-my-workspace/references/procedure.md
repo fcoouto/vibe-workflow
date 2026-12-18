@@ -63,19 +63,16 @@ OpenCode. Its row prints the plugin line to add. The prepare flow offers it only
 after the user confirms, then adds it at user scope with the step 4 backup. The check
 never edits config.
 
-When `opencode-agy-client` is present (or being added), also offer one optional
-user-scope `permissions` rule so a top-level AGY session can run Smart Router's
-launcher without a prompt each time:
-
-```json
-{ "action": "shell", "resource": "<absolute launcher path> *", "effect": "allow" }
-```
+When `opencode-agy-client` is present (or being added), no permission rule is needed
+for Smart Router's launcher. OpenCode's default policy already allows shell commands,
+so a top-level AGY session runs `vibe-select` without a prompt. With a restrictive shell
+policy, each `vibe-select` call asks. A `<launcher path> *` allow rule is not
+recommended: AGY passes its whole command as one shell resource, so `*` also allows
+commands chained after it (`;`, `&&`, `$(...)`), and as a later rule it can override an
+earlier shell deny. Do not offer one.
 
 The launcher lives at
 `${XDG_STATE_HOME:-~/.local/state}/vibe-workflow/smart-router/orchestrator/vibe-select`.
-Shell resources are raw command text and are not home-expanded, so resolve `~` or
-`$XDG_STATE_HOME` to the absolute path before writing the rule. Offer this rule
-only after the user confirms, added at user scope with the step 4 backup.
 
 Sign-in is separate. In OpenCode, the user runs `/connect` and chooses Google login.
 This check runs outside OpenCode, so it cannot see the sign-in; vibe-workflow's

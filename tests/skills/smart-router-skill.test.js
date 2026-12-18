@@ -16,7 +16,7 @@ test("skill frontmatter matches the registration pattern and names Smart Router'
 
 test("the body names the rules in order", () => {
   const anchors = [
-    "before each fresh delegation",
+    "before each fresh delegation outside Council",
     "Resuming a child keeps its model",
     "Request fields:",
     "`route.model_ref`",
