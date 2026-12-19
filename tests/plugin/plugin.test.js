@@ -10,7 +10,8 @@ import { pathToFileURL } from "node:url"
 import { makeRoutable } from "../../src/routes.js"
 import { NOTICES as AGY_NOTICES } from "../../src/agy-client.js"
 import { DISPATCH_NOTE } from "../../src/dispatch-note.js"
-import { ENTRY_KEY, routerNote } from "../../src/agy-notes.js"
+import { bridgeNote, ENTRY_KEY, routerNote } from "../../src/agy-notes.js"
+import { FRONTEND_CONTEXT } from "../../src/skill-advice.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -1188,6 +1189,9 @@ function feed(reject = []) {
   return out
 }
 const limit = { type: "provider.chatgpt-limit", message: "limit" }
+// The one lifecycle subscription: the rating reminder's finishes and deletions, the AGY move and notes events.
+const LIFECYCLE = ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
+  "session.execution.interrupted", "session.moved", "session.deleted"]
 // The session.step.failed envelope OpenCode 2.2.6 publishes.
 const failed = (error) => ({ id: "evt_1", created: 1795132800000, type: "session.step.failed", durable: true,
   location: { directory: "/project" }, data: { sessionID: "ses_1", assistantMessageID: "msg_1", ...error && { error } } })
@@ -1203,8 +1207,7 @@ print('{"state":"marked"}')
   const stamp = Date.now()
   const real = Date.now
   try {
-    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"],
-      ["session.execution.succeeded", "session.execution.failed", "session.deleted"]])
+    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"], LIFECYCLE])
     Date.now = () => stamp
     events.push(failed(limit))
     for (let i = 0; i < 20 && !(await runs(f.root)).length; i++) await pause(25)
@@ -1319,8 +1322,7 @@ test("a rejected subscription leaves the plugin loaded", async () => {
   const events = feed(["session.step.failed"])
   const f = await fixture(mark, listed(info()), { event: { subscribe: events.subscribe } })
   try {
-    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"],
-      ["session.execution.succeeded", "session.execution.failed", "session.deleted"]])
+    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"], LIFECYCLE])
     assert.ok(f.h.tools.has("smart_router_select"))
     await f.cleanup()
     assert.ok(events.calls.every((opts) => opts.signal.aborted))
@@ -1362,8 +1364,7 @@ test("a Claude weekly-limit failure hands only its reset to the internal probe, 
   const f = await fixture(claudeLog, listed(info()), { event: { subscribe: events.subscribe } })
   try {
     f.h.ctx.session.context = async () => claudeRows
-    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"],
-      ["session.execution.succeeded", "session.execution.failed", "session.deleted"]])
+    assert.deepEqual(events.calls.map((opts) => opts.types), [["session.step.failed"], LIFECYCLE])
     events.push(claudeFailed(f.root))
     for (let i = 0; i < 50 && !(await runs(f.root)).length; i++) await pause(50)
     assert.match((await runs(f.root))[0], /^--state-dir .* --claude-limit$/)
@@ -3887,17 +3888,22 @@ test("a prompt after cleanup writes no router note and starts no endpoint", asyn
   } finally { await rm(f.root, { recursive: true }) }
 })
 
-test("Smart Router off removes the router note on the next prompt", async (t) => {
+test("Smart Router off swaps the router note for the launcher bridge on the next prompt", async (t) => {
   withoutAgyEnv(t)
   const entries = []
   const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
   try {
+    const launcher = join(f.root, "state", "orchestrator", "vibe-select")
     await startedEndpoint(f)
     await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
     assert.ok(entries.at(-1)[1].value.includes("Smart Router command"))
     await preference(f.root, false)
     await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
-    assert.deepEqual(entries.at(-1), ["remove", { sessionID: "ses_top", key: ENTRY_KEY }])
+    const value = entries.at(-1)[1].value
+    assert.equal(entries.at(-1)[0], "put")
+    assert.ok(!value.includes("Smart Router command"), value)
+    assert.ok(value.includes(`${launcher} onboard`), value)
+    assert.ok(value.includes(bridgeNote(launcher, { routerOn: false, onboarded: true })), value)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -4184,5 +4190,201 @@ test("concurrent prompts start one endpoint", async (t) => {
   try {
     await Promise.all([1, 2, 3, 4].map((n) => f.h.hooks.get("prompt")({ sessionID: `ses_${n}`, prompt: { text: "hi" } })))
     assert.equal((await listEndpoints(f.root)).length, 1)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+// --- Task 5: unconditional endpoint start, live policy notes, move cache reset and auto-continue ---
+
+const gitInit = (cwd) => {
+  execFileSync("git", ["init", "-q"], { cwd })
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty",
+    "-m", "base"], { cwd })
+}
+const putsOf = (entries) => entries.filter(([name]) => name === "put")
+
+test("a top-level AGY prompt starts the endpoint with Smart Router off, and gets the bridge note", async (t) => {
+  withoutAgyEnv(t)
+  for (const [name, setup] of [["off", (root) => preference(root, false)],
+    ["unonboarded", (root) => rm(join(root, ".vibe-workflow"), { recursive: true, force: true })]]) {
+    const entries = []
+    const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+    try {
+      await setup(f.root)
+      await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+      await endpointOf(f.root)
+      const launcher = join(f.root, "state", "orchestrator", "vibe-select")
+      const value = putsOf(entries).at(-1)[1].value
+      assert.ok(value.includes(FRONTEND_CONTEXT), `${name}: ${value}`)
+      assert.ok(value.includes(bridgeNote(launcher, { routerOn: false, onboarded: name === "off" })), `${name}: ${value}`)
+      assert.ok(!value.includes("Smart Router command"), `${name}: ${value}`)
+    } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+  }
+})
+
+test("an AGY child prompt with Smart Router off starts nothing and gets no bridge note", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: {
+    get: async (input) => agySession(root, input.sessionID === "ses_child" ? { parentID: "ses_parent" } : {})(input),
+    instructions: noteEntries(entries) } }))
+  try {
+    await preference(f.root, false)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_child", prompt: { text: "hi" } })
+    assert.deepEqual(await listEndpoints(f.root), [], "a child prompt started the endpoint")
+    const value = putsOf(entries).at(-1)[1].value
+    assert.ok(value.includes(FRONTEND_CONTEXT), value)
+    assert.ok(!value.includes(join(f.root, "state")), value)
+    assert.ok(!value.includes("Smart Router"), value)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a top-level AGY prompt reads its session once, and the primary-checkout note reuses that read", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const reads = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: {
+    instructions: noteEntries(entries),
+    get: async (input) => { reads.push(input.sessionID); return agySession(root)(input) },
+  } }))
+  try {
+    gitInit(f.root)
+    await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } },
+      { git_workflow: { enabled: true } }] }))
+    reads.length = 0
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    assert.deepEqual(reads, ["ses_top"])
+    assert.match(putsOf(entries).at(-1)[1].value, /^vibe-workflow: this session is in the primary checkout \(/)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("without opencode-agy-client no endpoint starts, and a top-level AGY session still gets the bridge and workflow notes", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => ({ ...orchestrated(root, { session: { instructions: noteEntries(entries) } }),
+    plugin: { list: async () => [] } }))
+  try {
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.deepEqual(await listEndpoints(f.root), [], "an endpoint started without the AGY client")
+    const value = putsOf(entries).at(-1)[1].value
+    assert.ok(value.includes(FRONTEND_CONTEXT), value)
+    assert.ok(value.includes(bridgeNote(null, { routerOn: false, onboarded: true })), value)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("the onboard and council routes answer a top-level AGY session and refuse child and non-AGY sessions", async (t) => {
+  withoutAgyEnv(t)
+  const sessions = { ses_denied: { permissions: [{ action: "edit", resource: "*", effect: "deny" }] },
+    ses_child: { parentID: "ses_parent" }, ses_openai: { model: { providerID: "openai", id: "gpt-x" } } }
+  const f = await fixture(picking(), listed(info(), otherModel), (root) => orchestrated(root, {
+    permission: { assert: async () => {} },
+    session: { get: async ({ sessionID }) => agySession(root, sessions[sessionID])({ sessionID }) } }))
+  try {
+    gitInit(f.root)
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ state: "checked", seats: [{ provider: "openai", id: "gpt-x",
+      status: "ok", paid_overflow: "blocked" }], admission: false, reservation: false, spend_permit: false }))
+    const info = await startedEndpoint(f)
+    const inspected = await ask(info, "onboard", "ses_test", { v: 1, op: "inspect", feature: "git_workflow" })
+    assert.equal(inspected.status, 200)
+    assert.equal(typeof JSON.parse(inspected.body).state, "string", inspected.body)
+    const preview = await ask(info, "onboard", "ses_test", { v: 1, op: "preview", enabled: false })
+    assert.equal(preview.status, 200)
+    const previewed = JSON.parse(preview.body)
+    assert.equal(previewed.state, "preview")
+    const denied = JSON.parse((await ask(info, "onboard", "ses_denied", { v: 1, op: "apply", enabled: false,
+      expected_snapshot: previewed.snapshot })).body)
+    assert.deepEqual([denied.state, denied.reason], ["blocked", "project_permission_denied"])
+    const saved = await ask(info, "onboard", "ses_test", { v: 1, op: "apply", enabled: false, expected_snapshot: previewed.snapshot })
+    assert.equal(saved.status, 200)
+    assert.notEqual(JSON.parse(saved.body).state, "blocked", saved.body)
+    assert.match(await readFile(join(f.root, ".vibe-workflow", "settings.json"), "utf8"), /"enabled":\s*false/)
+    const seated = await ask(info, "council", "ses_test", { v: 1, seats: [{ seat: "Reviewer", model: "openai/gpt-x", variant: null }] })
+    assert.equal(seated.status, 200)
+    assert.equal(JSON.parse(seated.body).ready, true)
+    for (const [route, body] of [["onboard", { v: 1, op: "preview" }], ["council", { v: 1, seats: [{ seat: "Reviewer",
+      model: "openai/gpt-x", variant: null }] }]]) {
+      for (const sessionID of ["ses_child", "ses_openai"]) {
+        const refused = await ask(info, route, sessionID, body)
+        assert.equal(refused.status, 403, `${route} ${sessionID}`)
+      }
+    }
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("changing the project settings updates the AGY notes on the next prompt", async (t) => {
+  withoutAgyEnv(t)
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  try {
+    gitInit(f.root)
+    await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } },
+      { git_workflow: { enabled: true, agent_merge: true, worktree_cleanup: true } }, { security_review: { enabled: true } },
+      { creative_tim_ui: { enabled: true } }] }))
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    const on = putsOf(entries).at(-1)[1].value
+    assert.ok(on.includes("Merge: merge [READY] PRs whose evidence is current"), on)
+    assert.ok(on.includes("Cleanup: before [READY]"), on)
+    assert.ok(on.includes("Security: run vibe-security-review's ship check"), on)
+    assert.ok(on.includes("vibe-workflow: Load creative-tim-ui before designing"), on)
+    await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } },
+      { git_workflow: { enabled: true, agent_merge: false, worktree_cleanup: false } }, { security_review: { enabled: false } },
+      { creative_tim_ui: { enabled: false } }] }))
+    await f.h.hooks.get("prompt")({ sessionID: "ses_top", prompt: { text: "hi" } })
+    const off = putsOf(entries).at(-1)[1].value
+    assert.ok(off.includes("Merge off. Stop at [READY]"), off)
+    assert.ok(off.includes("Cleanup off. Keep the worktree after merge."), off)
+    assert.ok(!off.includes("Security: run vibe-security-review's ship check"), off)
+    assert.ok(!off.includes("vibe-workflow: Load creative-tim-ui before designing"), off)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("session.moved clears the note cache, so the primary checkout's note is written again on return", async (t) => {
+  withoutAgyEnv(t)
+  const events = feed()
+  const entries = []
+  let where = ""
+  const f = await fixture(echo, listed(info()), (root) => {
+    where = root
+    return orchestrated(root, { event: { subscribe: events.subscribe }, session: { instructions: noteEntries(entries),
+      get: async ({ sessionID }) => agySession(root, { location: { directory: where } })({ sessionID }) } })
+  })
+  try {
+    gitInit(f.root)
+    await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } },
+      { git_workflow: { enabled: true } }] }))
+    const primaryNotes = () => putsOf(entries).filter(([, input]) => input.value.includes("this session is in the primary checkout")).length
+    await f.h.hooks.get("prompt")({ sessionID: "ses_moved", prompt: { text: "hi" } })
+    assert.equal(primaryNotes(), 1)
+    const worktree = join(f.root, "wt")
+    await mkdir(worktree)
+    where = worktree
+    events.push({ type: "session.moved", data: { sessionID: "ses_moved", location: { directory: worktree } } })
+    await pause(50)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_moved", prompt: { text: "hi" } })
+    where = f.root
+    events.push({ type: "session.moved", data: { sessionID: "ses_moved", location: { directory: f.root } } })
+    await pause(50)
+    await f.h.hooks.get("prompt")({ sessionID: "ses_moved", prompt: { text: "hi" } })
+    assert.equal(primaryNotes(), 2)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a session moved here after its session move turn gets one auto-continue on this copy", async (t) => {
+  withoutAgyEnv(t)
+  const events = feed()
+  const sent = []
+  const turn = [{ type: "user", id: "msg_user" }, { type: "assistant", id: "msg_move", model: { providerID: "agy-client", id: "gemini-4-neon" },
+    parts: [{ type: "tool", id: "prt_move", name: "session move", executed: true, state: { status: "completed" } }] }]
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { event: { subscribe: events.subscribe },
+    session: { get: agySession(root), context: async () => turn, synthetic: async (input) => { sent.push(input) } } }))
+  try {
+    events.push({ type: "session.moved", data: { sessionID: "ses_auto", location: { directory: f.root } } })
+    events.push({ type: "session.moved", data: { sessionID: "ses_elsewhere", location: { directory: join(f.root, "elsewhere") } } })
+    for (let i = 0; i < 100 && sent.length < 1; i += 1) await pause(20)
+    events.push({ type: "session.execution.succeeded", data: { sessionID: "ses_auto" } })
+    await pause(400)
+    assert.equal(sent.length, 1, JSON.stringify(sent))
+    assert.deepEqual(sent[0], { sessionID: "ses_auto", text: `[Session moved to ${f.root}. Continue from where you left off.]`,
+      description: "vibe-workflow session move continue", delivery: "queue", resume: true })
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

@@ -12,7 +12,7 @@ import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
-import { CREATIVE_TIM_FOUNDATION, noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
+import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
 import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
@@ -20,7 +20,8 @@ import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createAgyLimitHandler } from "./src/agy-limit-events.js"
-import { createAgyNotes, routerNote } from "./src/agy-notes.js"
+import { agyWorkflowNotes, bridgeNote, createAgyNotes } from "./src/agy-notes.js"
+import { createAgySessionMove } from "./src/agy-session-move.js"
 import { startEndpoint } from "./src/orchestrator-endpoint.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
@@ -394,26 +395,26 @@ export default {
       .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
       .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
         voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
-    // Notes for agy-client sessions: the primary-checkout note (editNote, defined below) when the session may edit, and
-    // the Creative Tim foundation when it is on. Both are read only when a prompt arrives, after setup defines them.
-    // The orchestrator endpoint, once it has started: null until then, and when it cannot start at all.
+    // Notes for agy-client sessions, read on each prompt after setup defines the readers below. Every read has its own
+    // guard, so one that fails leaves the others. Only a top-level prompt starts the orchestrator endpoint. Its
+    // launcher is null until the endpoint has started, and when it cannot start at all.
     let endpoint = null
     let endpointStart = null
-    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel }) => {
-      const notes = []
-      if (canEdit) {
-        const note = await editNote.note(sessionID)
-        if (note) notes.push(note)
-      }
-      try { if (await creativeTimOn()) notes.push(CREATIVE_TIM_FOUNDATION) } catch {}
-      // Top-level sessions only, and only while Smart Router is on; subagents never see the launcher, and only a
-      // top-level prompt starts the endpoint.
-      try {
-        if (topLevel && (await inspectRouter()).state === "on") {
-          const started = await ensureEndpoint()
-          if (started && !closed) notes.push(routerNote(started.launcher))
-        }
-      } catch {}
+    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel, directory: sessionDir, parentID }) => {
+      const [editText, router, gitState, isOnboarded, hasShipCheck, hasCreativeTim, started] = await Promise.all([
+        canEdit ? editNote.note(sessionID, sessionDir ? { directory: sessionDir, parentID } : undefined).catch(() => null) : null,
+        inspectRouter().catch(() => ({ state: "blocked" })),
+        gitWorkflow.inspect().catch(() => null),
+        onboarded().catch(() => false),
+        shipCheck().catch(() => false),
+        creativeTimOn().catch(() => false),
+        topLevel ? ensureEndpoint().catch(() => null) : null,
+      ])
+      const notes = editText ? [editText] : []
+      notes.push(...agyWorkflowNotes({ topLevel, onboarded: isOnboarded, gitWorkflow: gitState, shipCheck: hasShipCheck,
+        creativeTim: hasCreativeTim }))
+      // The launcher line is for top-level sessions only; the Smart Router command appears only while Smart Router is on.
+      if (topLevel) notes.push(bridgeNote(started?.launcher ?? null, { routerOn: router.state === "on" && !closed, onboarded: isOnboarded }))
       return notes
     } })
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
@@ -691,15 +692,21 @@ export default {
         } catch {}
       })
     } catch {}
+    // The AGY session-move resume. Declared before the subscription below, so an event that arrives at once finds it.
+    const agyMove = createAgySessionMove(ctx, { refreshNotes: (id) => agyNotes.refresh(id), started: serverStart() })
     if (ctx.event?.subscribe) (async () => {
       for await (const event of await ctx.event.subscribe({
-        types: ["session.execution.succeeded", "session.execution.failed", "session.deleted"], signal: subscription.signal,
+        types: ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
+          "session.execution.interrupted", "session.moved", "session.deleted"], signal: subscription.signal,
       })) {
         // Each event is read on its own: one the host garbles must not end the stream for later finishes.
+        try { agyMove.onEvent(event) } catch {}
         try {
           const sessionID = event?.data?.sessionID
           if (typeof sessionID !== "string") continue
           if (event.type === "session.deleted") forgetSession(sessionID)
+          // A moved session's notes are written again on its next prompt, in whichever copy it now sits.
+          else if (event.type === "session.moved") agyNotes.forget(sessionID)
           else if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed") {
             reminder.finished(sessionID)
           }
@@ -931,7 +938,7 @@ export default {
     const advice = await registerAdvice(ctx, { settings: () => gitWorkflow.inspect(), onboarded, primary, shipCheck, creativeTimOn,
       sweep: createSweep({ primary, busy: busyDirectories(ctx, serverStart()) }) })
     const titles = await registerSessionTitles(ctx, { settings: createTitleSettings(directory, sessionTitles), gitWorkflow })
-    await registerOnboarding(ctx, { smart_router: { ...savingRouter, inspect: inspectRouter,
+    const onboarding = await registerOnboarding(ctx, { smart_router: { ...savingRouter, inspect: inspectRouter,
       // A preview reports the saved state as previous_enabled; false means the router was off when it was read.
       async preview(...args) {
         const result = await savingRouter.preview(...args)
@@ -961,7 +968,7 @@ export default {
     await registerSkill(ctx, "vibe-prepare-my-workspace")
     await registerFrontendSkillGuidance(ctx)
     await registerSkill(ctx, "vibe-pull-requests")
-    await registerCouncil(ctx, { roster: createRoster({ models, routable, agyAvailable,
+    const council = await registerCouncil(ctx, { roster: createRoster({ models, routable, agyAvailable,
       check: async (entries, signal) => {
         await googleLimit.settle(signal)
         return runRouter({ v: 1, models: entries }, { directory, stateDir: state, signal, operation: "council" })
@@ -994,7 +1001,7 @@ export default {
       const rate = structuredClone(feedbackInput)
       Object.assign(rate.properties.pick_id, { minLength: 1, maxLength: 256 })
       Object.assign(rate.properties.model_ref, { minLength: 1, maxLength: 256 })
-      return { select, rate }
+      return { select, rate, onboard: structuredClone(onboarding.input), council: structuredClone(council.input) }
     })()
     // The session the endpoint checks: its folder and model provider, or null when the host cannot say or the session is
     // a child (it has a parent), so the endpoint refuses it.
@@ -1033,7 +1040,8 @@ export default {
         if (closed) return null
         return await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,
           session: endpointSession,
-          handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer } })
+          handlers: { select: (request, context) => selectAnswer(request, context, { pending: true }), rate: feedbackAnswer,
+            onboard: (request, context) => onboarding.answer(request, { ...context, fromEndpoint: true }), council: council.answer } })
       } catch {
         return null
       }
@@ -1139,6 +1147,7 @@ export default {
       picks.clear()
       reminder.clear()
       agyNotes.close()
+      agyMove.close()
       for (const stop of active) stop()
       endpoint?.close()
       endpoint = null
