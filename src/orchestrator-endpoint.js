@@ -13,7 +13,8 @@ const LAUNCHER_NAME = "vibe-select"
 const ENDPOINT_FILE = /^(\d+)-[0-9a-f]{16}-[0-9a-f]{16}\.json$/
 const SESSION_ID = /^ses[A-Za-z0-9_]{1,253}$/
 const MAX_BYTES = 65536
-const ROUTES = new Map([["/v1/select", "select"], ["/v1/rate", "rate"]])
+const ROUTES = new Map([["/v1/select", "select"], ["/v1/rate", "rate"], ["/v1/onboard", "onboard"],
+  ["/v1/council", "council"]])
 const FAILED = JSON.stringify({ state: "failed" })
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)

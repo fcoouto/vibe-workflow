@@ -1,9 +1,10 @@
 #!/usr/bin/env -S python3 -I -B
 """Forward one vibe-select call to the OpenCode instance that owns the session.
 
-Usage: vibe-select '<json>' selects; vibe-select rate '<json>' rates. Prints one JSON object
-and a newline. Exit 0 on a 200 answer, 2 on a bad argument or session (including a session no
-endpoint accepts, `foreign_session`), 1 on any other answer (including no usable endpoint).
+Usage: vibe-select '<json>' selects; vibe-select rate '<json>' rates; vibe-select council '<json>'
+convenes the council; vibe-select onboard '<json>' runs onboarding. Prints one JSON object and a newline.
+Exit 0 on a 200 answer, 2 on a bad argument or session (including a session no endpoint accepts,
+`foreign_session`), 1 on any other answer (including no usable endpoint and a timed-out answer).
 Endpoint files sit in `endpoints` beside this script; the script reads them and nothing else.
 """
 import http.client
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -21,6 +23,11 @@ MAX_ENDPOINTS = 32
 # Endpoint files read at most, live or not, so a pile of stale files cannot stall the launcher.
 MAX_FILES = 1024
 TIMEOUT_SECONDS = 90
+# Onboarding waits on a person reviewing an edit, so it gets longer than a model call.
+ONBOARD_TIMEOUT_SECONDS = 300
+SUBCOMMANDS = frozenset({"rate", "council", "onboard"})
+# Returned by forward when an endpoint stalled: stop the search, since a stalled answer is not a missing one.
+TIMED_OUT = "timeout"
 TOKEN = re.compile(r"[0-9a-f]{64}")
 # Answers that mean this instance does not hold the session or the token: try the next endpoint.
 MOVE_ON = {401, 404, 405, 421}
@@ -117,17 +124,23 @@ def read_limited(stream):
     return data
 
 
-def forward(path, body, port, token):
-    """(status, body bytes) for an answer, or None when no HTTP answer came back."""
+def forward(path, body, port, token, timeout=TIMEOUT_SECONDS):
+    """(status, body bytes) for an answer, TIMED_OUT when the endpoint stalled, or None when no HTTP answer came back."""
     request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/{path}", data=body, method="POST", headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     try:
-        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.status, read_limited(response)
     except urllib.error.HTTPError as error:
         with error:
             return error.code, read_limited(error)
+    except (TimeoutError, socket.timeout):  # a read past the limit; caught before OSError, which it subclasses
+        return TIMED_OUT
+    except urllib.error.URLError as error:  # a connect or send past the limit arrives wrapped in URLError
+        if isinstance(error.reason, (TimeoutError, socket.timeout)):
+            return TIMED_OUT
+        return None
     except (OSError, http.client.HTTPException):
         return None
 
@@ -151,10 +164,11 @@ def judge(status, raw):
 def main(argv):
     if len(argv) == 1:
         path, raw = "select", argv[0]
-    elif len(argv) == 2 and argv[0] == "rate":
-        path, raw = "rate", argv[1]
+    elif len(argv) == 2 and argv[0] in SUBCOMMANDS:
+        path, raw = argv
     else:
         return refuse("invalid_request", 2)
+    timeout = ONBOARD_TIMEOUT_SECONDS if path == "onboard" else TIMEOUT_SECONDS
     if len(os.fsencode(raw)) > MAX_BYTES:
         return refuse("invalid_request", 2)
     request = parse_object(raw)
@@ -170,9 +184,11 @@ def main(argv):
         return refuse("invalid_request", 2)
     refused_session = False
     for port, token, _ in candidates():
-        result = forward(path, body, port, token)
+        result = forward(path, body, port, token, timeout)
         if result is None:
             continue
+        if result == TIMED_OUT:
+            return emit({"state": "failed", "reason": "timeout"}, 1)
         refused_session = refused_session or foreign(*result)
         verdict = judge(*result)
         if verdict is not None:

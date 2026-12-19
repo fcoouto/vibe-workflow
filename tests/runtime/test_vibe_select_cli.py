@@ -1,6 +1,9 @@
 """The vibe-select launcher forwards one call to the endpoint that owns the session and prints one JSON line."""
+import contextlib
 import hashlib
 import http.server
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +13,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+from unittest import mock
 import unittest
+import urllib.error
+import urllib.request
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "scripts" / "vibe-select.py"
 MAX_BYTES = 65536
@@ -22,6 +28,14 @@ def closed_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def load_launcher():
+    """The launcher as a module, so a test can call forward and main in-process."""
+    spec = importlib.util.spec_from_file_location("vibe_select", LAUNCHER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Endpoint:
@@ -140,10 +154,72 @@ class VibeSelectTest(unittest.TestCase):
         self.assertEqual(path, "/v1/rate")
         self.assertEqual(json.loads(body), {"session_id": "ses_test", "request": {"ratings": []}})
 
+    def test_onboard_and_council_use_their_paths_and_timeouts(self):
+        server = self.serve()
+        self.publish(server.port, order=0)
+        request = {"v": 2, "label": "café"}
+        for command in ("onboard", "council"):
+            with self.subTest(command=command):
+                run = self.run_launcher(command, json.dumps(request))
+                self.assertEqual((run.returncode, self.answer(run)), (0, {"ok": True}))
+        self.assertEqual([path for path, _, _ in server.requests], ["/v1/onboard", "/v1/council"])
+        expected = json.dumps({"session_id": "ses_test", "request": request}, separators=(",", ":"),
+                              ensure_ascii=False).encode()
+        self.assertEqual([body for _, _, body in server.requests], [expected, expected])
+        launcher = load_launcher()
+        self.assertEqual((launcher.ONBOARD_TIMEOUT_SECONDS, launcher.TIMEOUT_SECONDS), (300, 90))
+        launcher.FOLDER = self.endpoints
+        seen = []
+
+        def record(path, body, port, token, timeout=None):
+            seen.append((path, timeout))
+            return 200, b'{"ok":true}'
+
+        with mock.patch.object(launcher, "forward", record), mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_test"}):
+            for argv in (["{}"], ["rate", "{}"], ["council", "{}"], ["onboard", "{}"]):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(launcher.main(argv), 0, argv)
+        self.assertEqual(seen, [("select", 90), ("rate", 90), ("council", 90), ("onboard", 300)])
+
+    def test_timeout_stops_search_and_reports_timeout(self):
+        # A stalled endpoint would hold the launcher for its full 90 s in a subprocess, so the timeout path runs in-process.
+        launcher = load_launcher()
+        launcher.FOLDER = self.endpoints
+        stalled = socket.socket()
+        self.addCleanup(stalled.close)
+        stalled.bind(("127.0.0.1", 0))
+        stalled.listen(1)  # accepts the connection into the backlog and never answers
+        stalled_port = stalled.getsockname()[1]
+        second = self.serve(body=b'{"second":true}')
+        self.publish(stalled_port, 0)
+        self.publish(second.port, 1)
+        self.assertEqual(launcher.forward("select", b"{}", stalled_port, TOKEN, timeout=0.2), "timeout")
+
+        real_build_opener = urllib.request.build_opener
+
+        class Refuses:
+            """Opens like the real opener, except the stalled endpoint times out before any answer."""
+
+            def __init__(self, opener):
+                self.opener = opener
+
+            def open(self, request, timeout=None):
+                if request.full_url.startswith(f"http://127.0.0.1:{stalled_port}/"):
+                    raise urllib.error.URLError(TimeoutError("timed out"))
+                return self.opener.open(request, timeout=timeout)
+
+        with mock.patch("urllib.request.build_opener", lambda *handlers: Refuses(real_build_opener(*handlers))), \
+                mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_test"}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertEqual((code, json.loads(out.getvalue())), (1, {"state": "failed", "reason": "timeout"}))
+        self.assertEqual(second.requests, [])
+
     def test_bad_argv_is_refused_without_a_request(self):
         server = self.serve()
         self.publish(server.port, order=0)
-        for args in [(), ("rate",), ("{}", "extra"), ("rate", "{}", "extra")]:
+        for args in [(), ("rate",), ("{}", "extra"), ("rate", "{}", "extra"), ("onboard",), ("council",),
+                     ("unknown", "{}")]:
             with self.subTest(args=args):
                 run = self.run_launcher(*args)
                 self.assertEqual((run.returncode, self.answer(run)),

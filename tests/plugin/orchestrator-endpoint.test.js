@@ -20,7 +20,7 @@ const SESSION = "ses_test123"
 const MAX_BYTES = 65536
 const ENDPOINT_NAME = /^\d+-[0-9a-f]{16}-[0-9a-f]{16}\.json$/
 const SCHEMA = { type: "object", additionalProperties: false, required: ["v"], properties: { v: { type: "integer", const: 2 } } }
-const SCHEMAS = { select: SCHEMA, rate: SCHEMA }
+const SCHEMAS = { select: SCHEMA, rate: SCHEMA, onboard: SCHEMA, council: SCHEMA }
 const REFUSED = (reason) => JSON.stringify({ state: "refused", reason })
 const FAILED = JSON.stringify({ state: "failed" })
 const valid = (extra = {}) => JSON.stringify({ session_id: SESSION, request: { v: 2 }, ...extra })
@@ -42,7 +42,7 @@ function echo(calls) {
     calls.push({ name, request, sessionID })
     return JSON.stringify({ answer: name, request, sessionID, aborted: signal.aborted })
   }
-  return { select: handler("select"), rate: handler("rate") }
+  return { select: handler("select"), rate: handler("rate"), onboard: handler("onboard"), council: handler("council") }
 }
 
 function options(sb, extra = {}) {
@@ -312,6 +312,27 @@ test("a valid select or rate reaches its handler with the parsed request and the
   assert.deepEqual(calls.map((call) => call.name), ["select", "rate"])
 })
 
+test("onboard and council validate, check the session and reach their own handlers", async (t) => {
+  const sb = sandbox(t)
+  const { calls, port, token } = await serve(t, sb)
+  for (const path of ["/v1/onboard", "/v1/council"]) {
+    const ok = await send(port, path, { token, body: valid() })
+    assert.equal(ok.status, 200, path)
+    assert.deepEqual(JSON.parse(ok.text), { answer: path.slice(4), request: { v: 2 }, sessionID: SESSION, aborted: false })
+    const bad = await send(port, path, { token, body: valid({ request: { v: 3 } }) })
+    assert.equal(bad.status, 400, path)
+    assert.equal(bad.text, REFUSED("invalid_request"), path)
+    const wrongHost = await send(port, path, { token, body: valid(), host: "localhost:1" })
+    assert.equal(wrongHost.status, 421, path)
+    const noToken = await send(port, path, { body: valid() })
+    assert.equal(noToken.status, 401, path)
+    const foreign = await send(port, path, { token, body: valid({ session_id: "ses_unknown" }) })
+    assert.equal(foreign.status, 403, path)
+    assert.equal(foreign.text, REFUSED("foreign_session"), path)
+  }
+  assert.deepEqual(calls.map((call) => call.name), ["onboard", "council"])
+})
+
 test("a handler that throws or returns no text answers 500 failed", async (t) => {
   const sb = sandbox(t)
   const { port, token } = await serve(t, sb, { handlers: {
@@ -462,4 +483,17 @@ test("the real launcher reaches the installed endpoint for select and rate", asy
     { cwd: sb.directory, env, timeout: 30000 })
   assert.deepEqual(JSON.parse(rate.stdout), { answer: "rate", request: { v: 2 }, sessionID: SESSION, aborted: false })
   assert.deepEqual(calls.map((call) => call.name), ["select", "rate"])
+})
+
+test("the real launcher reaches the installed endpoint for onboard and council", async (t) => {
+  const sb = sandbox(t)
+  const { endpoint, calls } = await serve(t, sb)
+  const env = { PATH: process.env.PATH, OPENCODE_SESSION_ID: SESSION }
+  const onboard = await execFileAsync(endpoint.launcher, ["onboard", JSON.stringify({ v: 2 })],
+    { cwd: sb.directory, env, timeout: 30000 })
+  assert.deepEqual(JSON.parse(onboard.stdout), { answer: "onboard", request: { v: 2 }, sessionID: SESSION, aborted: false })
+  const council = await execFileAsync(endpoint.launcher, ["council", JSON.stringify({ v: 2 })],
+    { cwd: sb.directory, env, timeout: 30000 })
+  assert.deepEqual(JSON.parse(council.stdout), { answer: "council", request: { v: 2 }, sessionID: SESSION, aborted: false })
+  assert.deepEqual(calls.map((call) => call.name), ["onboard", "council"])
 })
