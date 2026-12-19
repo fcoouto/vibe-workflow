@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs"
-import { isAbsolute } from "node:path"
+import { homedir } from "node:os"
+import { isAbsolute, join, resolve } from "node:path"
 import { PROVIDER } from "./agy-client.js"
 import { isRunning, serverStart } from "./session-titles.js"
 
@@ -9,6 +10,7 @@ export const RETRY_MS = 500
 export const MAX_MOVES_PER_USER = 2
 
 const MOVE_TOOL = "session move"
+const CONTROL = /[\u0000-\u001f\u007f]/
 const FAILED = new Set(["session.execution.failed", "session.execution.interrupted", "session.deleted"])
 const LIMITS = { moves: 128, claims: 256, generations: 256 }
 // Shared by every location copy in the process, so a move and its claim are seen once across copies.
@@ -34,21 +36,41 @@ function rowsOf(raw) {
   return Array.isArray(list) ? list : null
 }
 
-// The turn that ends the list: its rows after the last user or synthetic row, skipping location-switched and idle rows
-// wherever they sit in the turn. Null unless every other row is an assistant row on the AGY provider.
-function turnOf(list) {
-  const rows = []
+// The turn that ends the list: its assistant rows after the last user or synthetic row, each with the folder it ran in.
+// A location-switched row names the folder of the rows before it. An idle row keeps the turn only when it completed.
+// Null unless every other row is an assistant row on the AGY provider with no error.
+function turnOf(list, here) {
+  const entries = []
+  let folder = here
   for (let i = list.length - 1; i >= 0 && list[i]?.type !== "user" && list[i]?.type !== "synthetic"; i--) {
-    if (list[i]?.type !== "location-switched" && list[i]?.type !== "idle") rows.push(list[i])
+    const row = list[i]
+    if (row?.type === "location-switched") {
+      const from = row.previous?.location?.directory
+      if (typeof from === "string" && isAbsolute(from)) folder = from
+    } else if (row?.type === "idle") {
+      if (row.outcome !== undefined && row.outcome !== "completed") return null
+    } else if (row?.type === "assistant" && row.model?.providerID === PROVIDER && row.error === undefined) {
+      entries.push({ row, folder })
+    } else return null
   }
-  if (rows.length === 0 || !rows.every((row) => row?.type === "assistant" && row.model?.providerID === PROVIDER)) return null
-  return rows.reverse()
+  return entries.length === 0 ? null : entries.reverse()
 }
 
+// The turn's completed `executed: true` session move call whose target is `here`. A relative target resolves against
+// the folder its row ran in, and a leading ~ expands to the home folder. Any other target matches nothing.
 // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
-function movePartOf(rows) {
-  return rows.flatMap((row) => Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : [])
-    .find((part) => part?.type === "tool" && part.name === MOVE_TOOL && part.executed === true && part.state?.status === "completed")
+function movePartOf(entries, here) {
+  for (const { row, folder } of entries) {
+    const parts = Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []
+    for (const part of parts) {
+      if (part?.type !== "tool" || part.name !== MOVE_TOOL || part.executed !== true || part.state?.status !== "completed") continue
+      const dir = part.state?.input?.directory
+      if (typeof dir !== "string" || dir.trim() === "") continue
+      const expanded = dir === "~" ? homedir() : dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir
+      if (canonical(resolve(folder, expanded)) === here) return part
+    }
+  }
+  return undefined
 }
 
 // One copy's resume logic. A move's resume runs on the destination copy only, once per turn (claimed in `shared`).
@@ -94,7 +116,8 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
 
   // One resume attempt. Each await is followed by live(), so a started, failed, deleted or closed session stops it.
   async function resume(sessionID) {
-    if (closed || here === null || typeof ctx.session?.synthetic !== "function" || typeof ctx.session?.context !== "function") return
+    if (closed || here === null || CONTROL.test(here) || typeof ctx.session?.synthetic !== "function"
+      || typeof ctx.session?.context !== "function") return
     const gen = generations.get(sessionID) ?? 0
     const live = () => !closed && (generations.get(sessionID) ?? 0) === gen
     const read = () => bounded(sessionID, Promise.all([ctx.session.get({ sessionID }), ctx.session.context({ sessionID })]))
@@ -103,11 +126,11 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
     if (!live()) return
     const list = rowsOf(raw)
     if (typeof info?.parentID === "string" || info?.model?.providerID !== PROVIDER || canonical(info?.location?.directory) !== here
-      || isRunning(info?.time, started) || !list) return
-    const rows = turnOf(list)
-    const lastAssistant = rows?.at(-1)
-    if (!rows || typeof lastAssistant?.id !== "string" || lastAssistant.id === "") return
-    const part = movePartOf(rows)
+      || info?.outcome === "failed" || info?.outcome === "interrupted" || isRunning(info?.time, started) || !list) return
+    const entries = turnOf(list, here)
+    const lastAssistant = entries?.at(-1)?.row
+    if (!entries || typeof lastAssistant?.id !== "string" || lastAssistant.id === "") return
+    const part = movePartOf(entries, here)
     if (!part) return
     const lastUser = list.findLastIndex((row) => row?.type === "user")
     const resumes = list.slice(lastUser + 1).filter((row) => row?.type === "synthetic" && row?.description === DESCRIPTION).length
@@ -122,11 +145,12 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
     await pause(sessionID, settleMs)
     if (!live()) return
     try { await refreshNotes(sessionID) } catch {}
-    // Re-reads the session: still idle and here, with no row added after the turn's last assistant row.
+    // Re-reads the session: still idle, here, on AGY and not failed, with no row added after the turn's last assistant row.
     const confirm = async () => {
       const [fresh, next] = await read()
       const nextList = rowsOf(next)
-      if (!live() || !nextList || isRunning(fresh?.time, started) || canonical(fresh?.location?.directory) !== here) return false
+      if (!live() || !nextList || isRunning(fresh?.time, started) || canonical(fresh?.location?.directory) !== here
+        || fresh?.model?.providerID !== PROVIDER || fresh?.outcome === "failed" || fresh?.outcome === "interrupted") return false
       const at = nextList.findIndex((row) => row?.id === lastAssistant.id)
       return at !== -1 && !nextList.slice(at + 1).some((row) => row?.type === "user" || row?.type === "synthetic" || row?.type === "assistant")
     }
@@ -136,11 +160,12 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
       sessionID, text: `[Session moved to ${here}. Continue from where you left off.]`,
       description: DESCRIPTION, delivery: "queue", resume: true,
     })
-    try { await send(); return } catch {}
+    // A sent resume ends this move: a later turn in the same window then finds nothing to look up.
+    try { await send(); shared.recentMoves.delete(sessionID); return } catch {}
     if (!live()) return
     await pause(sessionID, retryMs)
     if (!live() || !(await confirm())) return
-    try { await send() } catch {}
+    try { await send(); shared.recentMoves.delete(sessionID) } catch {}
   }
 
   const schedule = (sessionID) => { resume(sessionID).catch(() => {}) }

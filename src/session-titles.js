@@ -716,7 +716,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       let folder = here
       for (let i = turn.length - 1; i >= 0; i--) {
         const from = turn[i]?.type === "location-switched" ? turn[i].previous?.location?.directory : undefined
-        if (typeof from === "string") folder = from
+        if (typeof from === "string" && isAbsolute(from)) folder = from
         folders[i] = folder
       }
       for (let i = 0; i < turn.length; i++) {
@@ -748,7 +748,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const input = part.state.input, command = input.command
     const legacy = classify(command).some(({ kind }) => RECORDING.has(kind))
     const result = shellResult(part), dir = input.workdir ?? input.cwd ?? folder
-    const actions = (result !== null && typeof dir === "string" && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
+    const actions = (result !== null && typeof dir === "string" && dir && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
       titleActions(command)) || []
     for (const action of actions) {
       action.cwd = resolve(folder, dir, action.dir ?? ".")

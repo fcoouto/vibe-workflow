@@ -4373,10 +4373,11 @@ test("a session moved here after its session move turn gets one auto-continue on
   withoutAgyEnv(t)
   const events = feed()
   const sent = []
-  const turn = [{ type: "user", id: "msg_user" }, { type: "assistant", id: "msg_move", model: { providerID: "agy-client", id: "gemini-4-neon" },
-    parts: [{ type: "tool", id: "prt_move", name: "session move", executed: true, state: { status: "completed" } }] }]
+  // The move call names this copy's folder, as the host records it.
+  const turn = (root) => [{ type: "user", id: "msg_user" }, { type: "assistant", id: "msg_move", model: { providerID: "agy-client", id: "gemini-4-neon" },
+    parts: [{ type: "tool", id: "prt_move", name: "session move", executed: true, state: { status: "completed", input: { directory: root } } }] }]
   const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { event: { subscribe: events.subscribe },
-    session: { get: agySession(root), context: async () => turn, synthetic: async (input) => { sent.push(input) } } }))
+    session: { get: agySession(root), context: async () => turn(root), synthetic: async (input) => { sent.push(input) } } }))
   try {
     events.push({ type: "session.moved", data: { sessionID: "ses_auto", location: { directory: f.root } } })
     events.push({ type: "session.moved", data: { sessionID: "ses_elsewhere", location: { directory: join(f.root, "elsewhere") } } })
@@ -4386,5 +4387,73 @@ test("a session moved here after its session move turn gets one auto-continue on
     assert.equal(sent.length, 1, JSON.stringify(sent))
     assert.deepEqual(sent[0], { sessionID: "ses_auto", text: `[Session moved to ${f.root}. Continue from where you left off.]`,
       description: "vibe-workflow session move continue", delivery: "queue", resume: true })
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+// A one-shot latch: `promise` resolves once `open()` runs.
+function latch() {
+  let open
+  const promise = new Promise((resolve) => { open = resolve })
+  return { promise, open }
+}
+
+test("a session move that lands during setup keeps the notes its early refresh writes, before the resume turn", async (t) => {
+  withoutAgyEnv(t)
+  const events = feed()
+  const timeline = []
+  const reached = latch()
+  const release = latch()
+  let held = true
+  let root = ""
+  const turn = (dir) => [{ type: "user", id: "msg_user" }, { type: "assistant", id: "msg_move", model: { providerID: "agy-client", id: "gemini-4-neon" },
+    parts: [{ type: "tool", id: "prt_move", name: "session move", executed: true, state: { status: "completed", input: { directory: dir } } }] }]
+  // Holds the first tool registration: it runs after the move subscription and before the git and notes readers exist.
+  const opening = fixture(echo, listed(info()), (dir) => {
+    root = dir
+    return orchestrated(dir, { event: { subscribe: events.subscribe },
+      session: { instructions: noteEntries(timeline), get: agySession(dir), context: async () => turn(dir),
+        synthetic: async (input) => { timeline.push(["synthetic", input]) } },
+      tool: { transform: async (callback) => {
+        if (held) { held = false; reached.open(); await release.promise }
+        callback({ add: () => {} })
+      } } })
+  })
+  // Bounded generously: fixture() copies and imports the plugin before setup runs, which can be slow under a parallel run.
+  const reachedInTime = await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 30000, false)
+    reached.promise.then(() => { clearTimeout(timer); resolve(true) })
+  })
+  assert.ok(reachedInTime, "setup reached the held registration")
+  events.push({ type: "session.moved", data: { sessionID: "ses_setup", location: { directory: root } } })
+  events.push({ type: "session.execution.succeeded", data: { sessionID: "ses_setup" } })
+  // Longer than the settle window, so the resume's notes refresh runs while setup is still held.
+  await pause(400)
+  release.open()
+  const f = await opening
+  try {
+    for (let i = 0; i < 100 && !timeline.some(([name]) => name === "synthetic"); i += 1) await pause(20)
+    const at = timeline.findIndex(([name]) => name === "synthetic")
+    assert.notEqual(at, -1, JSON.stringify(timeline))
+    const before = timeline.slice(0, at)
+    assert.ok(before.some(([name, input]) => name === "put" && input.value.includes(FRONTEND_CONTEXT)), JSON.stringify(before))
+    assert.ok(!before.some(([name]) => name === "remove"), "the early refresh wiped the notes")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a prompt reads its session once when the session reports no location", async (t) => {
+  withoutAgyEnv(t)
+  const gets = []
+  const entries = []
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: {
+    instructions: noteEntries(entries),
+    get: async ({ sessionID }) => { gets.push(sessionID); return { id: sessionID, agent: "build", model: AGY_MODEL } },
+  } }))
+  try {
+    gitInit(f.root)
+    await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } }, { git_workflow: { enabled: true } }] }))
+    gets.length = 0
+    await f.h.hooks.get("prompt")({ sessionID: "ses_nolocation", prompt: { text: "hi" } })
+    assert.equal(putsOf(entries).length, 1, "the prompt still writes its notes")
+    assert.deepEqual(gets, ["ses_nolocation"])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

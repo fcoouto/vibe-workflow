@@ -165,6 +165,7 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     const folder = session?.location?.directory
     if (typeof ctx.location?.directory === "string" && typeof folder === "string") {
       const [own, theirs] = await Promise.all([resolvedOwnFolder(), realpath(folder).catch(() => folder)])
+      if (!live()) return
       if (own !== theirs) return
     }
     // The prompt's model wins when it names one; OpenCode 2.6 prompts carry none, so the session's model decides.

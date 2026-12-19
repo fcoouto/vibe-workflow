@@ -19,7 +19,7 @@ async function endpointEdit(ctx, invocation, path) {
   let session = null
   try { session = await ctx.session?.get?.({ sessionID: invocation.sessionID }) } catch {}
   if (!session) return "project_permission_unavailable"
-  const agentID = typeof session.agent === "string" ? session.agent : null
+  const agentID = typeof session.agent === "string" && session.agent ? session.agent : null
   let agent = null
   if (agentID !== null) {
     try { agent = await ctx.agent?.get?.({ agentID }) } catch {}

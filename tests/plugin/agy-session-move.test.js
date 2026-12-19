@@ -17,7 +17,8 @@ const gate = () => {
   const promise = new Promise((resolve) => { open = resolve })
   return { promise, open }
 }
-const movePart = (over = {}) => ({ id: "prt_move", type: "tool", name: "session move", executed: true, state: { status: "completed" }, ...over })
+const movePart = (over = {}) => ({ id: "prt_move", type: "tool", name: "session move", executed: true,
+  state: { status: "completed", input: { directory: HERE } }, ...over })
 const user = (id = "msg_user") => ({ id, type: "user" })
 const turn = (id, parts = [movePart({ id: `${id}_move` })], over = {}) => ({ id, type: "assistant", model: AGY, parts, ...over })
 // OpenCode 2.6.3's ctx.session.context rows: the tool calls sit in `content`, not `parts`, and a turn ends with an idle row.
@@ -346,7 +347,7 @@ test("matches a symlinked checkout to its real folder", async (t) => {
   const link = join(root, "link")
   await mkdir(real)
   await symlink(real, link)
-  const s = setup(t, { host: { dir: real } })
+  const s = setup(t, { host: { dir: real, list: [user(), turn("msg_a1", [movePart({ state: { status: "completed", input: { directory: link } } })])] } })
   s.move.onEvent(movedEvent(s.sessionID, link))
   s.move.onEvent(succeeded(s.sessionID))
   await settle()
@@ -364,6 +365,94 @@ test("a failing refreshNotes does not stop the resume", async (t) => {
 test("ignores events after close()", async (t) => {
   const s = setup(t)
   s.move.close()
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 0)
+})
+
+// A turn that failed or was interrupted never resumes, and a move counts only for the folder its call named.
+test("stays silent when the turn ended with a failed or interrupted idle row", async (t) => {
+  for (const outcome of ["failed", "interrupted"]) {
+    const s = setup(t, { host: { list: [user(), contentTurn("msg_a1"), { id: `idle_${outcome}`, type: "idle", outcome }] } })
+    arrive(s)
+    await settle()
+    assert.equal(s.synthetics().length, 0, outcome)
+  }
+})
+
+test("stays silent when the session info reports a failed or interrupted turn", async (t) => {
+  for (const outcome of ["failed", "interrupted"]) {
+    const s = setup(t, { host: { info: { outcome } } })
+    arrive(s)
+    await settle()
+    assert.equal(s.synthetics().length, 0, outcome)
+  }
+})
+
+test("stays silent on a manual move here when the turn's session move named another folder", async (t) => {
+  const s = setup(t, { host: { list: [user(), turn("msg_a1", [movePart({ state: { status: "completed", input: { directory: ELSEWHERE } } })])] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 0)
+})
+
+test("resolves a relative session move target against the folder its row ran in, not this copy", async (t) => {
+  // The move ran in /agy-move/worktree/app, so "../primary" is /agy-move/worktree/primary: another folder.
+  const s = setup(t, { host: { list: [user(), turn("msg_a1", [movePart({ state: { status: "completed", input: { directory: "../primary" } } })]),
+    { id: "sw_1", type: "location-switched", previous: { location: { directory: "/agy-move/worktree/app" } } }, turn("msg_a2", [])] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 0)
+})
+
+test("a relative session move target that resolves to this folder counts", async (t) => {
+  const s = setup(t, { host: { list: [user(), turn("msg_a1", [movePart({ state: { status: "completed", input: { directory: "../../primary" } } })]),
+    { id: "sw_1", type: "location-switched", previous: { location: { directory: "/agy-move/worktree/app" } } }, turn("msg_a2", [])] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 1)
+})
+
+test("stays silent when the model leaves agy-client during the settle window", async (t) => {
+  const s = setup(t, { settleMs: 80 })
+  arrive(s)
+  await settle(20)
+  s.state.info = { ...s.state.info, model: OTHER }
+  await settle(150)
+  assert.equal(s.synthetics().length, 0)
+})
+
+test("stays silent when the turn fails during the settle window", async (t) => {
+  const s = setup(t, { settleMs: 80 })
+  arrive(s)
+  await settle(20)
+  s.state.info = { ...s.state.info, outcome: "failed" }
+  await settle(150)
+  assert.equal(s.synthetics().length, 0)
+})
+
+test("refuses to resume in a folder whose path has control characters", async (t) => {
+  const bad = "/agy-move/bad\u0007folder"
+  const s = setup(t, { host: { dir: bad, list: [user(), turn("msg_a1", [movePart({ state: { status: "completed", input: { directory: bad } } })])] } })
+  s.move.onEvent(movedEvent(s.sessionID, bad))
+  s.move.onEvent(succeeded(s.sessionID))
+  await settle()
+  assert.equal(s.synthetics().length, 0)
+})
+
+test("a later turn that moves nothing skips the session lookup once a resume was sent", async (t) => {
+  const s = setup(t)
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 1)
+  s.calls.length = 0
+  s.move.onEvent(succeeded(s.sessionID))
+  await settle()
+  assert.deepEqual(s.calls, [], "no session read for the turn after the sent resume")
+})
+
+test("stays silent when the turn's assistant row carries an error", async (t) => {
+  const s = setup(t, { host: { list: [user(), turn("msg_a1", undefined, { error: { name: "APIError" } })] } })
   arrive(s)
   await settle()
   assert.equal(s.synthetics().length, 0)

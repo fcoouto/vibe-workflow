@@ -402,7 +402,7 @@ export default {
     let endpointStart = null
     const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel, directory: sessionDir, parentID }) => {
       const [editText, router, gitState, isOnboarded, hasShipCheck, hasCreativeTim, started] = await Promise.all([
-        canEdit ? editNote.note(sessionID, sessionDir ? { directory: sessionDir, parentID } : undefined).catch(() => null) : null,
+        canEdit ? editNote.note(sessionID, { directory: sessionDir, parentID }).catch(() => null) : null,
         inspectRouter().catch(() => ({ state: "blocked" })),
         gitWorkflow.inspect().catch(() => null),
         onboarded().catch(() => false),
@@ -692,8 +692,15 @@ export default {
         } catch {}
       })
     } catch {}
+    // The notes readers are declared further down, after the subscription below starts. A notes refresh that an early
+    // move triggers waits until setup has declared them all, so it never reads one before its declaration.
+    let markSetupReady
+    const setupReady = new Promise((resolve) => { markSetupReady = resolve })
     // The AGY session-move resume. Declared before the subscription below, so an event that arrives at once finds it.
-    const agyMove = createAgySessionMove(ctx, { refreshNotes: (id) => agyNotes.refresh(id), started: serverStart() })
+    const agyMove = createAgySessionMove(ctx, { refreshNotes: async (id) => {
+      await setupReady
+      if (!closed) await agyNotes.refresh(id)
+    }, started: serverStart() })
     if (ctx.event?.subscribe) (async () => {
       for await (const event of await ctx.event.subscribe({
         types: ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
@@ -1046,6 +1053,8 @@ export default {
         return null
       }
     }
+    // Every reader the notes use is declared by now, so a waiting notes refresh may run.
+    markSetupReady()
     // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
     // note; the session ID is read inside the same guard.
     function readyLine(event) {
@@ -1148,6 +1157,8 @@ export default {
       reminder.clear()
       agyNotes.close()
       agyMove.close()
+      // A refresh still waiting for setup stops at its closed check, instead of waiting forever on a setup that ends early.
+      markSetupReady()
       for (const stop of active) stop()
       endpoint?.close()
       endpoint = null

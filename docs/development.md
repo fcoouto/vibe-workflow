@@ -1105,12 +1105,14 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
 - **Session move auto-continue (`src/agy-session-move.js`).** Each location copy owns one instance, but only
   the destination copy (the folder the session now sits in) acts. After `session.moved` into its folder, or
   after `session.execution.succeeded` within 10 s of such a move, it waits 250 ms, refreshes the notes
-  (`refresh(sessionID)`), confirms the session is still idle and its last assistant row is still last, then
-  sends one `ctx.session.synthetic` resume turn (`description` `vibe-workflow session move continue`,
-  `delivery: "queue"`, `resume: true`). A failed send retries once after 500 ms. It resumes only a top-level
-  AGY session whose finished turn holds a completed `executed: true` `session move` tool part, claims that
-  turn once across copies, and stops after 2 resumes since the last user message. Any new execution start or
-  failure, deletion or close cancels it. Each session lookup is bounded to 2 s.
+  (`refresh(sessionID)`), confirms the session is still idle and no new user, synthetic or assistant row was
+  added after its last assistant row, then sends one `ctx.session.synthetic` resume turn (`description`
+  `vibe-workflow session move continue`, `delivery: "queue"`, `resume: true`). A failed send retries once after
+  500 ms. It resumes only a top-level AGY session whose finished turn holds a completed `executed: true`
+  `session move` tool part aimed at this folder (a relative target resolves against the folder its row ran in),
+  and whose turn did not fail or get interrupted. It claims that turn once across copies, and stops after 2
+  resumes since the last user message. Any new execution start or failure, deletion or close cancels it. Each
+  session lookup is bounded to 2 s.
 - **Title Sync on AGY turns (`src/session-titles.js`).** AGY runs its own tools, so native hooks never see
   them. At turn end, on the session's own queue and before the turn is evaluated, `ingestAgyTurn` reads the
   rows after the last user or synthetic row (one `session.context` read, bounded by the 3 s deadline; a

@@ -417,12 +417,29 @@ test("bridge and workflow notes name no model family", () => {
   for (const text of texts) assert.doesNotMatch(text, FAMILY)
 })
 
-test("the worst-case entry stays under 6200 characters, and without Creative Tim under 4500", () => {
-  const entry = (options) => [primaryCheckoutNote("/Users/example/very/long/project/checkout/path"),
-    bridgeNote("/Users/example/.local/state/vibe-workflow/smart-router/orchestrator/vibe-select", { routerOn: true, onboarded: true }),
+test("a close while the folder is checked stops the prompt before any agent read", async () => {
+  const agentReads = []
+  let agy
+  const ctx = {
+    // Reading the folder closes the copy, as a plugin cleanup can while the prompt is still in progress.
+    location: { get directory() { agy.close(); return "/repo" } },
+    session: { get: async ({ sessionID }) => session({ id: sessionID, location: { directory: "/repo" } }),
+      instructions: { entry: { put: async () => {}, remove: async () => {} } } },
+    agent: { get: async ({ agentID }) => { agentReads.push(agentID); return { permissions: [] } } },
+  }
+  agy = createAgyNotes(ctx, { notesFor: async () => ["<note>"] })
+  await agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(agentReads, [])
+})
+
+test("the worst-case entry stays under 6200 characters with Smart Router on or off, and without Creative Tim under 4500", () => {
+  const entry = (options, routerOn) => [primaryCheckoutNote("/Users/example/very/long/project/checkout/path"),
+    bridgeNote("/Users/example/.local/state/vibe-workflow/smart-router/orchestrator/vibe-select", { routerOn, onboarded: true }),
     ...agyWorkflowNotes(options)].join("\n\n")
-  const worst = entry(ALL).length
-  assert.ok(worst < 6200, `worst case is ${worst} characters`)
-  const withoutCreativeTim = entry({ ...ALL, creativeTim: false }).length
-  assert.ok(withoutCreativeTim < 4500, `without Creative Tim the entry is ${withoutCreativeTim} characters`)
+  for (const routerOn of [true, false]) {
+    const worst = entry(ALL, routerOn).length
+    assert.ok(worst < 6200, `routerOn ${routerOn}: worst case is ${worst} characters`)
+    const withoutCreativeTim = entry({ ...ALL, creativeTim: false }, routerOn).length
+    assert.ok(withoutCreativeTim < 4500, `routerOn ${routerOn}: without Creative Tim the entry is ${withoutCreativeTim} characters`)
+  }
 })
