@@ -89,9 +89,9 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     t.after(() => rmSync(made, { recursive: true, force: true }))
   }
   directory ??= root
-  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], list: 0 }
+  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], list: 0, context: [] }
   const facts = { branch: "feat/x", upstream: true, changed: [], prs: {}, fail: false, gate: null,
-    active: [], finished: [], stale: [], silent: [], busyOnly: [], busyAgo: {}, longBusy: [], busyAt: {}, many: 0, parents: {}, listFail: false, listArray: false, listRaw: undefined, listHang: false }
+    active: [], finished: [], stale: [], silent: [], busyOnly: [], busyAgo: {}, longBusy: [], busyAt: {}, many: 0, parents: {}, listFail: false, listArray: false, listRaw: undefined, listHang: false, models: {}, rows: {} }
   const preference = { state }
   let stream, subscribed, idle
   const parentOf = (id) => facts.parents[id] ?? (id.startsWith("child") ? "ses_1" : undefined)
@@ -121,7 +121,13 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
         calls.get.push(sessionID)
         if (facts.failGet) throw Error("get")
         return { id: sessionID, title: titles.get(sessionID) ?? "Fix login flow", location: { directory }, time: timeOf(sessionID),
-          ...(parentOf(sessionID) && { parentID: parentOf(sessionID) }) }
+          ...(parentOf(sessionID) && { parentID: parentOf(sessionID) }),
+          ...(facts.models[sessionID] && { model: { providerID: facts.models[sessionID] } }) }
+      },
+      // AGY's tool calls, as the host records them on the session's rows.
+      context: async ({ sessionID }) => {
+        calls.context.push(sessionID)
+        return facts.rows[sessionID] ?? []
       },
       list: async ({ parentID, limit = 50, cursor }) => {
         calls.list++
@@ -202,7 +208,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
   const sessionOf = (id) => table.get(id) ?? { location: dirs[folders[0]] }
   const copies = {}
   for (const name of folders) {
-    const calls = { get: 0, gh: 0, set: 0, update: [], status: [] }, hooks = []
+    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0 }, hooks = []
     let stream
     const ctx = {
       location: { directory: dirs[name], project: { id: projects[name] ?? project } },
@@ -220,8 +226,12 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
           reads.set(sessionID, (reads.get(sessionID) ?? 0) + 1)
           if (facts.gateNth?.id === sessionID && reads.get(sessionID) === facts.gateNth.n) await facts.gateNth.gate
           return { id: sessionID, title: s.title ?? "Fix login flow", location: { directory: s.location }, time: s.time ?? {},
-            ...(s.parentID && { parentID: s.parentID }) }
+            ...(s.parentID && { parentID: s.parentID }), ...(s.model && { model: s.model }) }
         },
+      context: async ({ sessionID }) => {
+        calls.context++
+        return sessionOf(sessionID).rows ?? []
+      },
       list: async () => {
         await facts.listGate
         return { data: [], cursor: { previous: null, next: null } }
@@ -241,6 +251,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       if (command === "gh") {
         calls.gh++
         await facts.gate
+        if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
         return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
       }
       if (args[0] === "status") {
@@ -419,7 +430,8 @@ test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session"
   const counts = [h.calls.get.length, h.calls.run.length, h.calls.update.length]
   await h.start()
   await h.end()
-  assert.deepEqual([h.calls.get.length, h.calls.run.length, h.calls.update.length], counts)
+  // The turn end reads the session once, for its provider (a turn start clears that cache); nothing else runs.
+  assert.deepEqual([h.calls.get.length - counts[0], h.calls.run.length - counts[1], h.calls.update.length - counts[2]], [1, 0, 0])
   Object.assign(h.facts, { prs: {}, changed: [] })
   await h.write(OTHER)
   await h.end()
@@ -3025,4 +3037,183 @@ test("with the feature off or a failing read, a push does no work and never thro
   h.facts.fail = true
   await h.shell("git push")
   assert.equal(h.storage.data.get(KEY).task.remembered, null)
+})
+
+// AGY runs its own tools, so their completed calls reach Title Sync only through the session's rows.
+const AGY = "agy-client", PR = "https://github.com/org/repo/pull/42", CREATE = 'git push -u origin feat/x && gh pr create --draft --title "[BLOCKED] X"'
+const user = { type: "user" }
+const blocks = (value) => [{ type: "text", text: value }]
+const agyRow = (id, parts) => ({ type: "assistant", id, model: { providerID: AGY }, parts })
+const agyTool = (name, input = {}, state = {}) => ({ type: "tool", name, executed: true, state: { status: "completed", input, content: "", ...state } })
+const shellTool = (command, state = {}, input = {}) => agyTool("shell", { command, ...input }, state)
+// The PR `gh pr view 42` returns for the work task's delivery, in the state the test needs.
+const pr42 = (state) => ({ number: 42, url: PR, state, title: "x", headRefName: "feat/x", headRefOid: "a".repeat(40), isCrossRepository: false })
+// One more turn of the session's rows: only the new assistant row is after the last user row, so only it is read.
+async function turnWith(h, id, parts, sessionID = "ses_1") {
+  h.facts.rows[sessionID] = [...(h.facts.rows[sessionID] ?? []), user, agyRow(id, parts)]
+  await h.end(sessionID)
+}
+// A session with a bound work task, the state a PR delivery is recorded against.
+async function workTask(t) {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  mkdirSync(join(h.root, "src"))
+  writeFileSync(join(h.root, "src/a.js"), "")
+  h.facts.changed = ["src/a.js"]
+  await turnWith(h, "msg_1", [agyTool("write", { path: "src/a.js" })])
+  return h
+}
+
+test("a session without AGY rows reads no context, and a switch to agy-client is seen on the next turn", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: "claude-agent" }
+  h.facts.rows = { ses_1: [user, agyRow("msg_1", [agyTool("write", { path: SPEC })])] }
+  await h.end()
+  await h.start()
+  h.facts.models = {}
+  await h.end()
+  assert.deepEqual(h.calls.context, [])
+  assert.deepEqual(h.calls.update, [])
+  h.facts.models = { ses_1: AGY }
+  await h.start()
+  await h.end()
+  assert.deepEqual(h.calls.context, ["ses_1"])
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+})
+
+test("an AGY spec write binds at one cell on turn end, even with a source edit in the same message", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  h.facts.rows = { ses_1: [user, agyRow("msg_1", [agyTool("edit", { path: "src/a.js" }), agyTool("write", { path: SPEC })])] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(h.storage.data.get(KEY).task.spec, join(h.root, SPEC))
+  assert.equal(h.storage.data.get(KEY).task.kind, undefined)
+})
+
+test("an AGY plan write attaches to the bound spec on turn end", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  await turnWith(h, "msg_1", [agyTool("write", { path: SPEC })])
+  mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
+  writeFileSync(join(h.root, PLAN), "**Files:**\n- Modify: `src/a.js`\n")
+  await turnWith(h, "msg_2", [agyTool("write", { path: PLAN })])
+  assert.equal(h.storage.data.get(KEY).task.plan, join(h.root, PLAN))
+})
+
+test("a planless AGY edit binds a two-cell work meter without any step event", async (t) => {
+  const h = await workTask(t)
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(h.storage.data.get(KEY).task.kind, "work")
+})
+
+test("an AGY PR create records the pushed commit and the created PR, from every output shape", async (t) => {
+  for (const content of [blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), blocks(`{"stdout":"${PR}\\n","exit_code":0}`),
+    `{"stdout":"${PR}\\n","exit_code":0}`]) {
+    const h = await workTask(t)
+    await turnWith(h, "msg_2", [shellTool(CREATE, { content })])
+    const proof = h.storage.data.get(KEY).task.proof
+    assert.deepEqual([proof.pushedOid, proof.createdNumber], ["a".repeat(40), 42], JSON.stringify(content))
+  }
+})
+
+test("an AGY PR merge advances the work task and retires it at five cells", async (t) => {
+  const h = await workTask(t)
+  await turnWith(h, "msg_2", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })])
+  h.facts.byNumber = { 42: pr42("MERGED") }
+  await turnWith(h, "msg_3", [shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") })])
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(h.storage.data.has(KEY), false)
+})
+
+test("failed, backgrounded and unverified AGY shell parts record nothing", async (t) => {
+  const cases = [
+    shellTool(CREATE, { content: blocks(`Command exited with code 1.\n\nCommand output:\n${PR}\n`) }),
+    shellTool(CREATE, { content: `${PR}\n[exit code: 2]` }),
+    shellTool(CREATE, { content: `{"stdout":"${PR}\\n","exit_code":1}` }),
+    shellTool(CREATE, { content: blocks(`{"stdout":"${PR}\\n","exit_code":1}`) }),
+    shellTool(CREATE, { content: blocks(`Tool is running as a background task...\n${PR}`) }),
+    shellTool(CREATE, { content: blocks(`Command exited with code 0.\n${PR}`) }, { background: true }),
+    shellTool(CREATE, { content: blocks(`Command exited with code 0.\n${PR}`), status: "error" }),
+  ]
+  for (const part of cases) {
+    const h = await workTask(t)
+    await turnWith(h, "msg_2", [part])
+    assert.equal(h.storage.data.get(KEY).task.proof, undefined, JSON.stringify(part.state))
+  }
+})
+
+test("a message the native hooks already saw is not ingested again", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  h.facts.changed = ["src/a.js"]
+  mkdirSync(join(h.root, "src"))
+  writeFileSync(join(h.root, "src/a.js"), "")
+  h.facts.rows = { ses_1: [user, agyRow("msg_1", [agyTool("edit", { path: "src/a.js" })])] }
+  await h.write("src/b.js", "ses_1", { messageID: "msg_1" })
+  await h.end()
+  assert.deepEqual(h.calls.update, [])
+  assert.equal(h.storage.data.has(KEY), false)
+})
+
+test("a PR merge and a session move in one AGY turn: the destination resolves the merge against the pre-move folder", async (t) => {
+  const w = await world(t, { separateSettings: true })
+  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
+  mkdirSync(join(w.dirs.wt, "src"))
+  writeFileSync(join(w.dirs.wt, "src/a.js"), "")
+  w.facts.changed = ["src/a.js"]
+  w.session("ses_1", "wt", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
+  await w.start()
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  // The PR is created in the worktree first, so the merge can be verified by its number.
+  w.facts.byNumber = { 42: pr42("OPEN") }
+  const add = (...parts) => w.table.set("ses_1", { ...w.table.get("ses_1"), rows: [...w.table.get("ses_1").rows, ...parts] })
+  add(user, agyRow("msg_2", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })]))
+  await w.start()
+  await w.end()
+  assert.equal(w.record().task.proof.createdNumber, 42)
+  w.facts.byNumber = { 42: pr42("MERGED") }
+  add(user, agyRow("msg_3", [shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") })]),
+    { type: "location-switched", previous: { location: { directory: w.dirs.wt } } })
+  await w.start()
+  await w.move("ses_1", "main")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+  assert.equal(w.record(), undefined)
+})
+
+test("a same-folder AGY subagent's spec write is bound before its root is evaluated", async (t) => {
+  const h = await host(t)
+  h.facts.models = { child_1: AGY }
+  h.facts.rows = { child_1: [user, agyRow("msg_c", [agyTool("write", { path: SPEC })])] }
+  await h.end("child_1")
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+})
+
+test("a cross-folder AGY subagent's spec write is bound before its root is evaluated", async (t) => {
+  const w = await world(t)
+  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
+  w.session("ses_1", "main")
+  w.session("child_1", "wt", { parentID: "ses_1", model: { providerID: AGY },
+    rows: [user, agyRow("msg_c", [agyTool("write", { path: join(w.dirs.wt, SPEC) })])] })
+  await w.end("child_1")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+})
+
+test("a cross-folder AGY subagent's PR create is recorded before its root is evaluated", async (t) => {
+  const w = await world(t)
+  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
+  mkdirSync(join(w.dirs.main, "src"))
+  writeFileSync(join(w.dirs.main, "src/a.js"), "")
+  w.facts.changed = ["src/a.js"]
+  w.session("ses_1", "main", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
+  await w.start()
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  w.facts.byNumber = { 42: pr42("OPEN") }
+  w.session("child_1", "wt", { parentID: "ses_1", model: { providerID: AGY },
+    rows: [user, agyRow("msg_c", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })])] })
+  await w.end("child_1")
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
 })
