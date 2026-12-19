@@ -34,13 +34,13 @@ function rowsOf(raw) {
   return Array.isArray(list) ? list : null
 }
 
-// The turn that ends the list: its rows after the last user or synthetic row, skipping trailing location-switched
-// rows. Null unless every row is an assistant row on the AGY provider.
+// The turn that ends the list: its rows after the last user or synthetic row, skipping location-switched rows
+// wherever they sit in the turn. Null unless every other row is an assistant row on the AGY provider.
 function turnOf(list) {
-  let end = list.length
-  while (end > 0 && list[end - 1]?.type === "location-switched") end--
   const rows = []
-  for (let i = end - 1; i >= 0 && list[i]?.type !== "user" && list[i]?.type !== "synthetic"; i--) rows.push(list[i])
+  for (let i = list.length - 1; i >= 0 && list[i]?.type !== "user" && list[i]?.type !== "synthetic"; i--) {
+    if (list[i]?.type !== "location-switched") rows.push(list[i])
+  }
   if (rows.length === 0 || !rows.every((row) => row?.type === "assistant" && row.model?.providerID === PROVIDER)) return null
   return rows.reverse()
 }

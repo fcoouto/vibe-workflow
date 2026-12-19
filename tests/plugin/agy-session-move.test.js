@@ -108,6 +108,13 @@ test("fires once when a closing assistant message follows the session move step"
   assert.equal(s.synthetics().length, 1)
 })
 
+test("fires once when a location-switched entry sits between the move and the closing message", async (t) => {
+  const s = setup(t, { host: { list: [user(), turn("msg_a1"), { type: "location-switched", previous: { location: { directory: ELSEWHERE } } }, turn("msg_a2", [])] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 1)
+})
+
 test("fires once when trailing location-switched entries sit at the end of context", async (t) => {
   const s = setup(t, { host: { list: [user(), turn("msg_a1"), { type: "location-switched", previous: { location: { directory: ELSEWHERE } } }] } })
   arrive(s)
