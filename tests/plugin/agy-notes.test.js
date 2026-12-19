@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { ENTRY_KEY, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
+import { mkdtemp, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { ENTRY_KEY, agyWorkflowNotes, bridgeNote, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
+import { primaryCheckoutNote } from "../../src/primary-checkout-note.js"
+import { CREATIVE_TIM_FOUNDATION, CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT } from "../../src/skill-advice.js"
 
 const AGY = { id: "gemini-4-neon", providerID: "agy-client" }
 const OPENAI = { id: "gpt-x", providerID: "openai" }
@@ -13,7 +18,7 @@ const names = (h) => h.calls.map(([name]) => name)
 // A fake host. `info` merges into every session the host reports; `agents` maps agent IDs to agents. Entry calls
 // are recorded in `calls`, and each notesFor input in `seen`.
 function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSession, agentGet, put, remove,
-  instructions = true, deadlineMs } = {}) {
+  instructions = true, deadlineMs, ownDirectory } = {}) {
   const calls = []
   const seen = []
   const entry = {
@@ -26,6 +31,7 @@ function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSe
       ...(instructions && { instructions: { entry } }),
     },
     agent: { get: agentGet ?? (async ({ agentID }) => agents[agentID]) },
+    ...(ownDirectory !== undefined && { location: { directory: ownDirectory } }),
   }
   const agy = createAgyNotes(ctx, { deadlineMs, notesFor: async (input) => {
     seen.push(input)
@@ -42,7 +48,7 @@ test("puts one entry for an agy-client session", async () => {
   const h = harness()
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.deepEqual(h.calls, [["put", { sessionID: "ses_1", key: ENTRY_KEY, value: "<note1>\n\n<note2>" }]])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true, directory: null, parentID: null }])
 })
 
 test("notesFor receives topLevel true without parentID and false with one", async () => {
@@ -57,7 +63,7 @@ test("notesFor receives topLevel true without parentID and false with one", asyn
 test("a null session with an agy-client prompt model gives topLevel false", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
 })
 
 test("close stops later prompts from reaching the host", async () => {
@@ -98,7 +104,7 @@ test("prompt model with no session info still puts the entry", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
   assert.deepEqual(names(h), ["put"])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
 })
 
 test("uses the session's model when the prompt has none", async () => {
@@ -264,4 +270,159 @@ test("a put that resolves after its deadline is not remembered, so the next prom
   await new Promise((resolve) => setImmediate(resolve))
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.equal(attempts, 2)
+})
+
+test("notesFor receives the session's folder and parent", async () => {
+  const h = harness({ info: { location: { directory: "/p" }, parentID: "ses_0" } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: false, directory: "/p", parentID: "ses_0" }])
+})
+
+test("a session in another location copy is left alone, on every model", async () => {
+  for (const info of [{ model: AGY, location: { directory: "/wt" } }, { model: OPENAI, location: { directory: "/wt" } }]) {
+    const h = harness({ ownDirectory: "/repo", info })
+    await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+    assert.deepEqual(h.calls, [])
+    assert.deepEqual(h.seen, [])
+  }
+})
+
+test("a location copy reached through a symlink counts as the same location", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agy-notes-"))
+  const link = `${dir}-link`
+  await symlink(dir, link)
+  try {
+    const h = harness({ ownDirectory: link, info: { location: { directory: dir } } })
+    await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+    assert.equal(puts(h).length, 1)
+  } finally {
+    await rm(link, { force: true })
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh rewrites the entry for a session without a prompt object", async () => {
+  let current = ["<note1>"]
+  const h = harness({ notes: () => current })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  current = ["<note2>"]
+  await h.agy.refresh("ses_1")
+  assert.deepEqual(puts(h).map((input) => input.value), ["<note1>", "<note2>"])
+})
+
+const LAUNCHER = "/state/orchestrator/vibe-select"
+const LAUNCH_ONLY = "vibe-workflow: Launch subagents only with OpenCode's subagent tool, never your built-in subagent."
+const COMMANDS = ` When a skill calls vibe_workflow_onboard or vibe_council_roster, run: ${LAUNCHER} onboard '<json>' or ${LAUNCHER} council '<json>'.`
+
+test("bridgeNote gives the Smart Router command only when it is on and has a launcher", () => {
+  assert.equal(bridgeNote(LAUNCHER, { routerOn: true }), routerNote(LAUNCHER) + COMMANDS)
+  assert.equal(bridgeNote(LAUNCHER, { routerOn: true, onboarded: true }), routerNote(LAUNCHER) + COMMANDS)
+  assert.equal(bridgeNote(LAUNCHER), LAUNCH_ONLY + COMMANDS)
+  assert.equal(bridgeNote(LAUNCHER, { routerOn: false, onboarded: false }), LAUNCH_ONLY + COMMANDS)
+})
+
+test("bridgeNote adds the model rule when onboarded, with or without Smart Router", () => {
+  const rule = bridgeNote(LAUNCHER, { onboarded: true })
+  assert.ok(rule.startsWith(LAUNCH_ONLY + " "))
+  assert.match(rule, /subagent tool's `model` and variant/)
+  assert.match(rule, /checked Council roster for Council seats/)
+  assert.ok(rule.endsWith(COMMANDS))
+  assert.match(bridgeNote(null, { routerOn: true, onboarded: true }), /subagent tool's `model` and variant/)
+})
+
+test("bridgeNote never names the Smart Router command without a launcher", () => {
+  for (const launcher of [null, undefined, ""]) {
+    const text = bridgeNote(launcher, { routerOn: true, onboarded: true })
+    assert.ok(!text.includes("Smart Router command"), String(launcher))
+    assert.ok(text.startsWith(LAUNCH_ONLY), String(launcher))
+    assert.ok(!text.includes("vibe_workflow_onboard"), String(launcher))
+  }
+  assert.equal(bridgeNote(null), LAUNCH_ONLY)
+})
+
+const ALL = { topLevel: true, onboarded: true, gitWorkflow: { state: "on", agent_merge: true, worktree_cleanup: true },
+  shipCheck: true, creativeTim: true }
+const CREATIVE_TIM_LOAD = "vibe-workflow: Load creative-tim-ui before designing or editing any UI/UX, or pause and ask if unavailable; " +
+  "install nothing and configure no registry.\n" + CREATIVE_TIM_FOUNDATION
+const FAMILY = /gemini|claude|gpt|opus|sonnet/i
+
+test("every AGY session gets the frontend context; Creative Tim and the test rule follow their settings", () => {
+  assert.deepEqual(agyWorkflowNotes(), [FRONTEND_CONTEXT])
+  assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, gitWorkflow: { state: "on" }, shipCheck: true }), [FRONTEND_CONTEXT])
+  assert.deepEqual(agyWorkflowNotes({ creativeTim: true }), [FRONTEND_CONTEXT, CREATIVE_TIM_LOAD])
+  const sized = agyWorkflowNotes({ onboarded: true })
+  assert.equal(sized.length, 2)
+  assert.match(sized[1], /run the task's named test command/)
+  assert.match(sized[1], /run the full suite only when the task names it/)
+})
+
+test("a subagent gets the frontend context, Creative Tim and the test rule, never the coordinator rules", () => {
+  const child = agyWorkflowNotes({ ...ALL, topLevel: false })
+  assert.equal(child.length, 3)
+  assert.equal(child[0], FRONTEND_CONTEXT)
+  const text = child.join("\n\n")
+  assert.equal(text.split(CREATIVE_TIM_FOUNDATION).length, 2)
+  for (const coordinator of ["ask_question", "[BLOCKED]", "vibe-security-review", "vibe-project-layout", "## Execution Strategy", CREATIVE_TIM_REVIEW]) {
+    assert.ok(!text.includes(coordinator), coordinator)
+  }
+})
+
+test("a top-level session gets the project policy with its sized rules", () => {
+  const text = agyWorkflowNotes(ALL).join("\n\n")
+  for (const part of ["ask_question", "builder check", "up to five", "vibe-project-layout", "## Execution Strategy",
+    "pre-approved", "Approve the plan with one orchestrator", "UI polish", "impeccable", "ci <jobs>", "git bisect",
+    "[BLOCKED]", "vibe-security-review", CREATIVE_TIM_REVIEW, "overrides these defaults"]) {
+    assert.ok(text.includes(part), part)
+  }
+})
+
+test("the git workflow lines follow agent_merge and worktree_cleanup live", () => {
+  const merge = agyWorkflowNotes(ALL).join("\n\n")
+  const hold = agyWorkflowNotes({ ...ALL, gitWorkflow: { state: "on", agent_merge: false, worktree_cleanup: false } }).join("\n\n")
+  assert.ok(merge.includes("merge [READY] PRs whose evidence is current yourself"))
+  assert.ok(!hold.includes("merge [READY] PRs whose evidence is current yourself"))
+  assert.ok(hold.includes("Stop at [READY] and tell the user it awaits their merge"))
+  assert.ok(!merge.includes("Stop at [READY]"))
+  assert.ok(merge.includes("sweeping older idle merged worktrees"))
+  assert.ok(!hold.includes("sweeping older idle merged worktrees"))
+  assert.ok(hold.includes("Keep the worktree after merge"))
+  assert.ok(!merge.includes("Keep the worktree after merge"))
+})
+
+test("the workflow, ship and Creative Tim lines appear only while their settings are on", () => {
+  const off = agyWorkflowNotes({ ...ALL, gitWorkflow: { state: "off" }, shipCheck: false, creativeTim: false }).join("\n\n")
+  assert.ok(!off.includes("[BLOCKED]"))
+  assert.ok(!off.includes("vibe-security-review"))
+  assert.ok(!off.includes(CREATIVE_TIM_REVIEW))
+  assert.ok(!agyWorkflowNotes({ ...ALL, gitWorkflow: null }).join("\n\n").includes("[BLOCKED]"))
+  const on = agyWorkflowNotes(ALL).join("\n\n")
+  assert.ok(on.includes("[BLOCKED]") && on.includes("vibe-security-review") && on.includes(CREATIVE_TIM_REVIEW))
+})
+
+test("the sized gate uses the given queue path, and the default is the shipped runner", () => {
+  assert.ok(agyWorkflowNotes({ ...ALL, queuePath: "/opt/q/run_queued.py" }).join("\n\n")
+    .includes("python3 -B '/opt/q/run_queued.py' --deadline-minutes"))
+  assert.ok(agyWorkflowNotes(ALL).join("\n\n").includes("/scripts/run_queued.py' --deadline-minutes"))
+})
+
+test("the same settings give byte-identical notes", () => {
+  assert.deepEqual(agyWorkflowNotes(ALL), agyWorkflowNotes({ ...ALL }))
+  assert.equal(bridgeNote(LAUNCHER, { routerOn: true, onboarded: true }), bridgeNote(LAUNCHER, { routerOn: true, onboarded: true }))
+  assert.equal(primaryCheckoutNote("/p"), primaryCheckoutNote("/p"))
+})
+
+test("bridge and workflow notes name no model family", () => {
+  const texts = [bridgeNote(LAUNCHER, { routerOn: true, onboarded: true }), bridgeNote(null, { onboarded: true }),
+    ...agyWorkflowNotes(ALL), ...agyWorkflowNotes({ ...ALL, topLevel: false })]
+  for (const text of texts) assert.doesNotMatch(text, FAMILY)
+})
+
+test("the worst-case entry stays under 6200 characters, and without Creative Tim under 4500", () => {
+  const entry = (options) => [primaryCheckoutNote("/Users/example/very/long/project/checkout/path"),
+    bridgeNote("/Users/example/.local/state/vibe-workflow/smart-router/orchestrator/vibe-select", { routerOn: true, onboarded: true }),
+    ...agyWorkflowNotes(options)].join("\n\n")
+  const worst = entry(ALL).length
+  assert.ok(worst < 6200, `worst case is ${worst} characters`)
+  const withoutCreativeTim = entry({ ...ALL, creativeTim: false }).length
+  assert.ok(withoutCreativeTim < 4500, `without Creative Tim the entry is ${withoutCreativeTim} characters`)
 })
