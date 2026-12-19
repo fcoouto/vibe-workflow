@@ -8,6 +8,7 @@ import { join, relative } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
 import { createProjectSettings } from "../../src/project.js"
+import { registerOnboarding } from "../../src/onboarding.js"
 import { SECURITY_PARTNERS } from "../../src/security-partners.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
@@ -1070,4 +1071,131 @@ print(json.dumps(dict(state="ready", reason=None)))
   await run({ op: "apply", enabled: true, expected_snapshot: preview.snapshot })
   const lines = (await readFile(join(root, "argv.log"), "utf8")).trim().split("\n")
   assert.deepEqual(lines, ["--check-setup", "--check-setup --allow-fetch"])
+})
+
+// Registers the tool directly, the way index.js does, and keeps the { input, answer } it returns. The endpoint
+// answer and the native tool come from this one registration, so they can be compared.
+async function registration(t, { permission = async () => {}, session = { agent: "build" }, agents = {}, sessionGet } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vibe-onboard-answer-")))
+  t.after(() => rm(root, { recursive: true }))
+  execFileSync("git", ["init", "-q", root])
+  const tool = new Map(), assertCalls = []
+  const ctx = {
+    location: { directory: root }, options: { state_dir: join(root, "private-router") },
+    tool: { transform: async (apply) => apply({ add: (entry) => tool.set(entry.name, entry) }) },
+    skill: { transform: async (apply) => apply({ add() {} }), list: async () => ({ data: [] }) },
+    permission: { assert: async (request) => { assertCalls.push(request); await permission(request) } },
+    session: { hook: async () => {}, get: sessionGet ?? (async () => session) },
+    agent: { get: async ({ agentID }) => agents[agentID] ?? null },
+  }
+  const saving = (feature) => createProjectSettings(root, feature, { worktree: true })
+  const gitWorkflow = createProjectSettings(root, "git_workflow", { atProject: true })
+  const securityReview = createProjectSettings(root, "security_review", { atProject: true })
+  const creativeTim = createProjectSettings(root, "creative_tim_ui", { atProject: true })
+  const projects = {
+    smart_router: saving("smart_router"),
+    git_workflow: saving("git_workflow"),
+    session_titles: saving("session_titles"),
+    security_review: saving("security_review"),
+    creative_tim_ui: { ...saving("creative_tim_ui"), inspect: creativeTim.inspect },
+    frontend_skills: { inspectCheckout: createProjectSettings(root, "smart_router").inspectWithOthers,
+      inspectProject: securityReview.inspectWithOthers },
+  }
+  const ready = async () => ({ state: "ready", reason: null })
+  const onboarding = await registerOnboarding(ctx, projects, async () => ({ state: "ready", reason: null }), ready, ready,
+    () => gitWorkflow.inspect(), async () => ({ state: "not_onboarded", reason: null, enabled: null, ship_check: false }),
+    async () => ({ state: "not_onboarded", reason: null, enabled: null, ship_check: false }))
+  return { onboarding, tool, assertCalls, path: join(root, ".vibe-workflow", "settings.json") }
+}
+
+const endpointCall = (sessionID = "ses_1") => ({ sessionID, signal: new AbortController().signal, fromEndpoint: true })
+const nativeCall = () => ({ sessionID: "ses_1", messageID: "msg_1", id: "call_1", agent: "build", signal: new AbortController().signal })
+
+test("endpoint answers match the native tool byte for byte for preview and inspect", async (t) => {
+  const { onboarding, tool } = await registration(t)
+  const requests = [
+    { v: 1, op: "preview", enabled: true },
+    { v: 1, op: "preview", feature: "git_workflow" },
+    { v: 1, op: "inspect", feature: "git_workflow" },
+    { v: 1, op: "inspect", feature: "security_review" },
+    { v: 1, op: "inspect", feature: "creative_tim_ui" },
+    { v: 1, op: "preview", feature: "frontend_skills" },
+  ]
+  for (const request of requests) {
+    const text = await onboarding.answer(request, endpointCall())
+    assert.equal(typeof text, "string", JSON.stringify(request))
+    assert.equal(text, (await tool.get("vibe_workflow_onboard").execute(request, nativeCall())).content, JSON.stringify(request))
+  }
+})
+
+test("endpoint apply asks edit permission for the session agent with no tool source, then saves", async (t) => {
+  const { onboarding, assertCalls, path } = await registration(t, { agents: { build: { permissions: [] } } })
+  const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+  const saved = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot }, endpointCall()))
+  assert.equal(saved.state, "saved")
+  assert.deepEqual(assertCalls, [{ sessionID: "ses_1", agent: "build", action: "edit", resources: [".vibe-workflow/settings.json"],
+    save: [".vibe-workflow/settings.json"] }])
+  assert.equal(Object.hasOwn(assertCalls[0], "source"), false)
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).features, [{ smart_router: { enabled: true } }])
+})
+
+test("endpoint apply under a full edit deny is blocked before any prompt or write", async (t) => {
+  const deny = { action: "edit", resource: "*", effect: "deny" }
+  for (const setup of [{ agents: { build: { permissions: [deny] } } }, { session: { agent: "build", permissions: [deny] } }]) {
+    const { onboarding, assertCalls, path } = await registration(t, setup)
+    const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+    const blocked = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot }, endpointCall()))
+    assert.deepEqual([blocked.state, blocked.reason], ["blocked", "project_permission_denied"])
+    assert.deepEqual(assertCalls, [])
+    await assert.rejects(stat(path), { code: "ENOENT" })
+  }
+})
+
+test("a rejected endpoint permission prompt blocks as denied, and native apply still rethrows it", async (t) => {
+  const denial = new Error("fixture endpoint edit denied")
+  const { onboarding, tool, path } = await registration(t, { permission: async () => { throw denial } })
+  const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+  const apply = { v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot }
+  const blocked = JSON.parse(await onboarding.answer(apply, endpointCall()))
+  assert.deepEqual([blocked.state, blocked.reason], ["blocked", "project_permission_denied"])
+  await assert.rejects(tool.get("vibe_workflow_onboard").execute(apply, nativeCall()), denial)
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
+test("an endpoint permission prompt that aborts the signal is reported as cancelled", async (t) => {
+  const controller = new AbortController()
+  const { onboarding, path } = await registration(t, { permission: async () => { controller.abort(); throw new Error("cancelled") } })
+  const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+  const cancelled = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot },
+    { sessionID: "ses_1", signal: controller.signal, fromEndpoint: true }))
+  assert.deepEqual([cancelled.state, cancelled.reason], ["blocked", "project_settings_cancelled"])
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
+test("an endpoint permission prompt that resolves after an abort is reported as cancelled", async (t) => {
+  const controller = new AbortController()
+  const { onboarding, path } = await registration(t, { permission: async () => { controller.abort() } })
+  const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+  const cancelled = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot },
+    { sessionID: "ses_1", signal: controller.signal, fromEndpoint: true }))
+  assert.deepEqual([cancelled.state, cancelled.reason], ["blocked", "project_settings_cancelled"])
+  await assert.rejects(stat(path), { code: "ENOENT" })
+})
+
+test("endpoint apply without a readable session is project_permission_unavailable", async (t) => {
+  const failing = [async () => { throw new Error("no session") }, async () => null]
+  for (const sessionGet of failing) {
+    const { onboarding, assertCalls, path } = await registration(t, { sessionGet })
+    const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+    const blocked = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot }, endpointCall()))
+    assert.deepEqual([blocked.state, blocked.reason], ["blocked", "project_permission_unavailable"])
+    assert.deepEqual(assertCalls, [])
+    await assert.rejects(stat(path), { code: "ENOENT" })
+  }
+  const { onboarding, assertCalls } = await registration(t)
+  const preview = JSON.parse(await onboarding.answer({ v: 1, op: "preview", enabled: true }, endpointCall()))
+  const noSession = JSON.parse(await onboarding.answer({ v: 1, op: "apply", enabled: true, expected_snapshot: preview.snapshot },
+    { signal: new AbortController().signal, fromEndpoint: true }))
+  assert.equal(noSession.reason, "project_permission_unavailable")
+  assert.deepEqual(assertCalls, [])
 })

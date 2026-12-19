@@ -198,4 +198,22 @@ test("fixtures match the live schemas", async () => {
   const tools = await registeredSchemas()
   assert.deepEqual(withoutDescriptions(tools.get("smart_router_select").input), input)
   assert.deepEqual(withoutDescriptions(tools.get("smart_router_feedback").input), feedbackInput)
+  const onboard = tools.get("vibe_workflow_onboard").input
+  const council = tools.get("vibe_council_roster").input
+  const snapshot = "a".repeat(64)
+  const validOnboard = [{ v: 1, op: "preview" }, { v: 1, op: "apply", enabled: true, expected_snapshot: snapshot },
+    { v: 1, op: "inspect", feature: "git_workflow" }, { v: 1, op: "preview", feature: "frontend_skills" }]
+  const invalidOnboard = [{ v: 2, op: "preview" }, { v: 1, op: "deploy" }, { v: 1, op: "preview", extra: true },
+    { v: 1, op: "apply", enabled: true, expected_snapshot: "A".repeat(64) }, { v: 1, op: "preview", enabled: "yes" },
+    { v: 1, op: "preview", feature: "agy_cli" }, { v: 1, op: "preview", agent_merge: 1 }, ["preview"], null]
+  for (const value of validOnboard) assert.equal(checkRequest(onboard, value), true, JSON.stringify(value))
+  for (const value of invalidOnboard) assert.equal(checkRequest(onboard, value), false, JSON.stringify(value))
+  const seat = { seat: "Ada", model: "openai/gpt-x", variant: null }
+  const validCouncil = [{ v: 1 }, { v: 1, count: 3 }, { v: 1, seats: [seat] },
+    { v: 1, seats: [{ ...seat, variant: "high" }] }]
+  const invalidCouncil = [{ v: 2 }, { v: 1, count: 6 }, { v: 1, seats: [] }, { v: 1, extra: true },
+    { v: 1, seats: [{ seat: "Ada", model: "openai/gpt-x" }] }, { v: 1, seats: [{ ...seat, variant: "HIGH" }] },
+    { v: 1, seats: [{ ...seat, model: "ab" }] }, { v: 1, seats: [{ ...seat, seat: "Ada?" }] }]
+  for (const value of validCouncil) assert.equal(checkRequest(council, value), true, JSON.stringify(value))
+  for (const value of invalidCouncil) assert.equal(checkRequest(council, value), false, JSON.stringify(value))
 })

@@ -1,13 +1,40 @@
 import { readFile, realpath } from "node:fs/promises"
 import { relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import { canEdit } from "./agy-notes.js"
 import { creativeTimReadiness, frontendSkillsReadiness, QUESTION_GUIDANCE } from "./skill-advice.js"
 
 const name = "vibe-onboard-project"
 const toolName = "vibe_workflow_onboard"
 const blocked = (reason) => ({ state: "blocked", reason })
-const output = (value) => ({ content: JSON.stringify({ client: "opencode", ...value }) })
+const output = (value) => JSON.stringify({ client: "opencode", ...value })
 const snapshotPattern = /^[a-f0-9]{64}$/
+
+// The endpoint's edit: the session's own rules come first, then the host asks for edit permission for that session.
+// A session or agent that cannot be read never grants anything, but the host's permission check still runs.
+async function endpointEdit(ctx, invocation, path) {
+  if (typeof ctx.permission?.assert !== "function" || typeof invocation.sessionID !== "string" || !invocation.sessionID) {
+    return "project_permission_unavailable"
+  }
+  let session = null
+  try { session = await ctx.session?.get?.({ sessionID: invocation.sessionID }) } catch {}
+  if (!session) return "project_permission_unavailable"
+  const agentID = typeof session.agent === "string" ? session.agent : null
+  let agent = null
+  if (agentID !== null) {
+    try { agent = await ctx.agent?.get?.({ agentID }) } catch {}
+  }
+  const rules = [...(Array.isArray(agent?.permissions) ? agent.permissions : []),
+    ...(Array.isArray(session.permissions) ? session.permissions : [])]
+  if (!canEdit(rules)) return "project_permission_denied"
+  try {
+    await ctx.permission.assert({ sessionID: invocation.sessionID, ...(agentID !== null && { agent: agentID }),
+      action: "edit", resources: [path], save: [path] })
+  } catch {
+    return invocation.signal?.aborted ? "project_settings_cancelled" : "project_permission_denied"
+  }
+  return invocation.signal?.aborted ? "project_settings_cancelled" : null
+}
 
 export async function registerSkill(ctx, skill) {
   const path = fileURLToPath(new URL(`../skills/${skill}/SKILL.md`, import.meta.url))
@@ -51,74 +78,74 @@ async function previewFrontendSkills(ctx, { inspectCheckout, inspectProject }) {
 
 export async function registerOnboarding(ctx, projects, checkSetup, prGuard, titlesGuard, inspectGitWorkflow, securityGuard, securityGate) {
   await registerSkill(ctx, name)
-  await ctx.tool.transform((editor) => editor.add({
-    name: toolName,
-    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, security review, or Creative Tim UI. ` +
-      `The frontend_skills feature is a read-only project setup preview. ` +
-      `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
-    input: {
-      type: "object", additionalProperties: false, required: ["v", "op"],
-      properties: {
-        v: { type: "integer", const: 1 }, op: { enum: ["preview", "apply", "inspect"] }, feature: { enum: features },
-        enabled: { type: "boolean" }, agent_merge: { type: "boolean" }, worktree_cleanup: { type: "boolean" },
-        expected_snapshot: { type: "string", pattern: snapshotPattern.source },
-      },
+  const input = {
+    type: "object", additionalProperties: false, required: ["v", "op"],
+    properties: {
+      v: { type: "integer", const: 1 }, op: { enum: ["preview", "apply", "inspect"] }, feature: { enum: features },
+      enabled: { type: "boolean" }, agent_merge: { type: "boolean" }, worktree_cleanup: { type: "boolean" },
+      expected_snapshot: { type: "string", pattern: snapshotPattern.source },
     },
-    execute: async (request, invocation) => {
-      const feature = request?.feature ?? "smart_router", prefs = feature === "git_workflow"
-      if (!request || request.v !== 1 || !["preview", "apply", "inspect"].includes(request.op) || !features.includes(feature) ||
-          Object.keys(request).some((key) => !["v", "op", "feature", "enabled", "agent_merge", "worktree_cleanup", "expected_snapshot"].includes(key)) ||
-          (("agent_merge" in request || "worktree_cleanup" in request) && !prefs) ||
-          ["enabled", "agent_merge", "worktree_cleanup"].some((key) => key in request && typeof request[key] !== "boolean")) {
-        return output(blocked("invalid_request"))
+  }
+  const answer = async (request, invocation = {}) => {
+    const feature = request?.feature ?? "smart_router", prefs = feature === "git_workflow"
+    if (!request || request.v !== 1 || !["preview", "apply", "inspect"].includes(request.op) || !features.includes(feature) ||
+        Object.keys(request).some((key) => !["v", "op", "feature", "enabled", "agent_merge", "worktree_cleanup", "expected_snapshot"].includes(key)) ||
+        (("agent_merge" in request || "worktree_cleanup" in request) && !prefs) ||
+        ["enabled", "agent_merge", "worktree_cleanup"].some((key) => key in request && typeof request[key] !== "boolean")) {
+      return output(blocked("invalid_request"))
+    }
+    const { signal } = invocation, project = projects[feature]
+    if (signal?.aborted) return output(blocked("project_settings_cancelled"))
+    if (feature === "frontend_skills") {
+      if (request.op !== "preview" || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
+      return output(await previewFrontendSkills(ctx, project))
+    }
+    if (request.op === "inspect") {
+      if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
+      if (feature === "security_review") {
+        const { state, reason, enabled, ship_check } = await securityGate()
+        return output({ state, reason, enabled, ship_check })
       }
-      const { signal } = invocation, project = projects[feature]
-      if (signal?.aborted) return output(blocked("project_settings_cancelled"))
-      if (feature === "frontend_skills") {
-        if (request.op !== "preview" || Object.keys(request).length !== 3) return output(blocked("invalid_request"))
-        return output(await previewFrontendSkills(ctx, project))
+      if (feature === "creative_tim_ui") {
+        const { state, reason, enabled } = await project.inspect()
+        return output({ state, reason, enabled: enabled ?? null })
       }
-      if (request.op === "inspect") {
-        if (Object.keys(request).length !== 3) return output(blocked("invalid_request"))
-        if (feature === "security_review") {
-          const { state, reason, enabled, ship_check } = await securityGate()
-          return output({ state, reason, enabled, ship_check })
-        }
-        if (feature === "creative_tim_ui") {
-          const { state, reason, enabled } = await project.inspect()
-          return output({ state, reason, enabled: enabled ?? null })
-        }
-        if (!prefs) return output(blocked("invalid_request"))
-        const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()
-        return output({ state, reason, enabled, agent_merge, worktree_cleanup })
+      if (!prefs) return output(blocked("invalid_request"))
+      const { state, reason, enabled, agent_merge, worktree_cleanup } = await inspectGitWorkflow()
+      return output({ state, reason, enabled, agent_merge, worktree_cleanup })
+    }
+    const values = prefs ? Object.fromEntries(["enabled", "agent_merge", "worktree_cleanup"].filter((key) => key in request)
+      .map((key) => [key, request[key]])) : request.enabled
+    const ready = async (enabled, allowFetch, root) => {
+      if (!enabled) return { state: "off", reason: null }
+      if (prefs) {
+        const { reason } = await inspectGitWorkflow()
+        return reason === "project_root_unavailable" ? { state: "setup_needed", reason } : prGuard()
       }
-      const values = prefs ? Object.fromEntries(["enabled", "agent_merge", "worktree_cleanup"].filter((key) => key in request)
-        .map((key) => [key, request[key]])) : request.enabled
-      const ready = async (enabled, allowFetch, root) => {
-        if (!enabled) return { state: "off", reason: null }
-        if (prefs) {
-          const { reason } = await inspectGitWorkflow()
-          return reason === "project_root_unavailable" ? { state: "setup_needed", reason } : prGuard()
-        }
-        if (feature === "security_review") return securityGuard(root)
-        if (feature === "creative_tim_ui") {
-          const canonical = await project.inspect()
-          return canonical.state === "blocked"
-            ? { state: "setup_needed", reason: canonical.reason } : creativeTimReadiness(ctx, root)
-        }
-        return feature === "session_titles" ? titlesGuard() : checkSetup(signal, allowFetch)
+      if (feature === "security_review") return securityGuard(root)
+      if (feature === "creative_tim_ui") {
+        const canonical = await project.inspect()
+        return canonical.state === "blocked"
+          ? { state: "setup_needed", reason: canonical.reason } : creativeTimReadiness(ctx, root)
       }
-      const proposed = await project.preview(values)
-      if (proposed.state === "blocked") return output(proposed)
-      if (request.op === "preview") {
-        if ("expected_snapshot" in request) return output(blocked("invalid_request"))
-        return output({ ...proposed, readiness: await ready(proposed.enabled, false, proposed.root) })
-      }
-      if (typeof request.enabled !== "boolean" || (prefs && (typeof request.agent_merge !== "boolean" || typeof request.worktree_cleanup !== "boolean")) ||
-          typeof request.expected_snapshot !== "string" ||
-          !snapshotPattern.test(request.expected_snapshot)) return output(blocked("invalid_request"))
-      if (request.expected_snapshot !== proposed.snapshot) return output(blocked("project_settings_changed"))
-      if (proposed.change !== "none") {
+      return feature === "session_titles" ? titlesGuard() : checkSetup(signal, allowFetch)
+    }
+    const proposed = await project.preview(values)
+    if (proposed.state === "blocked") return output(proposed)
+    if (request.op === "preview") {
+      if ("expected_snapshot" in request) return output(blocked("invalid_request"))
+      return output({ ...proposed, readiness: await ready(proposed.enabled, false, proposed.root) })
+    }
+    if (typeof request.enabled !== "boolean" || (prefs && (typeof request.agent_merge !== "boolean" || typeof request.worktree_cleanup !== "boolean")) ||
+        typeof request.expected_snapshot !== "string" ||
+        !snapshotPattern.test(request.expected_snapshot)) return output(blocked("invalid_request"))
+    if (request.expected_snapshot !== proposed.snapshot) return output(blocked("project_settings_changed"))
+    if (proposed.change !== "none") {
+      if (invocation.fromEndpoint === true) {
+        const path = relative(await realpath(ctx.location.directory), proposed.path).split(sep).join("/")
+        const reason = await endpointEdit(ctx, invocation, path)
+        if (reason) return output(blocked(reason))
+      } else {
         if (typeof ctx.permission?.assert !== "function" ||
             ![invocation.sessionID, invocation.messageID, invocation.id].every((item) => typeof item === "string" && item)) {
           return output(blocked("project_permission_unavailable"))
@@ -130,9 +157,18 @@ export async function registerOnboarding(ctx, projects, checkSetup, prGuard, tit
           action: "edit", resources: [path], save: [path],
         })
       }
-      const applied = await project.apply(values, request.expected_snapshot, { signal })
-      if (applied.state === "blocked") return output(applied)
-      return output({ ...applied, readiness: await ready(applied.enabled, true, applied.root) })
-    },
+    }
+    const applied = await project.apply(values, request.expected_snapshot, { signal })
+    if (applied.state === "blocked") return output(applied)
+    return output({ ...applied, readiness: await ready(applied.enabled, true, applied.root) })
+  }
+  await ctx.tool.transform((editor) => editor.add({
+    name: toolName,
+    description: `Preview or save a confirmed project preference: Smart Router (default), git workflow guidance, session titles, security review, or Creative Tim UI. ` +
+      `The frontend_skills feature is a read-only project setup preview. ` +
+      `For merge and cleanup decisions, use op "inspect", feature "git_workflow", to read the main checkout only. Follow the ${name} skill.`,
+    input,
+    execute: async (request, invocation) => ({ content: await answer(request, invocation) }),
   }))
+  return { input, answer }
 }
