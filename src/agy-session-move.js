@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { PROVIDER } from "./agy-client.js"
+import { PROVIDER, sessionProvider } from "./agy-client.js"
 import { isRunning, serverStart } from "./session-titles.js"
 
 export const DESCRIPTION = "vibe-workflow session move continue"
@@ -121,12 +121,14 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
       || typeof ctx.session?.context !== "function") return
     const gen = generations.get(sessionID) ?? 0
     const live = () => !closed && (generations.get(sessionID) ?? 0) === gen
-    const read = () => bounded(sessionID, Promise.all([ctx.session.get({ sessionID }), ctx.session.context({ sessionID })]))
+    // The provider is resolved inside the same bounded read, so the one deadline covers the default-model lookup too.
+    const read = () => bounded(sessionID, Promise.all([ctx.session.get({ sessionID }), ctx.session.context({ sessionID })])
+      .then(async ([info, raw]) => [info, raw, await sessionProvider(ctx, info)]))
 
-    const [info, raw] = await read()
+    const [info, raw, providerID] = await read()
     if (!live()) return
     const list = rowsOf(raw)
-    if (typeof info?.parentID === "string" || info?.model?.providerID !== PROVIDER || canonical(info?.location?.directory) !== here
+    if (typeof info?.parentID === "string" || providerID !== PROVIDER || canonical(info?.location?.directory) !== here
       || info?.outcome === "failed" || info?.outcome === "interrupted" || isRunning(info?.time, started) || !list) return
     const entries = turnOf(list, here)
     const lastAssistant = entries?.at(-1)?.row
@@ -148,10 +150,10 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
     try { await refreshNotes(sessionID) } catch {}
     // Re-reads the session: still idle, here, on AGY and not failed, with no row added after the turn's last assistant row.
     const confirm = async () => {
-      const [fresh, next] = await read()
+      const [fresh, next, freshProvider] = await read()
       const nextList = rowsOf(next)
       if (!live() || !nextList || isRunning(fresh?.time, started) || canonical(fresh?.location?.directory) !== here
-        || fresh?.model?.providerID !== PROVIDER || fresh?.outcome === "failed" || fresh?.outcome === "interrupted") return false
+        || freshProvider !== PROVIDER || fresh?.outcome === "failed" || fresh?.outcome === "interrupted") return false
       const at = nextList.findIndex((row) => row?.id === lastAssistant.id)
       return at !== -1 && !nextList.slice(at + 1).some((row) => row?.type === "user" || row?.type === "synthetic" || row?.type === "assistant")
     }

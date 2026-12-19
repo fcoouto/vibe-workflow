@@ -4311,6 +4311,44 @@ test("the onboard and council routes answer a top-level AGY session and refuse c
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+// OpenCode 2.6.3 leaves session.model unset on a session that runs the configured default model; the endpoint must still
+// see it as AGY.
+test("a default-model AGY session with no session.model reaches the endpoint's onboard and council routes", async (t) => {
+  withoutAgyEnv(t)
+  const f = await fixture(picking(), listed(info(), otherModel), (root) => orchestrated(root, {
+    model: { list: async () => listed(info(), otherModel),
+      default: async () => ({ location: { directory: root }, data: { providerID: "agy-client", id: "gemini-4-hydrogen" } }) },
+    session: { get: async ({ sessionID }) => ({ ...(await agySession(root)({ sessionID })), model: undefined }) } }))
+  try {
+    gitInit(f.root)
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ state: "checked", seats: [{ provider: "openai", id: "gpt-x",
+      status: "ok", paid_overflow: "blocked" }], admission: false, reservation: false, spend_permit: false }))
+    const info = await startedEndpoint(f)
+    const inspected = await ask(info, "onboard", "ses_test", { v: 1, op: "inspect", feature: "git_workflow" })
+    assert.equal(inspected.status, 200, inspected.body)
+    const seated = await ask(info, "council", "ses_test", { v: 1, seats: [{ seat: "Reviewer", model: "openai/gpt-x", variant: null }] })
+    assert.equal(seated.status, 200, seated.body)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("an agent's deny in its OpenCode 2.6.3 envelope refuses the onboard apply", async (t) => {
+  withoutAgyEnv(t)
+  const f = await fixture(picking(), listed(info(), otherModel), (root) => orchestrated(root, {
+    permission: { assert: async () => {} },
+    agent: { get: async () => ({ location: { directory: root }, data: { permissions: [{ action: "edit", resource: "*", effect: "deny" }] } }) },
+    session: { get: async ({ sessionID }) => agySession(root, sessionID === "ses_envelope" ? { agent: "reviewer" } : {})({ sessionID }) } }))
+  try {
+    gitInit(f.root)
+    await writeFile(join(f.root, "answer.json"), JSON.stringify({ state: "checked", seats: [], admission: false, reservation: false, spend_permit: false }))
+    const info = await startedEndpoint(f)
+    const preview = JSON.parse((await ask(info, "onboard", "ses_test", { v: 1, op: "preview", enabled: false })).body)
+    assert.equal(preview.state, "preview")
+    const denied = JSON.parse((await ask(info, "onboard", "ses_envelope", { v: 1, op: "apply", enabled: false,
+      expected_snapshot: preview.snapshot })).body)
+    assert.deepEqual([denied.state, denied.reason], ["blocked", "project_permission_denied"])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
 test("changing the project settings updates the AGY notes on the next prompt", async (t) => {
   withoutAgyEnv(t)
   const entries = []

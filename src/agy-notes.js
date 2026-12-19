@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
-import { PROVIDER } from "./agy-client.js"
+import { PROVIDER, sessionProvider } from "./agy-client.js"
 import { CREATIVE_TIM_FOUNDATION, CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT, shellQuote } from "./skill-advice.js"
 
 // agy-client clears input.system in its own context hook, so notes for its sessions travel through one per-session
@@ -23,7 +23,11 @@ export function canEdit(rules) {
   return allowed
 }
 
-const rulesOf = (owner) => (Array.isArray(owner?.permissions) ? owner.permissions : [])
+// An agent may come in OpenCode 2.6.3's `{ location, data }` envelope; its permissions are the data's.
+const rulesOf = (owner) => {
+  const list = (owner?.data ?? owner)?.permissions
+  return Array.isArray(list) ? list : []
+}
 
 // The Smart Router note for a top-level AGY session: the skill to load, and the launcher to run.
 export function routerNote(launcher) {
@@ -168,12 +172,18 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
       if (!live()) return
       if (own !== theirs) return
     }
-    // The prompt's model wins when it names one; OpenCode 2.6 prompts carry none, so the session's model decides.
-    const providerID = input?.prompt?.model?.providerID ?? session?.model?.providerID
-    if (providerID !== PROVIDER) return removeEntry(sessionID, live)
-    const agentID = typeof session?.agent === "string" ? session.agent : undefined
+    // The prompt's model wins when it names one, then the session's model. A known non-AGY model decides at once, and a
+    // missing session never falls back to the default model.
+    const direct = input?.prompt?.model?.providerID ?? session?.model?.providerID
+    if ((typeof direct === "string" && direct !== PROVIDER) || (!session && direct !== PROVIDER)) return removeEntry(sessionID, live)
+    const agentID = typeof session?.agent === "string" && session.agent ? session.agent : undefined
     const agent = agentID === undefined ? null : await agentInfo(agentID)
     if (!live()) return
+    // OpenCode 2.6.3 leaves session.model unset on the configured default model, so the agent or the default names it.
+    const providerID = typeof direct === "string" ? direct
+      : await sessionProvider(ctx, session, { promptModel: input?.prompt?.model, agent })
+    if (!live()) return
+    if (providerID !== PROVIDER) return removeEntry(sessionID, live)
     // The agent's rules come first, so the session's rules are the later ones and win.
     const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])
     // A missing session is not top-level: only a session the host reports, with no parent, gets the top-level notes.

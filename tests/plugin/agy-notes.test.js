@@ -17,8 +17,9 @@ const names = (h) => h.calls.map(([name]) => name)
 
 // A fake host. `info` merges into every session the host reports; `agents` maps agent IDs to agents. Entry calls
 // are recorded in `calls`, and each notesFor input in `seen`.
+// `defaultModel` is what ctx.model.default answers, in the OpenCode 2.6.3 `{ location, data }` envelope when given so.
 function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSession, agentGet, put, remove,
-  instructions = true, deadlineMs, ownDirectory } = {}) {
+  instructions = true, deadlineMs, ownDirectory, defaultModel } = {}) {
   const calls = []
   const seen = []
   const entry = {
@@ -31,6 +32,7 @@ function harness({ info = {}, agents = {}, notes = ["<note1>", "<note2>"], getSe
       ...(instructions && { instructions: { entry } }),
     },
     agent: { get: agentGet ?? (async ({ agentID }) => agents[agentID]) },
+    ...(defaultModel !== undefined && { model: { default: async () => defaultModel } }),
     ...(ownDirectory !== undefined && { location: { directory: ownDirectory } }),
   }
   const agy = createAgyNotes(ctx, { deadlineMs, notesFor: async (input) => {
@@ -170,6 +172,36 @@ test("the agent's rules come before the session's, and the last matching rule wi
   const sessionDenies = harness({ agents: { build: { permissions: [rule("allow")] } }, info: { permissions: [rule("deny")] } })
   await sessionDenies.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.equal(sessionDenies.seen[0].canEdit, false)
+})
+
+// OpenCode 2.6.3 leaves session.model unset on a session that runs the configured default model.
+test("a session with no session.model takes its provider from the default model and writes its notes on AGY", async () => {
+  const h = harness({ info: { model: undefined }, defaultModel: { location: { directory: "/p" }, data: { providerID: AGY.providerID, id: "gemini-4-hydrogen" } } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(names(h), ["put"])
+  assert.equal(h.seen.length, 1)
+})
+
+test("a session with no session.model on a non-AGY default model removes the entry", async () => {
+  const h = harness({ info: { model: undefined }, defaultModel: { data: { providerID: OPENAI.providerID, id: OPENAI.id } } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(h.calls, [["remove", { sessionID: "ses_1", key: ENTRY_KEY }]])
+  assert.deepEqual(h.seen, [])
+})
+
+test("a missing session never falls back to the default model, and removes its entry", async () => {
+  const h = harness({ getSession: async () => null, defaultModel: { data: { providerID: AGY.providerID, id: "gemini-4-hydrogen" } } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.deepEqual(names(h), ["remove"])
+  assert.deepEqual(h.seen, [])
+})
+
+test("an agent's deny in the OpenCode 2.6.3 envelope turns the edit note off", async () => {
+  const h = harness({ info: { model: undefined, agent: "build" },
+    agents: { build: { location: { directory: "/p" }, data: { permissions: [rule("deny")] } } },
+    defaultModel: { data: { providerID: AGY.providerID, id: "gemini-4-hydrogen" } } })
+  await h.agy.onPrompt({ sessionID: "ses_1", prompt })
+  assert.equal(h.seen[0].canEdit, false)
 })
 
 test("a session without an agent reads no agent rules", async () => {

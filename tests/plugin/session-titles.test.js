@@ -112,6 +112,8 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     // The copy that runs a session's hooks is the one for the session's folder, as on the real host.
     ...(located && { location: { directory } }), storage,
     tool: { hook: async (name, handler) => calls.hook.push([name, handler]) },
+    // What the host answers for a session with no session.model: the configured default, in its `{ location, data }` envelope.
+    model: { default: async () => facts.defaultModel },
     session: {
       hook: async (name, handler) => {
         if (!idleHook || name !== "experimental.idle") throw Error("unsupported hook")
@@ -3111,6 +3113,15 @@ test("a planless AGY edit binds a two-cell work meter without any step event", a
 test("OpenCode 2.6.3 content rows: an AGY spec write binds at one cell, with the idle row after the turn", async (t) => {
   const h = await host(t)
   h.facts.models = { ses_1: AGY }
+  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: SPEC })] }, { type: "idle", id: "idle_1", outcome: "succeeded" }] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(h.storage.data.get(KEY).task.spec, join(h.root, SPEC))
+})
+
+test("a session on the default AGY model, with no session.model, ingests its content rows into Title Sync", async (t) => {
+  const h = await host(t)
+  h.facts.defaultModel = { location: { directory: h.root }, data: { providerID: AGY, id: "gemini-4-hydrogen" } }
   h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: SPEC })] }, { type: "idle", id: "idle_1", outcome: "succeeded" }] }
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))

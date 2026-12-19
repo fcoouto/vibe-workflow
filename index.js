@@ -13,7 +13,7 @@ import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
-import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER } from "./src/agy-client.js"
+import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER, sessionModel, sessionProvider } from "./src/agy-client.js"
 import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
@@ -835,7 +835,7 @@ export default {
     // The session's model, or null when the host cannot name it; never throws.
     async function ratedModel(sessionID) {
       try {
-        const model = (await ctx.session.get({ sessionID }))?.model
+        const model = await sessionModel(ctx, await ctx.session.get({ sessionID }))
         return typeof model?.providerID === "string" && typeof model?.id === "string"
           ? { providerID: model.providerID, id: model.id } : null
       } catch { return null }
@@ -1016,9 +1016,9 @@ export default {
       try {
         const info = await ctx.session.get({ sessionID })
         const folder = info?.location?.directory
-        const providerID = info?.model?.providerID
-        if (typeof info?.parentID === "string") return null
-        return typeof folder === "string" && typeof providerID === "string" ? { directory: folder, providerID } : null
+        if (typeof info?.parentID === "string" || typeof folder !== "string") return null
+        const providerID = await sessionProvider(ctx, info)
+        return typeof providerID === "string" ? { directory: folder, providerID } : null
       } catch { return null }
     }
     // Started on first need, never at setup: OpenCode lists no plugins until setup has finished, so an earlier check

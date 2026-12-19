@@ -15,6 +15,56 @@ export const NOTICES = {
 
 export const isOrchestrator = (id) => /orchestrator/i.test(id)
 
+// A model reference as `{ providerID, id }` (`id` is null when only the provider is known), or null. A string is
+// "provider/id" with an optional "#variant"; an object may use OpenCode 2.6.3's `{ location, data }` envelope.
+function parseModel(model) {
+  if (typeof model === "string") {
+    const text = model.trim().split("#")[0]
+    const at = text.indexOf("/")
+    if (at <= 0) return null
+    const providerID = text.slice(0, at).trim()
+    const id = text.slice(at + 1).trim()
+    return providerID ? { providerID, id: id || null } : null
+  }
+  if (model && typeof model === "object") {
+    const m = model.data && typeof model.data === "object" ? model.data : model
+    if (typeof m.providerID !== "string" || !m.providerID.trim()) return null
+    const raw = m.id ?? m.modelID
+    return { providerID: m.providerID.trim(), id: typeof raw === "string" && raw.trim() ? raw.trim() : null }
+  }
+  return null
+}
+
+// The model a session runs, or null. OpenCode 2.6.3 leaves `session.model` unset when the session runs the configured
+// default, so the prompt's model, then the agent's model, then the default model for the session's folder answer instead.
+// A missing session never falls back to the default. `agent` is the agent already read by the caller (null when it has
+// none); when it is undefined, the agent is read here.
+export async function sessionModel(ctx, session, { promptModel, agent } = {}) {
+  const direct = parseModel(promptModel) ?? parseModel(session?.model)
+  if (direct) return direct
+  if (!session) return null
+  const agentID = typeof session.agent === "string" && session.agent.trim() ? session.agent.trim() : null
+  if (agentID !== null) {
+    let info = agent
+    if (info === undefined) {
+      try { info = await ctx?.agent?.get?.({ agentID }) } catch { info = null }
+    }
+    const fromAgent = parseModel((info?.data ?? info)?.model)
+    if (fromAgent) return fromAgent
+  }
+  const directory = typeof session?.location?.directory === "string" && session.location.directory
+    ? session.location.directory : ctx?.location?.directory
+  try {
+    const def = await ctx?.model?.default?.(typeof directory === "string" ? { location: { directory } } : undefined)
+    return parseModel(def)
+  } catch { return null }
+}
+
+// The provider of the model a session runs, or null. See sessionModel.
+export async function sessionProvider(ctx, session, options) {
+  return (await sessionModel(ctx, session, options))?.providerID ?? null
+}
+
 // True when `version` is a dotted number at or above `floor`. A version that is not dotted numbers is not trusted.
 function atLeast(version, floor) {
   if (!/^\d+(\.\d+)*$/.test(version)) return false

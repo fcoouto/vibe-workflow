@@ -37,11 +37,13 @@ const arrive = (s) => {
 
 // A fake host: one session's info and context rows, the ctx.session calls, and a `calls` log. `hold` delays
 // the next lookups until it resolves; each lookup reads it when called.
-function host({ sessionID = `ses_${++seq}`, dir = HERE, info = {}, list = [user(), turn("msg_a1")], synthetic } = {}) {
+// `defaultModel` is what ctx.model.default answers for a session with no session.model.
+function host({ sessionID = `ses_${++seq}`, dir = HERE, info = {}, list = [user(), turn("msg_a1")], synthetic, defaultModel } = {}) {
   const calls = []
   const state = { info: { id: sessionID, model: AGY, location: { directory: dir }, time: { busy: 100, idle: 200 }, ...info }, list, hold: null }
   const ctx = {
     location: { directory: dir },
+    ...(defaultModel !== undefined && { model: { default: async () => defaultModel } }),
     session: {
       async get({ sessionID: id }) {
         calls.push(["get", id])
@@ -372,6 +374,18 @@ test("ignores events after close()", async (t) => {
 })
 
 // A turn that failed or was interrupted never resumes, and a move counts only for the folder its call named.
+// OpenCode 2.6.3 leaves session.model unset when the session runs the configured default model.
+test("resolves the provider from the default model when session.model is unset", async (t) => {
+  const onAgy = setup(t, { host: { info: { model: undefined }, defaultModel: { data: { providerID: AGY.providerID, id: "gemini-4-neon" } } } })
+  arrive(onAgy)
+  await settle()
+  assert.equal(onAgy.synthetics().length, 1)
+  const onOther = setup(t, { host: { info: { model: undefined }, defaultModel: { data: { providerID: OTHER.providerID, id: OTHER.id } } } })
+  arrive(onOther)
+  await settle()
+  assert.equal(onOther.synthetics().length, 0)
+})
+
 test("stays silent when the turn ended with a failed or interrupted idle row", async (t) => {
   for (const outcome of ["failed", "interrupted"]) {
     const s = setup(t, { host: { list: [user(), contentTurn("msg_a1"), { id: `idle_${outcome}`, type: "idle", outcome }] } })

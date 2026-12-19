@@ -24,7 +24,9 @@ async function endpointEdit(ctx, invocation, path) {
   if (agentID !== null) {
     try { agent = await ctx.agent?.get?.({ agentID }) } catch {}
   }
-  const rules = [...(Array.isArray(agent?.permissions) ? agent.permissions : []),
+  // OpenCode 2.6.3 wraps an agent in `{ location, data }`; its permissions are the data's.
+  const agentPerms = (agent?.data ?? agent)?.permissions
+  const rules = [...(Array.isArray(agentPerms) ? agentPerms : []),
     ...(Array.isArray(session.permissions) ? session.permissions : [])]
   if (!canEdit(rules)) return "project_permission_denied"
   try {

@@ -5,7 +5,7 @@ import { classify, titleActions } from "./pr-advice.js"
 import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
-import { PROVIDER as AGY_PROVIDER } from "./agy-client.js"
+import { PROVIDER as AGY_PROVIDER, sessionProvider } from "./agy-client.js"
 
 // The meter is five medium circles, each followed by U+FE0E so macOS draws it as text, not as a color emoji.
 // The desktop's UI font (Inter) lacks them; macOS supplies them aligned and between Inter's two circle sizes.
@@ -199,8 +199,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     parents.delete(sessionID)
     parents.set(sessionID, typeof info?.parentID === "string" ? info.parentID : null)
     if (parents.size > MAX_PARENTS) parents.delete(parents.keys().next().value)
+    // Resolved before the cache is written: a session on the default model is cached under its real provider.
+    const provider = info ? await sessionProvider(ctx, info) : null
     providers.delete(sessionID)
-    providers.set(sessionID, typeof info?.model?.providerID === "string" ? info.model.providerID : null)
+    providers.set(sessionID, provider)
     if (providers.size > MAX_PARENTS) providers.delete(providers.keys().next().value)
     return info
   }
@@ -703,7 +705,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const cached = providers.get(sessionID)
       if (cached === null || (typeof cached === "string" && cached !== AGY_PROVIDER)) return
       const info = await read(sessionID)
-      if (info?.model?.providerID !== AGY_PROVIDER || await owns(info) !== true || !current(sessionID, admitted)) return
+      if (providers.get(sessionID) !== AGY_PROVIDER || await owns(info) !== true || !current(sessionID, admitted)) return
       let timer
       const raw = await Promise.race([ctx.session.context({ sessionID }),
         new Promise((done) => { timer = setTimeout(done, deadline) })]).finally(() => clearTimeout(timer))
