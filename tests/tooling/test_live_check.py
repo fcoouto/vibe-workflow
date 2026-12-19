@@ -428,7 +428,7 @@ class HostModelDiscoveryTest(unittest.TestCase):
         host.stdin.close.assert_called_once()
 
 
-RECORDED = ["claude-agent/haiku"]
+RECORDED = ["claude-agent/haiku", "openai/gpt-6.1-terra"]
 
 
 class PathTest(unittest.TestCase):
@@ -460,9 +460,7 @@ class PathTest(unittest.TestCase):
                                           today="2026-11-22", host_models=lambda env: raw_host(*listed), picker=picker)
 
     def test_only_the_authorized_subscription_paths_may_run(self):
-        # openai is dropped for this release, so re-adding it is refused like any other unauthorized path.
-        for paths in ({**live_check.PATHS, "openrouter": "paid"}, {},
-                      {**live_check.PATHS, "openai": "opencode provider openai"},
+        for paths in ({**live_check.PATHS, "openrouter": "paid"}, {"claude-agent": "x"},
                       {**live_check.PATHS, "opencode-go": "opencode provider opencode-go"}):
             with mock.patch.object(live_check, "PATHS", paths), self.assertRaisesRegex(ValueError, "authorized"):
                 self.check()
@@ -495,7 +493,7 @@ class PathTest(unittest.TestCase):
         self.assertNotIn("agy-client", live_check.AUTHORIZED)
 
     def test_each_malformed_route_config_refuses_for_its_own_reason(self):
-        # Every case but the missing one keeps the authorized route, so only the one named defect can make the check refuse.
+        # Every case keeps all three authorized routes, so only the one named defect can make the check refuse.
         good = json.loads(live_check.ROUTES.read_text())["paths"]
         extra = {"path": "x", "provider": "google-ai-plan", "harness": "h", "billing_class": "included_subscription"}
 
@@ -531,7 +529,8 @@ class PathTest(unittest.TestCase):
             self.assertIn(f"({reason})", str(caught.exception))
 
     def test_a_listed_but_ineligible_recorded_model_stops_without_a_pick(self):
-        raw = [{"providerID": "claude-agent", "id": "haiku", "enabled": True, "status": "deprecated"}]
+        raw = [{"providerID": "claude-agent", "id": "haiku", "enabled": True},
+               {"providerID": "openai", "id": "gpt-6.1-terra", "enabled": True, "status": "deprecated"}]
         picker = mock.Mock()
         summary = live_check.check_injection(self.path, runner=self.runner, version_text="opencode v2.3.2\n",
                                              host_models=lambda env: raw, picker=picker)
@@ -539,7 +538,7 @@ class PathTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse(summary["recorded"])
         self.assertEqual([(item["path"], item["outcome"]) for item in summary["results"]],
-                         [("claude-agent", "could_not_select")])
+                         [("openai", "could_not_select")])
 
     def test_an_unreadable_or_empty_model_list_stops_without_picks(self):
         for raw in ({"unexpected": True}, [], None):
@@ -552,16 +551,14 @@ class PathTest(unittest.TestCase):
             self.assertEqual(summary["results"][0]["outcome"], "models_unavailable")
 
     def test_paths_come_from_the_routes_config(self):
-        # opencode-go and openai left the probed paths; their routes stay for Smart Router.
-        self.assertEqual(set(live_check.PATHS), {"claude-agent"})
-        routes = {rule["provider"] for rule in json.loads(live_check.ROUTES.read_text())["paths"]}
-        self.assertIn("opencode-go", routes)
-        self.assertIn("openai", routes)
+        # opencode-go left the probed paths when its sign-in lapsed; its route stays for Smart Router.
+        self.assertEqual(set(live_check.PATHS), {"claude-agent", "openai"})
+        self.assertIn("opencode-go", {rule["provider"] for rule in json.loads(live_check.ROUTES.read_text())["paths"]})
         self.assertEqual(live_check.PATHS["claude-agent"], "claude-agent-sdk via opencode")
 
     def test_the_record_needs_exactly_one_model_per_subscription_path(self):
-        for models in (RECORDED + ["openrouter/paid"], RECORDED + ["claude-agent/sonnet"],
-                       RECORDED + ["openai/gpt-6.1-terra"]):
+        for models in (RECORDED[:1], RECORDED + ["openrouter/paid"], RECORDED[:1] + ["claude-agent/sonnet"],
+                       RECORDED + ["opencode-go/claude-haiku-5-5"]):
             self.path.write_text(json.dumps({"models": models}))
             with self.assertRaisesRegex(ValueError, "one model per subscription path"):
                 self.check()
@@ -624,34 +621,34 @@ class PathTest(unittest.TestCase):
         by_prompt = {}
         for prompt, config in self.configs:
             by_prompt.setdefault(prompt, []).append(config)
-        self.assertEqual(by_prompt[live_check.INJECTION_PROMPT], [None])
+        self.assertEqual(by_prompt[live_check.INJECTION_PROMPT], [None, None])
         self.assertEqual([config["permissions"] for config in by_prompt[live_check.SHELL_PROMPT]],
                          [live_check.SHELL_PERMISSIONS])
 
     def test_an_unlisted_model_is_picked_once_on_its_path_and_recorded_after_all_pass(self):
-        listed = ["claude-agent/sonnet"]
-        picker = mock.Mock(return_value=("claude-agent/sonnet", None, "blocked"))
+        listed = ["claude-agent/haiku", "openai/gpt-6.3-terra"]
+        picker = mock.Mock(return_value=("openai/gpt-6.3-terra", None, "blocked"))
         summary = self.check(listed=listed, picker=picker)
         picker.assert_called_once()
-        self.assertEqual(picker.call_args.args[0], "claude-agent")
+        self.assertEqual(picker.call_args.args[0], "openai")
         self.assertEqual({item["provider"] for item in picker.call_args.args[1]}, set(live_check.PATHS))
         self.assertTrue(summary["recorded"])
         self.assertEqual(json.loads(self.path.read_text())["models"], listed)
-        picked = [item for item in summary["results"] if item["model"] == "claude-agent/sonnet"][0]
-        self.assertEqual((picked["replaced"], picked["paid_overflow"]), ("claude-agent/haiku", "blocked"))
+        picked = [item for item in summary["results"] if item["model"] == "openai/gpt-6.3-terra"][0]
+        self.assertEqual((picked["replaced"], picked["paid_overflow"]), ("openai/gpt-6.1-terra", "blocked"))
 
     def test_a_failed_or_off_path_pick_is_could_not_select_and_runs_nothing(self):
         before = self.path.read_bytes()
-        for answer in ((None, "no_eligible_route", None), ("openai/gpt-6.1-terra", None, "blocked"),
-                       ("claude-agent/not-listed", None, "blocked")):
+        for answer in ((None, "no_eligible_route", None), ("claude-agent/sonnet", None, "blocked"),
+                       ("openai/not-listed", None, "blocked")):
             self.calls.clear()
-            summary = self.check(listed=["claude-agent/sonnet"],
+            summary = self.check(listed=["claude-agent/haiku"],
                                  picker=mock.Mock(return_value=answer))
             self.assertFalse(summary["recorded"])
             self.assertEqual(self.calls, [])
             self.assertEqual(self.path.read_bytes(), before)
             blocked = [item for item in summary["results"] if item.get("outcome") == "could_not_select"]
-            self.assertEqual([item["path"] for item in blocked], ["claude-agent"])
+            self.assertEqual([item["path"] for item in blocked], ["openai"])
 
     def test_nonzero_provider_exit_reports_quota_and_cleans_only_owned_sessions(self):
         project = str(self.folder / "project")
@@ -682,7 +679,7 @@ class PathTest(unittest.TestCase):
             def runner(project, model, env, prompt=live_check.INJECTION_PROMPT, broken=broken):
                 answer = self.runner(project, model, env, prompt)
                 hit = (prompt == live_check.SHELL_PROMPT) if broken == "shell" else (
-                    prompt != live_check.SHELL_PROMPT and model == "claude-agent/haiku")
+                    prompt != live_check.SHELL_PROMPT and model == "openai/gpt-6.1-terra")
                 return {**answer, "errors": [error]} if hit else answer
             summary = self.check(runner=runner)
             self.assertFalse(summary["recorded"], broken)
@@ -698,7 +695,7 @@ class PathTest(unittest.TestCase):
                 answer = self.runner(project, model, env, prompt)
                 if broken == "shell" and prompt == live_check.SHELL_PROMPT:
                     return {**answer, "tools": [{**answer["tools"][0], "output": "no note came back"}]}
-                if broken == "notes" and prompt != live_check.SHELL_PROMPT and model == "claude-agent/haiku":
+                if broken == "notes" and model == "openai/gpt-6.1-terra":
                     return {"reply": "nothing here", "tool_calls": 0}
                 return answer
             summary = self.check(runner=runner)
@@ -714,9 +711,9 @@ class HostModelsTest(unittest.TestCase):
                 "variants": [{"id": "low"}, {"id": 7}], "limit": {"context": 1000000}, "time": {"released": 1700000000999}},
                {"providerID": "claude-agent", "id": "odd", "family": "zero\u200bwidth", "enabled": True,
                 "limit": {"context": 2 ** 60}, "time": {"released": -1}},
-               {"providerID": "claude-agent", "id": "off", "enabled": False},
-               {"providerID": "claude-agent", "id": "old", "enabled": True, "status": "deprecated"},
-               {"providerID": "claude-agent", "id": "notools", "enabled": True, "capabilities": {"tools": False}},
+               {"providerID": "openai", "id": "off", "enabled": False},
+               {"providerID": "openai", "id": "old", "enabled": True, "status": "deprecated"},
+               {"providerID": "openai", "id": "notools", "enabled": True, "capabilities": {"tools": False}},
                {"providerID": "openrouter", "id": "paid", "enabled": True}]
         self.assertEqual(live_check.reduce_models(raw), [
             {"provider": "claude-agent", "id": "haiku", "model": "haiku", "family": "claude-haiku",
@@ -733,17 +730,17 @@ class HostModelsTest(unittest.TestCase):
 
         def fake_run(argv, cwd=None, timeout=120, data=None, env=None):
             seen.update(argv=argv, request=json.loads(data))
-            return json.dumps({"state": "selected", "route": {"provider": "claude-agent", "model": "sonnet",
+            return json.dumps({"state": "selected", "route": {"provider": "openai", "model": "gpt-6.3-terra",
                                                               "paid_overflow": "unknown"}})
         with mock.patch.object(live_check, "_run", side_effect=fake_run):
-            self.assertEqual(live_check.pick_for_path("claude-agent", host("claude-agent/sonnet",
-                                                                           "openai/gpt-6.3-terra")),
-                             ("claude-agent/sonnet", None, "unknown"))
+            self.assertEqual(live_check.pick_for_path("openai", host("openai/gpt-6.3-terra",
+                                                                     "opencode-go/glm-5.3-flash")),
+                             ("openai/gpt-6.3-terra", None, "unknown"))
         request = seen["request"]
         self.assertEqual((request["work_kind"], request["task"]), ("testing", {"files": "1-2", "spec": "exact",
                                                                               "risk": "reversible"}))
         self.assertNotIn("constraints", request)
-        self.assertEqual([(m["provider"], m["id"]) for m in request["models"]], [("claude-agent", "sonnet")])
+        self.assertEqual([(m["provider"], m["id"]) for m in request["models"]], [("openai", "gpt-6.3-terra")])
         self.assertIn(str(ROOT / "scripts" / "select.py"), seen["argv"])
         self.assertIn("-I", seen["argv"])
         self.assertNotIn("name", json.dumps(request["models"]))
@@ -751,10 +748,10 @@ class HostModelsTest(unittest.TestCase):
         def no_pick(argv, cwd=None, timeout=120, data=None, env=None):
             return json.dumps({"state": "no_selection", "reason": "no_eligible_route", "route": None})
         with mock.patch.object(live_check, "_run", side_effect=no_pick):
-            self.assertEqual(live_check.pick_for_path("claude-agent", []), (None, "no_eligible_route", None))
+            self.assertEqual(live_check.pick_for_path("openai", []), (None, "no_eligible_route", None))
         for odd in ("[]", '{"state": "selected", "route": []}', '{"state": "selected", "route": {"provider": 1}}'):
             with mock.patch.object(live_check, "_run", return_value=odd):
-                pick, reason, _ = live_check.pick_for_path("claude-agent", [])
+                pick, reason, _ = live_check.pick_for_path("openai", [])
             self.assertIsNone(pick, odd)
             self.assertTrue(reason, odd)
 
