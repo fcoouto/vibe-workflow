@@ -86,8 +86,8 @@ updating Title Sync, and continuing automatically across `session_move`—withou
   `opencode-agy-client`'s own single-shot reload and permission recovery.
 - **Instruction budget and churn (designer call).** `opencode-agy-client` caps combined session instructions
   at 32,000 characters and re-sends `<context key="vibe-workflow.notes">` only when its text hash changes.
-  The full `vibe-workflow.notes` entry is capped at **4,500 characters** worst-case with every feature
-  enabled (~14% of the 32,000-character limit; ~2,400 characters without Creative Tim) and contains no
+  The full `vibe-workflow.notes` entry is capped at **6,200 characters** worst-case with every feature
+  enabled (~19% of the 32,000-character limit; ~4,000 characters without Creative Tim) and contains no
   per-prompt git subprocess sweeps, session-list polls, timestamps or one-shot toggles, so its hash never
   flips unless project settings or the session's checkout changes.
 - **Prompt hook deadline.** `src/agy-notes.js` bounds `onPrompt` at `DEADLINE_MS = 1500`. Passing the
@@ -207,7 +207,7 @@ model or when no note applies.
        Council always has the launcher path.
   2. *Onboarded project workflow policy (`onboarded() === true`):* One compact, purely settings-derived
      block (no per-prompt git subprocesses or `session.list` scans, keeping total `vibe-workflow.notes`
-     under **4,500 characters** worst-case) covering the active rules from `src/skill-advice.js` and
+     under **6,200 characters** worst-case) covering the active rules from `src/skill-advice.js` and
      `src/pr-advice.js`:
      - *Questions:* Use the client's native question tool (`ask_question`, corresponding to OpenCode's
        `question`) whenever a skill or workflow step asks for user choices or approval.
@@ -411,7 +411,7 @@ model or when no note applies.
     skip, `session.moved` cache clear across primary -> worktree -> primary round-trips, `refresh(sessionID)`
     updating notes before synthetic turns, single `session.get` per prompt, Smart Router on vs off launcher
     bridge note, live reflection of `git_workflow` (`agent_merge`, `worktree_cleanup`), `security_review`
-    (`shipCheck`), deduplicated `creative_tim_ui`, worst-case `< 4,500`-character budget assertion with all
+    (`shipCheck`), deduplicated `creative_tim_ui`, worst-case `< 6,200`-character budget assertion with all
     features enabled, and byte-identical stability across repeated prompts.
   - `request-check`, `orchestrator-endpoint`, `onboarding`, `council` and `test_vibe_select_cli.py`:
     `boolean`, `null`, `pattern` and `anyOf` validation; `/v1/onboard` (`inspect`, `preview`, permission-checked
@@ -452,7 +452,7 @@ model or when no note applies.
 - Exact wording of the compact AGY policy lines, provided every decision above (`agent_merge`,
   `worktree_cleanup`, detached-HEAD branch creation, `session_move` no-`continue`, sized test gate, design
   and plan reviews, parallel schedule approval, UI polish, `shipCheck`, `CREATIVE_TIM_REVIEW`,
-  `ask_question`, `MODEL_NOTE`, and user override) is stated unambiguously and fits within the 4,500-character
+  `ask_question`, `MODEL_NOTE`, and user override) is stated unambiguously and fits within the 6,200-character
   ceiling.
 - Exact `ctx.session.context` response envelope normalization (`Array.isArray(raw) ? raw : raw?.messages ?? raw?.data`,
   matching `src/claude-limit-events.js` and `src/agy-limit-events.js`).
