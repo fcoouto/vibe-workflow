@@ -12,6 +12,8 @@ Agents may merge only when `state` is `"on"` and `agent_merge` is `true`.
 A missing, off, blocked or not-onboarded result means the user merges.
 An explicit request from the user authorizes one merge either way.
 
+When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object.
+
 ## Lifecycle
 
 1. **Open as a draft.** Title it `[BLOCKED] <title>` and open it as a draft. Write

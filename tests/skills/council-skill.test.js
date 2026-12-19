@@ -23,6 +23,12 @@ test("procedure carries the process, roster and failure rules", async () => {
   ])
 })
 
+test("the roster step falls back to the vibe-select CLI with the same JSON when the tool is absent", async () => {
+  hasAll(await read("references/procedure.md"), [
+    "When `vibe_council_roster` is not in your tool list, run `<command from your vibe-workflow notes> council '<json>'` with the same JSON object.",
+  ])
+})
+
 test("AGY seats build the subagent model from the roster model and variant, not a model_ref", async () => {
   const text = await read("references/procedure.md")
   assert.ok(!text.includes("model_ref"), "procedure still names model_ref")

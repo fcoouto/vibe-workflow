@@ -89,6 +89,8 @@ project setup procedure in step 10 of
 `../../vibe-onboard-project/references/procedure.md`. If `project_onboarded`
 is false, use project onboarding.
 
+When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object.
+
 Creative Tim UI and Trail of Bits are managed in the project. For a targeted
 check, use a read-only `vibe_workflow_onboard` preview with `enabled: true` for
 `creative_tim_ui` or `security_review`, without applying it. The preview's `root`

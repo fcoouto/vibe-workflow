@@ -623,6 +623,14 @@ test("the onboarding procedure carries no AGY question, sign-in check or command
   assert.doesNotMatch(text, /agy_cli|Antigravity|vibe-agy-cli|agy was not found/)
 })
 
+test("the onboarding skill falls back to the vibe-select CLI with the same JSON when onboard is absent", async (t) => {
+  const { skills } = await fixture(t)
+  const skill = skills.get("vibe-onboard-project")
+  const text = await readFile(skill.path, "utf8")
+  assert.ok(text.includes("When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object."))
+  assert.doesNotMatch(text, /agy_cli|Antigravity|vibe-agy-cli|agy was not found/)
+})
+
 // One numbered step of the procedure, as a single line of text.
 const stepOf = (text, number) => text.match(new RegExp(`^${number}\\. .*(?:\\n(?!\\d+\\. ).*)*`, "m"))?.[0].replace(/\s+/g, " ")
 const procedure = async (t) => {

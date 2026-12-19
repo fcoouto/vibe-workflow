@@ -73,6 +73,13 @@ test("workspace setup names the launcher, offers no shell allow rule, and explai
   assert.match(flat, /commands chained after it/)
 })
 
+test("project skills fall back to the vibe-select CLI with the same JSON when onboard is absent", async () => {
+  const [, skill] = await registered()
+  const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")
+  const section = procedure.split("\n## Project skills")[1]?.split("\n## ")[0] ?? ""
+  assert.ok(section.includes("When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object."))
+})
+
 test("workspace setup sends optional project skills through project setup", async () => {
   const [, skill] = await registered()
   const procedure = await readFile(new URL("./references/procedure.md", `file://${skill.path}`), "utf8")

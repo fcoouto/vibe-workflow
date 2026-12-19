@@ -1045,7 +1045,12 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   `ctx.session.hook("prompt", ...)` with a 1.5 s (`1500` ms) deadline. The model is read from
   `prompt.model` or `session.model` (OpenCode 2.6 prompts carry no model). Non-AGY prompts or empty
   note lists remove the entry. `canEdit` evaluates agent then session permissions (last full-scope
-  `edit`/`*` rule wins). `session.deleted` forgets cached text (up to 256 sessions).
+  `edit`/`*` rule wins). `session.deleted` and `session.moved` forget cached text (up to 256 sessions),
+  so the next prompt writes the entry again in the folder the session now sits in; `refresh(sessionID)`
+  runs the same work without a prompt object, for the synthetic resume turns of `src/agy-session-move.js`.
+  The top-level policy (`agyWorkflowNotes`) is built from the settings and the checkout directory only:
+  the same settings give byte-identical text, and with every feature on, Creative Tim included, the entry
+  stays under `6,200` characters (`tests/plugin/agy-notes.test.js`). Settings changes show on the next prompt.
 - **Quota events (`src/agy-limit-events.js`).** Watches `session.step.failed` on `agy-client`
   models for HTTP `429` with `insufficient_quota` or `rate_limit_exceeded`, looks up the
   assistant row's model via `ctx.session.context` (2 s timeout), maps `claude`/`gpt` to `claude`
@@ -1064,11 +1069,13 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   windows, scores each model by its own lab's OpenRouter entry, breaks ties in favor of the
   model's home plan, and gates exhausted groups until a fresh reading or reset clears the pause.
 - **Orchestrator (`src/orchestrator-endpoint.js`, `scripts/vibe-select.py`).** Started in `index.js`
-  lazily, on the first top-level `agy-client` prompt while Smart Router is on, and only when
-  `opencode-agy-client` is installed. It is not started at setup, because OpenCode 2.6.3 returns an
-  empty `ctx.plugin.list()` during plugin setup; after close, no prompt starts it. Listens on `127.0.0.1` with a random port and a
+  lazily, on the first top-level `agy-client` prompt, whether Smart Router is on or off, and only when
+  `opencode-agy-client` is installed (`agy.installed()`). It is not started at setup, because OpenCode 2.6.3 returns an
+  empty `ctx.plugin.list()` during plugin setup; after close, no prompt starts it. A subagent never starts it.
+  Listens on `127.0.0.1` with a random port and a
   32-byte random bearer token compared in constant time (`timingSafeEqual` on SHA-256 digests),
-  requires `Host: 127.0.0.1:<port>` and `POST` to `/v1/select` or `/v1/rate`, enforces a `65536`-byte
+  requires `Host: 127.0.0.1:<port>` and `POST` to `/v1/select`, `/v1/rate`, `/v1/onboard` or `/v1/council`
+  (`onboard` and `council` share the schemas and core handlers of `src/onboarding.js` and `src/council.js`), enforces a `65536`-byte
   (`MAX_BYTES`) streaming body limit (413 `too_large`), checks `session_id` and `request` via
   `src/request-check.js`, and refuses unless the session exists, matches `directory`, and runs on
   `agy-client` (fail closed; otherwise `not_agy_session`). A child session, one with a string `parentID`,
@@ -1080,10 +1087,14 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   malformed ones) sorted with nearest working directory first, refuses invalid, non-finite
   (`NaN`, `Infinity`, `1e999`) or over-`65536`-byte arguments or missing `OPENCODE_SESSION_ID` locally,
   sends compact UTF-8 JSON, forwards over
-  loopback with no redirects or proxies (`90` s timeout), moves on after a failed connection (no HTTP answer) and for `401`/`404`/`405`/`421` or
+  loopback with no redirects or proxies (`90` s timeout; `300` s for `onboard`, so a human can review an
+  interactive `edit: ask` approval), moves on after a failed connection (no HTTP answer) and for `401`/`404`/`405`/`421` or
   `foreign_session`. Any other answer ends the search and is printed as the endpoint sent it: a `200` answer
-  exits `0`, others (such as `not_agy_session`) exit `1`. When no endpoint answers usefully, it reports
+  exits `0`, others (such as `not_agy_session`) exit `1`. A forward that times out (`TimeoutError`, caught
+  before `OSError`, which it subclasses) ends the search at once with `{"state":"failed","reason":"timeout"}`
+  and exit `1`; it never falls through to `no_endpoint`. When no endpoint answers usefully, it reports
   `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`).
+  `vibe-select onboard '<json>'` and `vibe-select council '<json>'` use the same launcher.
   It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
   (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
   `src/agy-notes.js` adds `routerNote(launcher)` only to top-level `agy-client` sessions while Smart
@@ -1091,6 +1102,23 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   prompt writes or removes a note entry afterwards.
   No shell allow rule is offered for the launcher: the workspace procedure says OpenCode's default policy
   already allows shell commands, and a `<launcher path> *` rule would also allow commands chained after it.
+- **Session move auto-continue (`src/agy-session-move.js`).** Each location copy owns one instance, but only
+  the destination copy (the folder the session now sits in) acts. After `session.moved` into its folder, or
+  after `session.execution.succeeded` within 10 s of such a move, it waits 250 ms, refreshes the notes
+  (`refresh(sessionID)`), confirms the session is still idle and its last assistant row is still last, then
+  sends one `ctx.session.synthetic` resume turn (`description` `vibe-workflow session move continue`,
+  `delivery: "queue"`, `resume: true`). A failed send retries once after 500 ms. It resumes only a top-level
+  AGY session whose finished turn holds a completed `executed: true` `session move` tool part, claims that
+  turn once across copies, and stops after 2 resumes since the last user message. Any new execution start or
+  failure, deletion or close cancels it. Each session lookup is bounded to 2 s.
+- **Title Sync on AGY turns (`src/session-titles.js`).** AGY runs its own tools, so native hooks never see
+  them. At turn end, on the session's own queue and before the turn is evaluated, `ingestAgyTurn` reads the
+  rows after the last user or synthetic row (one `session.context` read, bounded by the 3 s deadline; a
+  non-AGY session costs at most one read) and ingests each completed `executed: true` part once: a `write`
+  of a spec or plan path routes an artifact, `write` and `edit` paths count as edits, and a verified
+  foreground exit-0 `shell` command records push, PR create and PR merge in order, as the native shell hook
+  does. A row written before a `location-switched` row takes that row's `previous.location.directory`, so a
+  tool call made before a move keeps its own folder. A row that also has a native message is skipped.
 
 ## Claude subscription limits: what is known
 
