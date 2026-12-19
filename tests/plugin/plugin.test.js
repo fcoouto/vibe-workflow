@@ -16,14 +16,6 @@ import { FRONTEND_CONTEXT } from "../../src/skill-advice.js"
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
 process.env.XDG_STATE_HOME = await realpath(process.env.VCW_TEST_HOME)
-const grant = join(process.env.XDG_STATE_HOME, "vibe-workflow/agy-cli/enabled.json")
-await mkdir(join(grant, ".."), { recursive: true, mode: 0o700 })
-
-async function withOldConsent(t) {
-  await writeFile(grant, "true\n", { mode: 0o600 })
-  t.after(() => rm(grant, { force: true }))
-}
-
 const agyAvailableCtx = () => ({
   plugin: { list: async () => [{ id: "opencode-agy-client", source: { type: "package", target: "opencode-agy-client", version: "0.9.0" } }] },
   integration: {
@@ -331,7 +323,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -3514,60 +3506,6 @@ test("no /vibe-agy-cli command", async (t) => {
   const cleanup = await (await load()).setup(h.ctx)
   t.after(() => cleanup?.())
   assert.equal(commands.has("vibe-agy-cli"), false)
-})
-
-test("missing notice once", async (t) => {
-  // Without the consent file: never shown.
-  {
-    const f = await fixture(echo, listed(info()), { plugin: { list: async () => [] } })
-    t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
-    await writeFile(join(f.root, "answer.json"), selectedWith({}))
-    const first = JSON.parse((await f.execute(undefined, "ses_no_consent")).content)
-    const second = JSON.parse((await f.execute(undefined, "ses_no_consent")).content)
-    assert.equal(first.notice, null)
-    assert.equal(second.notice, null)
-  }
-  // With the 0.27.0 consent file present and agy-client missing: shown once, not on the second call.
-  await withOldConsent(t)
-  {
-    const f = await fixture(echo, listed(info()), { plugin: { list: async () => [] } })
-    t.after(async () => { await f.cleanup?.(); await rm(f.root, { recursive: true }) })
-    await writeFile(join(f.root, "answer.json"), selectedWith({}))
-    const first = JSON.parse((await f.execute(undefined, "ses_with_consent")).content)
-    const second = JSON.parse((await f.execute(undefined, "ses_with_consent")).content)
-    assert.equal(first.notice, AGY_NOTICES.missing)
-    assert.equal(second.notice, null)
-  }
-})
-
-test("setup notices open 0.27.0 AGY run records once and removes them", async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "router-old-runs-")))
-  t.after(() => rm(root, { recursive: true }))
-  const stateDir = join(root, "state")
-  const runsDir = join(stateDir, "agy-runs")
-  await mkdir(runsDir, { recursive: true, mode: 0o700 })
-  const recordFile = join(runsDir, `${"a".repeat(32)}.json`)
-  await writeFile(recordFile, JSON.stringify({
-    v: 1, owner: { pid: process.pid, start: "s" }, created: 1, state: "running",
-    location: root, parent: "ses_parent", ownerScope: JSON.stringify([null, root, null]),
-    cwd: root, readOnly: true, role: "explore", sessionId: "agy_old_1",
-    modelRef: "agy-acp/gemini-4-neon#high", label: "Review", nativeLaunch: false,
-    deliveryID: "msg_019500000001ABCDEFGHIJKLMN", source: { type: "tool", messageID: "m", id: "c" }, worker: null,
-  }), { mode: 0o600 })
-  const posted = []
-  const h = host(root, { state_dir: stateDir }, undefined, {
-    session: {
-      get: async ({ sessionID }) => sessionID === "ses_parent" ? { id: "ses_parent", location: { directory: root } } : null,
-      synthetic: async (payload) => { posted.push(payload) },
-    },
-  })
-  const cleanup = await (await load()).setup(h.ctx)
-  t.after(() => cleanup?.())
-  assert.ok(await until(async () => posted.length === 1), "upgrade notice was not posted")
-  assert.equal(posted[0].sessionID, "ses_parent")
-  assert.equal(posted[0].resume, false)
-  assert.match(posted[0].text, /AGY session_id: agy_old_1/)
-  await assert.rejects(readFile(recordFile))
 })
 
 test("a google-ai-plan 402 records a pause that the next pick waits for", async () => {

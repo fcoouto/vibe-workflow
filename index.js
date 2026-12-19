@@ -14,7 +14,6 @@ import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER, sessionModel, sessionProvider } from "./src/agy-client.js"
-import { hasOldConsent, missingNoticeOnce, noticeOldRuns } from "./src/agy-upgrade.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -796,10 +795,6 @@ export default {
           if (notices.size > MAX_NOTICE_SESSIONS) notices.delete(notices.keys().next().value)
         }
       }
-      if (notice === null && !closed && !signal?.aborted && hasOldConsent() &&
-          (await agyState()).state === "missing" && missingNoticeOnce()) {
-        notice = AGY_NOTICES.missing
-      }
       // Read before this answer's own pick is remembered, so the answer never lists it.
       const pendingList = pending ? pendingRatings(sessionID) : null
       // Every selected answer gets a pick_id; one made in this session, while Smart Router stays on, is remembered
@@ -1138,12 +1133,6 @@ export default {
     await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })
     // The startup prune is queued behind any storage call; setup never waits for it.
     enqueue((op) => pruneStoredPicks(op, writes))
-    // One-time notice for any open 0.27.0 AGY run records in this location, run after setup yields.
-    void (async () => {
-      await new Promise((resolve) => setImmediate(resolve))
-      if (closed) return
-      await noticeOldRuns(ctx, { dir: join(state, "agy-runs"), directory })
-    })().catch(() => {})
     return () => {
       if (closed) return
       closed = true

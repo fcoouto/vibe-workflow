@@ -26,7 +26,7 @@ function removeQuietly(path) {
   try { unlinkSync(path) } catch {}
 }
 
-// Same probe as agy-upgrade.js: only ESRCH means gone; EPERM counts as alive.
+// Only ESRCH means gone; EPERM counts as alive.
 function alive(pid) {
   try {
     process.kill(pid, 0)
