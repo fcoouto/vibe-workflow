@@ -37,7 +37,8 @@ function rowsOf(raw) {
 }
 
 // The turn that ends the list: its assistant rows after the last user or synthetic row, each with the folder it ran in.
-// A location-switched row names the folder of the rows before it. An idle row keeps the turn only when it completed.
+// A location-switched row names the folder of the rows before it. An idle row keeps the turn only when it succeeded
+// (OpenCode 2.6.3's outcome is "succeeded"; "completed" is a tool state, not a turn outcome) and carries no error.
 // Null unless every other row is an assistant row on the AGY provider with no error.
 function turnOf(list, here) {
   const entries = []
@@ -48,8 +49,8 @@ function turnOf(list, here) {
       const from = row.previous?.location?.directory
       if (typeof from === "string" && isAbsolute(from)) folder = from
     } else if (row?.type === "idle") {
-      if (row.outcome !== undefined && row.outcome !== "completed") return null
-    } else if (row?.type === "assistant" && row.model?.providerID === PROVIDER && row.error === undefined) {
+      if ((row.outcome !== undefined && row.outcome !== "succeeded") || row.error != null) return null
+    } else if (row?.type === "assistant" && row.model?.providerID === PROVIDER && row.error == null) {
       entries.push({ row, folder })
     } else return null
   }

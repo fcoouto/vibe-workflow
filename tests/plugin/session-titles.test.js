@@ -3111,7 +3111,7 @@ test("a planless AGY edit binds a two-cell work meter without any step event", a
 test("OpenCode 2.6.3 content rows: an AGY spec write binds at one cell, with the idle row after the turn", async (t) => {
   const h = await host(t)
   h.facts.models = { ses_1: AGY }
-  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: SPEC })] }, { type: "idle", id: "idle_1", outcome: "completed" }] }
+  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: SPEC })] }, { type: "idle", id: "idle_1", outcome: "succeeded" }] }
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
   assert.equal(h.storage.data.get(KEY).task.spec, join(h.root, SPEC))
@@ -3123,7 +3123,7 @@ test("OpenCode 2.6.3 content rows: an AGY source edit binds a two-cell work mete
   mkdirSync(join(h.root, "src"))
   writeFileSync(join(h.root, "src/a.js"), "")
   h.facts.changed = ["src/a.js"]
-  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: "src/a.js" })] }, { type: "idle", id: "idle_1", outcome: "completed" }] }
+  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: "src/a.js" })] }, { type: "idle", id: "idle_1", outcome: "succeeded" }] }
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
   assert.equal(h.storage.data.get(KEY).task.kind, "work")

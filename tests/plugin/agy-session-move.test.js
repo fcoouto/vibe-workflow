@@ -23,7 +23,8 @@ const user = (id = "msg_user") => ({ id, type: "user" })
 const turn = (id, parts = [movePart({ id: `${id}_move` })], over = {}) => ({ id, type: "assistant", model: AGY, parts, ...over })
 // OpenCode 2.6.3's ctx.session.context rows: the tool calls sit in `content`, not `parts`, and a turn ends with an idle row.
 const contentTurn = (id, content = [movePart({ id: `${id}_move` })], over = {}) => ({ id, type: "assistant", model: AGY, content, ...over })
-const idleRow = (id = "idle_1") => ({ id, type: "idle", outcome: "completed" })
+// OpenCode 2.6.3's idle row: a successful turn ends with outcome "succeeded" (not "completed", which is ToolState.status).
+const idleRow = (id = "idle_1") => ({ id, type: "idle", outcome: "succeeded" })
 const resume = (id) => ({ id, type: "synthetic", description: DESCRIPTION })
 const movedEvent = (sessionID, directory = HERE) => ({ type: "session.moved", data: { sessionID, location: { directory } } })
 const event = (type, sessionID) => ({ type, data: { sessionID } })
@@ -452,8 +453,32 @@ test("a later turn that moves nothing skips the session lookup once a resume was
 })
 
 test("stays silent when the turn's assistant row carries an error", async (t) => {
-  const s = setup(t, { host: { list: [user(), turn("msg_a1", undefined, { error: { name: "APIError" } })] } })
+  for (const error of [{ name: "APIError" }, "boom"]) {
+    const s = setup(t, { host: { list: [user(), turn("msg_a1", undefined, { error })] } })
+    arrive(s)
+    await settle()
+    assert.equal(s.synthetics().length, 0, JSON.stringify(error))
+  }
+})
+
+test("resumes when the assistant row's error is null, as well as when it is omitted", async (t) => {
+  const s = setup(t, { host: { list: [user(), turn("msg_a1", undefined, { error: null })] } })
   arrive(s)
   await settle()
-  assert.equal(s.synthetics().length, 0)
+  assert.equal(s.synthetics().length, 1)
+})
+
+test("an idle row resumes only with the OpenCode 2.6.3 outcome succeeded and no error", async (t) => {
+  const idle = (over) => ({ id: "idle_x", type: "idle", outcome: "succeeded", ...over })
+  const ok = setup(t, { host: { list: [user(), contentTurn("msg_a1"), idle()] } })
+  arrive(ok)
+  await settle()
+  assert.equal(ok.synthetics().length, 1)
+  for (const row of [idle({ outcome: "completed" }), idle({ outcome: "failed" }), idle({ outcome: "interrupted" }),
+    idle({ error: { message: "boom" } })]) {
+    const s = setup(t, { host: { list: [user(), contentTurn("msg_a1"), row] } })
+    arrive(s)
+    await settle()
+    assert.equal(s.synthetics().length, 0, JSON.stringify(row))
+  }
 })
