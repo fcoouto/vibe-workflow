@@ -118,7 +118,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         files = {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()}
         expected = {"index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/council.js",
-                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-upgrade.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/request-check.js", "src/orchestrator-endpoint.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+                     "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/request-check.js", "src/orchestrator-endpoint.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
                     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
                     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -227,7 +227,7 @@ assert.match(await readFile(new URL('./references/procedure.md', pathToFileURL(s
             return subprocess.run([sys.executable, "-B", str(ROOT / "scripts/validate.py"),
                                    "--root", str(output)], env=self.env, capture_output=True, timeout=10)
         self.assertEqual(check().returncode, 0)
-        upgrade = output / "src/agy-upgrade.js"
+        upgrade = output / "src/agy-client.js"
         original = upgrade.read_text()
         upgrade.write_text(original + "\n// /home/test/local\n")
         self.assertNotEqual(check().returncode, 0)
