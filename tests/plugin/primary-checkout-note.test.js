@@ -135,6 +135,14 @@ test("odd tool entries are handled", () => {
   assert.doesNotThrow(() => noteEditTools({ edit: Object.freeze({ description: "Edit." }) }, TOP))
 })
 
+test("a session record passed in is used without reading the session again", async () => {
+  const { calls, decide } = decider({ session: new Error("must not read") })
+  assert.equal(await decide.note("s1", { directory: "/p", parentID: null }), TOP)
+  assert.equal(await decide.note("s1", { directory: "/p", parentID: "ses_parent" }), SUB)
+  assert.equal(await decide.note("s1", null), null)
+  assert.equal(calls.session, 0)
+})
+
 test("a relative or empty session directory gives no note and no Git read", async () => {
   for (const directory of ["", ".", "app"]) {
     const { calls, decide } = decider({ session: { directory, parentID: null } })

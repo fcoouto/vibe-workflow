@@ -53,21 +53,22 @@ export function createPrimaryCheckoutNote({ settings, session, checkout, deadlin
     }
     return value
   }
-  async function decide(sessionID) {
+  // `known` is the session's folder and parent when the caller has already read them; then `session` is not called.
+  async function decide(sessionID, known) {
     if (typeof sessionID !== "string") return null
     const state = await settings()
     if (state?.state !== "on" || typeof state.project !== "string") return null
-    const info = await session(sessionID)
+    const info = known !== undefined ? known : await session(sessionID)
     // A relative or empty directory would make Git resolve against the server's own folder.
     if (typeof info?.directory !== "string" || !isAbsolute(info.directory)) return null
     if (await top(info.directory) !== state.project) return null
     return primaryCheckoutNote(state.project, { subagent: typeof info.parentID === "string" })
   }
   return {
-    async note(sessionID) {
+    async note(sessionID, known) {
       let timer
       const deadline = new Promise((resolve) => { timer = setTimeout(resolve, deadlineMs, null) })
-      try { return await Promise.race([decide(sessionID).catch(() => null), deadline]) }
+      try { return await Promise.race([decide(sessionID, known).catch(() => null), deadline]) }
       catch { return null }
       finally { clearTimeout(timer) }
     },

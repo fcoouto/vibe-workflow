@@ -22,7 +22,7 @@ const FRONTEND_GUIDANCE = {
   },
 }
 
-const FRONTEND_CONTEXT = "Vibe Workflow: Before UI/UX work, load Impeccable if advertised and use it to verify the rendered result. " +
+export const FRONTEND_CONTEXT = "Vibe Workflow: Before UI/UX work, load Impeccable if advertised and use it to verify the rendered result. " +
   "Load vercel-react-best-practices if advertised for substantive React/Next.js engineering, not copy or styling alone."
 const CREATIVE_TIM_CONTEXT = "Vibe Workflow: This project uses Creative Tim as its UI foundation. Load creative-tim-ui before designing " +
   "or editing any UI/UX; an attachment resolved in this session also counts. The project's DESIGN.md and tokens lead identity " +
@@ -223,7 +223,7 @@ export const CREATIVE_TIM_FOUNDATION = "vibe-workflow: This project uses Creativ
   "configure a registry, call Creative Tim's registry or handle an API key. Compose Creative Tim blocks from those parts, map its " +
   "semantic roles (primary, muted, border, destructive) onto the project's tokens, and write the result in the project's own stack. " +
   "When the work settles a lasting structural token, record it in DESIGN.md through Impeccable's flow, asking first, without naming Creative Tim."
-const CREATIVE_TIM_REVIEW = "vibe-workflow: Before marking UI/UX work ready, verify a successful native creative-tim-ui load or resolved attachment " +
+export const CREATIVE_TIM_REVIEW = "vibe-workflow: Before marking UI/UX work ready, verify a successful native creative-tim-ui load or resolved attachment " +
   "in each implementing session before its first UI work. Confirm the change keeps the project's identity and named rules and takes " +
   "its structure from Creative Tim; name one structural element it applied and any approved exception. " +
   "A parent or reviewer load does not count. Missing evidence is unverified: keep the UI work from ready status until checked or explicitly exempted."

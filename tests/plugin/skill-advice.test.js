@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { createSkillAdvisor, shellQuote } from "../../src/skill-advice.js"
+import { CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT, createSkillAdvisor, shellQuote } from "../../src/skill-advice.js"
 
 const on = { state: "on", agent_merge: false }
 const QUESTION = "Use the client's native question tool (`question` in OpenCode) when available to ask the user a " +
@@ -338,6 +338,13 @@ test("test-scope notes name the quoted queue path and no model", async () => {
 test("shellQuote escapes apostrophes for POSIX shells", () => {
   assert.equal(shellQuote("/a/O'Brien/run.py"), "'/a/O'\\''Brien/run.py'")
   assert.equal(shellQuote("/plain/x.py"), "'/plain/x.py'")
+})
+
+test("the frontend context and Creative Tim review are exported non-empty strings", () => {
+  for (const text of [FRONTEND_CONTEXT, CREATIVE_TIM_REVIEW]) {
+    assert.equal(typeof text, "string")
+    assert.ok(text.length > 0)
+  }
 })
 
 test("onboarded is read once per skillNote", async () => {
