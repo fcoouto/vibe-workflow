@@ -124,7 +124,53 @@ test("rejects arrays, null and strings at the top", () => {
 })
 
 test("fails closed on an unknown keyword", () => {
-  assert.equal(checkRequest({ type: "string", pattern: "x" }, "x"), false)
+  assert.equal(checkRequest({ type: "string", format: "uri" }, "https://example.com"), false)
+})
+
+test("accepts only real booleans for a boolean type", () => {
+  assert.equal(checkRequest({ type: "boolean" }, true), true)
+  assert.equal(checkRequest({ type: "boolean" }, false), true)
+  for (const value of [1, "true", null]) assert.equal(checkRequest({ type: "boolean" }, value), false, JSON.stringify(value))
+})
+
+test("accepts only null for a null type", () => {
+  assert.equal(checkRequest({ type: "null" }, null), true)
+  for (const value of [undefined, false, ""]) assert.equal(checkRequest({ type: "null" }, value), false, JSON.stringify(value))
+})
+
+test("pattern accepts 64 lowercase hex and rejects 63 hex or uppercase", () => {
+  const schema = { type: "string", pattern: "^[a-f0-9]{64}$" }
+  assert.equal(checkRequest(schema, "a".repeat(64)), true)
+  assert.equal(checkRequest(schema, "a".repeat(63)), false)
+  assert.equal(checkRequest(schema, "A".repeat(64)), false)
+})
+
+test("pattern fails closed on a non-string pattern or an invalid regex, even for a non-string value", () => {
+  assert.equal(checkRequest({ pattern: 123 }, "x"), false)
+  assert.equal(checkRequest({ pattern: 123 }, 42), false)
+  assert.equal(checkRequest({ pattern: "[" }, "x"), false)
+  assert.equal(checkRequest({ pattern: "[" }, 42), false)
+})
+
+test("anyOf accepts a branch that matches and rejects when none does", () => {
+  const schema = { anyOf: [{ type: "null" }, { type: "string", pattern: "^[a-z0-9_-]{1,32}$" }] }
+  assert.equal(checkRequest(schema, null), true)
+  assert.equal(checkRequest(schema, "high"), true)
+  for (const value of ["", "BAD", 42]) assert.equal(checkRequest(schema, value), false, JSON.stringify(value))
+})
+
+test("anyOf with no branches rejects every value", () => {
+  for (const value of [null, "x", 1, {}]) assert.equal(checkRequest({ anyOf: [] }, value), false, JSON.stringify(value))
+})
+
+test("anyOf does not let an own __proto__ or constructor key through an object branch", () => {
+  const schema = { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, properties: { a: { type: "string" } } }] }
+  assert.equal(checkRequest(schema, { a: "x" }), true)
+  for (const key of ["__proto__", "constructor"]) {
+    const value = JSON.parse(`{"a":"x",${JSON.stringify(key)}:1}`)
+    assert.ok(Object.hasOwn(value, key), key)
+    assert.equal(checkRequest(schema, value), false, key)
+  }
 })
 
 // The schemas the two tools register, read from a setup run; `description` is text the checker ignores.
@@ -152,4 +198,22 @@ test("fixtures match the live schemas", async () => {
   const tools = await registeredSchemas()
   assert.deepEqual(withoutDescriptions(tools.get("smart_router_select").input), input)
   assert.deepEqual(withoutDescriptions(tools.get("smart_router_feedback").input), feedbackInput)
+  const onboard = tools.get("vibe_workflow_onboard").input
+  const council = tools.get("vibe_council_roster").input
+  const snapshot = "a".repeat(64)
+  const validOnboard = [{ v: 1, op: "preview" }, { v: 1, op: "apply", enabled: true, expected_snapshot: snapshot },
+    { v: 1, op: "inspect", feature: "git_workflow" }, { v: 1, op: "preview", feature: "frontend_skills" }]
+  const invalidOnboard = [{ v: 2, op: "preview" }, { v: 1, op: "deploy" }, { v: 1, op: "preview", extra: true },
+    { v: 1, op: "apply", enabled: true, expected_snapshot: "A".repeat(64) }, { v: 1, op: "preview", enabled: "yes" },
+    { v: 1, op: "preview", feature: "agy_cli" }, { v: 1, op: "preview", agent_merge: 1 }, ["preview"], null]
+  for (const value of validOnboard) assert.equal(checkRequest(onboard, value), true, JSON.stringify(value))
+  for (const value of invalidOnboard) assert.equal(checkRequest(onboard, value), false, JSON.stringify(value))
+  const seat = { seat: "Ada", model: "openai/gpt-x", variant: null }
+  const validCouncil = [{ v: 1 }, { v: 1, count: 3 }, { v: 1, seats: [seat] },
+    { v: 1, seats: [{ ...seat, variant: "high" }] }]
+  const invalidCouncil = [{ v: 2 }, { v: 1, count: 6 }, { v: 1, seats: [] }, { v: 1, extra: true },
+    { v: 1, seats: [{ seat: "Ada", model: "openai/gpt-x" }] }, { v: 1, seats: [{ ...seat, variant: "HIGH" }] },
+    { v: 1, seats: [{ ...seat, model: "ab" }] }, { v: 1, seats: [{ ...seat, seat: "Ada?" }] }]
+  for (const value of validCouncil) assert.equal(checkRequest(council, value), true, JSON.stringify(value))
+  for (const value of invalidCouncil) assert.equal(checkRequest(council, value), false, JSON.stringify(value))
 })

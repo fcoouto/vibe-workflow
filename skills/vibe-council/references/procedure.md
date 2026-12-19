@@ -30,6 +30,7 @@ picked ones.
 2. **Measure before asking.** Where a fact would change votes, measure it first and
    put the number in the brief.
 3. **Get the roster.** Call `vibe_council_roster`:
+   - When `vibe_council_roster` is not in your tool list, run `<command from your vibe-workflow notes> council '<json>'` with the same JSON object.
    - No seats named: `{"v":1}`, or `{"v":1,"count":N}` when the user asks for a
      size. The answer is already checked. Each seat also carries `score` and
      `creator` (its lab).

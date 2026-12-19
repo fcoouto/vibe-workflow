@@ -176,41 +176,44 @@ const VARIANT_PATTERN = VARIANT.source
 // `onRoster(sessionID, refs)` gets the provider/model of each seat that checked ok; a failure there never fails the answer.
 export async function registerCouncil(ctx, { roster, onRoster }) {
   await registerSkill(ctx, "vibe-council")
+  const input = {
+    type: "object", additionalProperties: false, required: ["v"],
+    properties: {
+      v: { type: "integer", const: 1 },
+      count: { type: "integer", minimum: 1, maximum: 5 },
+      seats: {
+        type: "array", minItems: 1, maxItems: 5,
+        items: {
+          type: "object", additionalProperties: false, required: ["seat", "model", "variant"],
+          properties: {
+            seat: { type: "string", pattern: SEAT_PATTERN },
+            model: { type: "string", minLength: 3, maxLength: 256 },
+            variant: { anyOf: [{ type: "null" }, { type: "string", pattern: VARIANT_PATTERN }] },
+          },
+        },
+      },
+    },
+  }
+  const answer = async (request, { signal, sessionID } = {}) => {
+    const result = await roster(request, signal)
+    try {
+      const seats = Array.isArray(result?.seats) ? result.seats : []
+      await onRoster?.(sessionID, seats.filter((seat) => seat?.status === "ok" && typeof seat.model === "string").map((seat) => seat.model))
+    } catch {}
+    return JSON.stringify(result)
+  }
   await ctx.tool.transform((editor) => editor.add({
     name: "vibe_council_roster",
     description: "Pick council seats by the seat rule with {v: 1} and an optional count (frontier models, one per lab first), " +
       "or check named seats with {v: 1, seats}: exact model, plan provider, subscription billing, quota and paid overflow. " +
       "Never substitutes a named model and launches nothing. Follow the vibe-council skill.",
-    input: {
-      type: "object", additionalProperties: false, required: ["v"],
-      properties: {
-        v: { type: "integer", const: 1 },
-        count: { type: "integer", minimum: 1, maximum: 5 },
-        seats: {
-          type: "array", minItems: 1, maxItems: 5,
-          items: {
-            type: "object", additionalProperties: false, required: ["seat", "model", "variant"],
-            properties: {
-              seat: { type: "string", pattern: SEAT_PATTERN },
-              model: { type: "string", minLength: 3, maxLength: 256 },
-              variant: { anyOf: [{ type: "null" }, { type: "string", pattern: VARIANT_PATTERN }] },
-            },
-          },
-        },
-      },
-    },
-    execute: async (request, { signal, sessionID } = {}) => {
-      const answer = await roster(request, signal)
-      try {
-        const seats = Array.isArray(answer?.seats) ? answer.seats : []
-        await onRoster?.(sessionID, seats.filter((seat) => seat?.status === "ok" && typeof seat.model === "string").map((seat) => seat.model))
-      } catch {}
-      return { content: JSON.stringify(answer) }
-    },
+    input,
+    execute: async (request, context) => ({ content: await answer(request, context) }),
   }))
   await registerSkillCommand(ctx, {
     name: "vibe-council",
     description: "Run the council on a set of decisions.",
     line: "Use the vibe-council skill.",
   })
+  return { input, answer }
 }

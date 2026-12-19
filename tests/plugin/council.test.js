@@ -414,3 +414,25 @@ test("a throwing onRoster never fails the roster answer", async () => {
     { sessionID: "ses_1", signal: new AbortController().signal })
   assert.deepEqual(JSON.parse(result.content), { seats: [] })
 })
+
+test("registerCouncil returns the input schema and an answer that matches the native tool text", async () => {
+  const tools = new Map()
+  const ctx = {
+    tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) },
+    skill: { transform: async (callback) => callback({ add: () => {} }) },
+  }
+  const seen = []
+  const result = { ready: false, reason: null, admission: false, reservation: false, spend_permit: false, seats: [
+    { seat: "Ada", model: "openai/gpt-x", status: "ok" },
+    { seat: "Bo", model: "claude-agent/other", status: "quota_exhausted" },
+  ] }
+  const council = await registerCouncil(ctx, { roster: async () => result,
+    onRoster: async (sessionID, refs) => { seen.push([sessionID, refs]) } })
+  assert.deepEqual(council.input, tools.get("vibe_council_roster").input)
+  const signal = new AbortController().signal
+  const request = { v: 1, seats: [{ seat: "Ada", model: "openai/gpt-x", variant: null }] }
+  const text = await council.answer(request, { sessionID: "ses_1", signal })
+  assert.equal(text, JSON.stringify(result))
+  assert.equal((await tools.get("vibe_council_roster").execute(request, { sessionID: "ses_1", signal })).content, text)
+  assert.deepEqual(seen, [["ses_1", ["openai/gpt-x"]], ["ses_1", ["openai/gpt-x"]]])
+})

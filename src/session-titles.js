@@ -5,6 +5,7 @@ import { classify, titleActions } from "./pr-advice.js"
 import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
+import { PROVIDER as AGY_PROVIDER, sessionProvider } from "./agy-client.js"
 
 // The meter is five medium circles, each followed by U+FE0E so macOS draws it as text, not as a color emoji.
 // The desktop's UI font (Inter) lacks them; macOS supplies them aligned and between Inter's two circle sizes.
@@ -69,6 +70,8 @@ const STEP = "session.step.ended"
 const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, "session.deleted"]
 const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
+const MAX_MESSAGES = 256
+const AGY_ENVELOPE = ["stdout", "stderr", "output", "exitCode", "exit_code"]
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
 const OWNERS = Symbol.for("vibe-workflow.session-titles.owners.v1")
@@ -85,6 +88,32 @@ function createdPull(result) {
   if (match && Number.isSafeInteger(+match[2])) return { repo: match[1].toLowerCase(), number: +match[2] }
 }
 
+// Adds `value` as the newest member of a bounded set, dropping the oldest past `limit`.
+const addBounded = (set, value, limit = MAX_MESSAGES) => {
+  set.delete(value)
+  set.add(value)
+  if (set.size > limit) set.delete(set.values().next().value)
+}
+
+// The text of an AGY shell result, unwrapped from its JSON envelope when it has one, or null unless the call ran in the
+// foreground and exited 0. Every exit code present must be 0, so a failed or backgrounded call fails closed.
+function shellResult(part) {
+  const { state } = part, input = state.input ?? {}
+  const content = state.content
+  const raw = Array.isArray(content) ? content.filter(block => block?.type === "text").map(block => block.text).join("\n") : content
+  let parsed = raw
+  if (typeof raw === "string") { try { parsed = JSON.parse(raw) } catch {} }
+  const envelope = parsed && typeof parsed === "object" && !Array.isArray(parsed) && AGY_ENVELOPE.some(key => key in parsed) ? parsed : null
+  const text = envelope ? (typeof envelope.output === "string" ? envelope.output
+    : [envelope.stdout, envelope.stderr].filter(value => typeof value === "string").join("\n")) : typeof raw === "string" ? raw : ""
+  const codes = [envelope?.exitCode, envelope?.exit_code, state.metadata?.exit, state.metadata?.exitCode]
+  if (codes.some(code => code !== undefined && code !== null && code !== 0)) return null
+  const header = /^Command exited with code (-?\d+)\./.exec(text.trimStart()), trailer = /\[exit code:\s*(-?\d+)\]\s*$/.exec(text)
+  if ((header && header[1] !== "0") || (trailer && trailer[1] !== "0")) return null
+  if (input.background || text.trimStart().startsWith("Tool is running as a background task")) return null
+  return text
+}
+
 export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = defaultRun, deadline = 3000, started = serverStart() }) {
   const sessions = new Map(), chains = new Map(), checked = new Set(), saved = new Map(), controller = new AbortController()
   const generations = new Map(), parents = new Map(), reals = new Map(), pending = new Map(), shells = new Map()
@@ -93,6 +122,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   let taskRevision = 0
   const progress = new WeakMap(), planVersions = new WeakMap(), sentTitles = new WeakMap()
   const evidence = createEvidence(), attempts = new Map(), retired = new Set()
+  // Each session's provider as its last read saw it (null when it has none), and the AGY and native messages seen so far.
+  const providers = new Map(), nativeMessages = new Set(), seenAgyMessages = new Set()
   const where = ctx.location?.directory ?? null, storage = where ? ctx.storage : undefined
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
   let preference = { revision: 0, copies: 0 }, leave = () => {}, source
@@ -111,12 +142,14 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     controller.abort()
     if (owners.get(ownerKey(here)) === receiver) owners.delete(ownerKey(here))
     evidence.clear(); attempts.clear(); retired.clear()
+    providers.clear(); nativeMessages.clear(); seenAgyMessages.clear()
     for (const id of shellGraces.keys()) cancelShellGrace(id)
     leave(); sessions.clear(); checked.clear(); saved.clear(); pending.clear(); shells.clear()
     shellStarts.clear(); shellRoots.clear(); exited.clear(); deleted.clear()
   }
   const unavailable = { registered: false, close, preferenceSaved: () => {} }
-  const receiver = { receive, settings }
+  // Resolves when the copy's queue for the session is idle. The yield lets sibling copies queue their own turn first.
+  const receiver = { receive, settled: async (id) => { await Promise.resolve(); return chains.get(id) ?? Promise.resolve() }, settings }
   const here = where ? await realpath(where).catch(() => where) : null
   if (typeof ctx.tool?.hook !== "function" || typeof ctx.event?.subscribe !== "function") return unavailable
   const on = async () => {
@@ -148,6 +181,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     boundary(sessionID)
     evidence.forget(sessionID)
     attempts.delete(sessionID)
+    providers.delete(sessionID)
     cancelShellGrace(sessionID)
     sessions.delete(sessionID)
     checked.delete(sessionID)
@@ -158,12 +192,18 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     generations.set(sessionID, next)
     if (generations.size > MAX_GENERATIONS) generations.delete(generations.keys().next().value)
   }
-  // A session read that also remembers the session's parent (or that it has none), so later walks need no read.
+  // A session read that also remembers the session's parent (or that it has none), so later walks need no read. It also
+  // remembers the session's provider, so a turn end can skip non-AGY sessions without a read.
   async function read(sessionID) {
     const info = await ctx.session.get({ sessionID })
     parents.delete(sessionID)
     parents.set(sessionID, typeof info?.parentID === "string" ? info.parentID : null)
     if (parents.size > MAX_PARENTS) parents.delete(parents.keys().next().value)
+    // Resolved before the cache is written: a session on the default model is cached under its real provider.
+    const provider = info ? await sessionProvider(ctx, info) : null
+    providers.delete(sessionID)
+    providers.set(sessionID, provider)
+    if (providers.size > MAX_PARENTS) providers.delete(providers.keys().next().value)
     return info
   }
   // true or false, or undefined when the folder cannot be resolved (the caller then does nothing and retries later).
@@ -656,6 +696,84 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     await save(sessionID, entry, admitted)
   }
 
+  // AGY runs its own tools, so no native hook sees them. Its completed `executed: true` calls sit on the turn's assistant
+  // rows instead, and feed the same paths the native hooks feed, in the same order. Runs on the session's own queue, so
+  // the turn's evaluation sees the result. A session that is not on AGY costs at most one read.
+  async function ingestAgyTurn(sessionID, admitted) {
+    try {
+      if (here === null || typeof ctx.session?.context !== "function" || !await on() || !current(sessionID, admitted)) return
+      const cached = providers.get(sessionID)
+      if (cached === null || (typeof cached === "string" && cached !== AGY_PROVIDER)) return
+      const info = await read(sessionID)
+      if (providers.get(sessionID) !== AGY_PROVIDER || await owns(info) !== true || !current(sessionID, admitted)) return
+      let timer
+      const raw = await Promise.race([ctx.session.context({ sessionID }),
+        new Promise((done) => { timer = setTimeout(done, deadline) })]).finally(() => clearTimeout(timer))
+      if (!current(sessionID, admitted)) return
+      const list = Array.isArray(raw) ? raw : raw?.messages ?? raw?.data
+      if (!Array.isArray(list)) return
+      const turn = list.slice(list.findLastIndex((row) => row?.type === "user" || row?.type === "synthetic") + 1)
+      // A row belongs to the folder it was written in: a location switch says where the rows before it were written.
+      const folders = new Array(turn.length)
+      let folder = here
+      for (let i = turn.length - 1; i >= 0; i--) {
+        const from = turn[i]?.type === "location-switched" ? turn[i].previous?.location?.directory : undefined
+        if (typeof from === "string" && isAbsolute(from)) folder = from
+        folders[i] = folder
+      }
+      for (let i = 0; i < turn.length; i++) {
+        const row = turn[i]
+        if (row?.type !== "assistant" || typeof row.id !== "string" || row.model?.providerID !== AGY_PROVIDER ||
+            nativeMessages.has(row.id) || seenAgyMessages.has(row.id)) continue
+        addBounded(seenAgyMessages, row.id)
+        // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
+        const parts = (Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []).filter((part) =>
+          part?.type === "tool" && part.executed === true && part.state?.status === "completed")
+        // Specs and plans first: a turn that writes a spec and edits code binds the spec, not a work task.
+        for (const part of parts) {
+          const path = part.name === "write" ? part.state.input?.path : undefined
+          if (typeof path === "string" && ARTIFACT.test(path)) await route(sessionID, resolve(folders[i], path), admitted)
+        }
+        const edits = parts.filter((part) => (part.name === "write" || part.name === "edit") && typeof part.state.input?.path === "string")
+          .map((part) => part.state.input.path)
+        if (!sessions.has(sessionID) && !retired.has(sessionID) && edits.length) await forward(sessionID, folders[i], { paths: edits }, admitted)
+        for (const part of parts) {
+          if (part.name === "shell" && typeof part.state.input?.command === "string") await ingestShell(sessionID, admitted, part, folders[i])
+        }
+      }
+    } catch {}
+  }
+
+  // One AGY shell call: a verified foreground exit-0 call records its push, PR create and PR merge in order, as the native
+  // shell hook does. A call that is not verified records nothing, but still refreshes the branch like the native hook.
+  async function ingestShell(sessionID, admitted, part, folder) {
+    const input = part.state.input, command = input.command
+    const legacy = classify(command).some(({ kind }) => RECORDING.has(kind))
+    const result = shellResult(part), dir = input.workdir ?? input.cwd ?? folder
+    const actions = (result !== null && typeof dir === "string" && dir && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
+      titleActions(command)) || []
+    for (const action of actions) {
+      action.cwd = resolve(folder, dir, action.dir ?? ".")
+      if (action.kind === "pr_create") action.created = createdPull({ content: result })
+    }
+    for (const action of actions) await record(sessionID, admitted, action, legacy)
+    if (!actions.length && legacy) await record(sessionID, admitted, null, legacy)
+  }
+
+  // A subagent in another checkout ingests its turn on that checkout's copy. Waits for that copy's queue for the session,
+  // so the root evaluates after the child's bind or delivery; bounded by `deadline`, so a stuck copy cannot hold the root.
+  async function settledOwner(sessionID) {
+    if (!project) return
+    const info = await read(sessionID).catch(() => null)
+    const dir = info?.location?.directory
+    const real = typeof dir === "string" ? await realpath(dir).catch(() => null) : null
+    const other = real === null ? undefined : owners.get(ownerKey(real))
+    if (!other || other === receiver) return
+    let timer
+    await Promise.race([other.settled?.(sessionID), new Promise((done) => { timer = setTimeout(done, deadline) })])
+    clearTimeout(timer)
+  }
+
   // A session below a bound root ended: the root may now be idle with nothing running, so it re-evaluates its label.
   // `created` is the end event's own time: a late delivery must not push the cutoff past a run that restarted since.
   // It is used only when it is within 5 minutes of now, so a different unit or clock can never hide the label.
@@ -666,6 +784,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (parents.get(sessionID) === null || !await on()) return
     const root = await rootOf(sessionID)
     if (root && root !== sessionID && current(sessionID, source)) {
+      await settledOwner(sessionID)
       await enqueue(root, (admitted) => {
         if (current(sessionID, source)) return evaluate(root, true, { id: sessionID, at }, admitted)
       }, admit(root, source.revision))
@@ -1111,6 +1230,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const stream = await ctx.event.subscribe({ types: TYPES, signal: controller.signal })
     await ctx.tool.hook("execute.after", async (event) => {
       try {
+        // A message the native hooks see is never ingested again from the session's rows.
+        for (const id of [event.messageID, event.assistantMessageID]) if (typeof id === "string" && id) addBounded(nativeMessages, id)
         if (event.status !== "completed" || typeof event.sessionID !== "string") return
         const input = event.input, metadata = event.result?.metadata
         if (SHELLS.has(event.tool) && typeof metadata?.shellID === "string" && metadata.status === "running" &&
@@ -1179,21 +1300,28 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
           else if (TURNS.includes(event.type)) {
             if (event.type === TURNS[0]) {
               boundary(sessionID)
+              // A session can switch between native and AGY models between turns, so its provider is read again.
+              providers.delete(sessionID)
               shellTurnStarted(sessionID).catch(() => {})
             }
             // A blocking request cannot outlive its session's own turn boundary; this also drops a missed reply.
             pending.delete(sessionID)
             resetProgress(sessionID)
             evidence.forget(sessionID)
-            enqueue(sessionID, async admitted => {
-              const ended = event.type !== TURNS[0], batch = attempts.get(sessionID)
+            const turnJob = enqueue(sessionID, async admitted => {
+              const ended = event.type !== TURNS[0]
               if (!ended) retired.delete(sessionID)
+              if (ended) await ingestAgyTurn(sessionID, admitted)
+              const batch = attempts.get(sessionID)
               if (ended && batch?.paths.size && !batch.mixed && current(sessionID, batch.admitted))
                 await acceptWork(sessionID, batch.top, batch.paths, batch.admitted, true)
               attempts.delete(sessionID)
               await evaluate(sessionID, ended, null, admitted)
             })
-            if (event.type !== TURNS[0] && !sessions.has(sessionID)) wakeRoot(sessionID, event.created).catch(() => {})
+            // After the turn's own job, so a same-folder subagent's ingestion has finished before the root is evaluated.
+            if (event.type !== TURNS[0]) {
+              turnJob.then(() => { if (!sessions.has(sessionID)) return wakeRoot(sessionID, event.created) }).catch(() => {})
+            }
           }
         }
       } catch {}

@@ -34,6 +34,10 @@ test("the delivery entry point checks the project's choice before any ship work"
   hasAll(skill, ["A review the user asks for, also through `/vibe-security-review`, needs no such check.",
     "For a user-requested project review, read [full review](references/full-review.md)."])
 })
+test("the skill and the ship check fall back to the vibe-select CLI with the same JSON when onboard is absent", async () => {
+  const sentence = "When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object."
+  for (const name of ["SKILL.md", "references/ship-check.md"]) hasAll(await read(name), [sentence])
+})
 test("ship check carries the tiers, rules and PR section", async () => {
   const text = await read("references/ship-check.md")
   hasAll(text, ["Tier 0", "Tier 1", "Tier 2", "Tier 3", "merge-base", "untracked", "never replaces",

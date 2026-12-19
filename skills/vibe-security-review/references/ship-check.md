@@ -6,6 +6,8 @@ security review is off for this project: do no ship check and require no `Securi
 section, unless the user asked for a security review in this session. The tiers and rules
 below apply whenever the check runs.
 
+When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object.
+
 This check adds to the ordinary code review and never replaces it. Tier 0 skips
 only security work, not code review. Review the PR's merge-base to head after the
 last commit, plus staged, unstaged and untracked files about to be committed.

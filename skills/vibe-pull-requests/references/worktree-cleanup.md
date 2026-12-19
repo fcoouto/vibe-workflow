@@ -16,6 +16,8 @@ This reads only the main checkout. Never use onboarding's worktree preview to de
 Clean up only when `state` is `"on"` **and** `worktree_cleanup` is `true`.
 A missing, `false`, `null`, off or blocked result means do nothing.
 
+When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object.
+
 ## Leftover files
 
 Every step that says "sort" means this command, with the worktree's absolute top folder:

@@ -11,6 +11,8 @@ security review is off for this project: do no ship check and require no `Securi
 section, unless the user asked for a security review in this session. A review the user
 asks for, also through `/vibe-security-review`, needs no such check.
 
+When `vibe_workflow_onboard` is not in your tool list, run `<command from your vibe-workflow notes> onboard '<json>'` with the same JSON object.
+
 Otherwise, for delivery, read [ship check](references/ship-check.md). For a user-requested
 project review, read [full review](references/full-review.md). Both modes use
 the [reviewer brief](references/reviewer-brief.md) and
