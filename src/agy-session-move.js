@@ -34,19 +34,20 @@ function rowsOf(raw) {
   return Array.isArray(list) ? list : null
 }
 
-// The turn that ends the list: its rows after the last user or synthetic row, skipping location-switched rows
+// The turn that ends the list: its rows after the last user or synthetic row, skipping location-switched and idle rows
 // wherever they sit in the turn. Null unless every other row is an assistant row on the AGY provider.
 function turnOf(list) {
   const rows = []
   for (let i = list.length - 1; i >= 0 && list[i]?.type !== "user" && list[i]?.type !== "synthetic"; i--) {
-    if (list[i]?.type !== "location-switched") rows.push(list[i])
+    if (list[i]?.type !== "location-switched" && list[i]?.type !== "idle") rows.push(list[i])
   }
   if (rows.length === 0 || !rows.every((row) => row?.type === "assistant" && row.model?.providerID === PROVIDER)) return null
   return rows.reverse()
 }
 
+// OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
 function movePartOf(rows) {
-  return rows.flatMap((row) => Array.isArray(row.parts) ? row.parts : [])
+  return rows.flatMap((row) => Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : [])
     .find((part) => part?.type === "tool" && part.name === MOVE_TOOL && part.executed === true && part.state?.status === "completed")
 }
 

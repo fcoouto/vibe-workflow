@@ -724,7 +724,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         if (row?.type !== "assistant" || typeof row.id !== "string" || row.model?.providerID !== AGY_PROVIDER ||
             nativeMessages.has(row.id) || seenAgyMessages.has(row.id)) continue
         addBounded(seenAgyMessages, row.id)
-        const parts = (Array.isArray(row.parts) ? row.parts : []).filter((part) =>
+        // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
+        const parts = (Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []).filter((part) =>
           part?.type === "tool" && part.executed === true && part.state?.status === "completed")
         // Specs and plans first: a turn that writes a spec and edits code binds the spec, not a work task.
         for (const part of parts) {

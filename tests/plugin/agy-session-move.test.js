@@ -20,6 +20,9 @@ const gate = () => {
 const movePart = (over = {}) => ({ id: "prt_move", type: "tool", name: "session move", executed: true, state: { status: "completed" }, ...over })
 const user = (id = "msg_user") => ({ id, type: "user" })
 const turn = (id, parts = [movePart({ id: `${id}_move` })], over = {}) => ({ id, type: "assistant", model: AGY, parts, ...over })
+// OpenCode 2.6.3's ctx.session.context rows: the tool calls sit in `content`, not `parts`, and a turn ends with an idle row.
+const contentTurn = (id, content = [movePart({ id: `${id}_move` })], over = {}) => ({ id, type: "assistant", model: AGY, content, ...over })
+const idleRow = (id = "idle_1") => ({ id, type: "idle", outcome: "completed" })
 const resume = (id) => ({ id, type: "synthetic", description: DESCRIPTION })
 const movedEvent = (sessionID, directory = HERE) => ({ type: "session.moved", data: { sessionID, location: { directory } } })
 const event = (type, sessionID) => ({ type, data: { sessionID } })
@@ -117,6 +120,20 @@ test("fires once when a location-switched entry sits between the move and the cl
 
 test("fires once when trailing location-switched entries sit at the end of context", async (t) => {
   const s = setup(t, { host: { list: [user(), turn("msg_a1"), { type: "location-switched", previous: { location: { directory: ELSEWHERE } } }] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 1)
+})
+
+test("fires once when OpenCode 2.6.3 keeps the move in content and ends the turn with a location-switched and an idle row", async (t) => {
+  const s = setup(t, { host: { list: [user(), contentTurn("msg_a1"), { type: "location-switched", previous: { location: { directory: ELSEWHERE } } }, idleRow()] } })
+  arrive(s)
+  await settle()
+  assert.equal(s.synthetics().length, 1)
+})
+
+test("fires once when OpenCode 2.6.3 ends a turn with an idle row and no location-switched row", async (t) => {
+  const s = setup(t, { host: { list: [user(), contentTurn("msg_a1"), idleRow()] } })
   arrive(s)
   await settle()
   assert.equal(s.synthetics().length, 1)

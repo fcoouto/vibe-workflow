@@ -3107,6 +3107,28 @@ test("a planless AGY edit binds a two-cell work meter without any step event", a
   assert.equal(h.storage.data.get(KEY).task.kind, "work")
 })
 
+// OpenCode 2.6.3 returns an AGY turn's tool calls in `content`, and ends the turn with an idle row.
+test("OpenCode 2.6.3 content rows: an AGY spec write binds at one cell, with the idle row after the turn", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: SPEC })] }, { type: "idle", id: "idle_1", outcome: "completed" }] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(h.storage.data.get(KEY).task.spec, join(h.root, SPEC))
+})
+
+test("OpenCode 2.6.3 content rows: an AGY source edit binds a two-cell work meter, with the idle row after the turn", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  mkdirSync(join(h.root, "src"))
+  writeFileSync(join(h.root, "src/a.js"), "")
+  h.facts.changed = ["src/a.js"]
+  h.facts.rows = { ses_1: [user, { type: "assistant", id: "msg_1", model: { providerID: AGY }, content: [agyTool("write", { path: "src/a.js" })] }, { type: "idle", id: "idle_1", outcome: "completed" }] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(h.storage.data.get(KEY).task.kind, "work")
+})
+
 test("an AGY PR create records the pushed commit and the created PR, from every output shape", async (t) => {
   for (const content of [blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), blocks(`{"stdout":"${PR}\\n","exit_code":0}`),
     `{"stdout":"${PR}\\n","exit_code":0}`]) {
