@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
-import { PROVIDER, sessionProvider } from "./agy-client.js"
+import { sessionProvider } from "./agy-client.js"
+import { cliProvider } from "./cli-providers.js"
 import { CREATIVE_TIM_FOUNDATION, CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT, shellQuote } from "./skill-advice.js"
 
 // agy-client clears input.system in its own context hook, so notes for its sessions travel through one per-session
@@ -172,10 +173,10 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
       if (!live()) return
       if (own !== theirs) return
     }
-    // The prompt's model wins when it names one, then the session's model. A known non-AGY model decides at once, and a
+    // The prompt's model wins when it names one, then the session's model. A known non-CLI model decides at once, and a
     // missing session never falls back to the default model.
     const direct = input?.prompt?.model?.providerID ?? session?.model?.providerID
-    if ((typeof direct === "string" && direct !== PROVIDER) || (!session && direct !== PROVIDER)) return removeEntry(sessionID, live)
+    if ((typeof direct === "string" && !cliProvider(direct)) || (!session && !cliProvider(direct))) return removeEntry(sessionID, live)
     const agentID = typeof session?.agent === "string" && session.agent ? session.agent : undefined
     const agent = agentID === undefined ? null : await agentInfo(agentID)
     if (!live()) return
@@ -183,12 +184,13 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     const providerID = typeof direct === "string" ? direct
       : await sessionProvider(ctx, session, { promptModel: input?.prompt?.model, agent })
     if (!live()) return
-    if (providerID !== PROVIDER) return removeEntry(sessionID, live)
+    const cli = cliProvider(providerID)
+    if (!cli) return removeEntry(sessionID, live)
     // The agent's rules come first, so the session's rules are the later ones and win.
     const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])
     // A missing session is not top-level: only a session the host reports, with no parent, gets the top-level notes.
     const topLevel = session !== null && typeof session.parentID !== "string"
-    const notes = await notesOf({ sessionID, agentID, canEdit: editable, topLevel,
+    const notes = await notesOf({ sessionID, agentID, canEdit: editable, topLevel, cli,
       directory: typeof folder === "string" ? folder : null,
       parentID: typeof session?.parentID === "string" ? session.parentID : null })
     if (!live()) return

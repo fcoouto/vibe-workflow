@@ -14,6 +14,7 @@ import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER, sessionModel, sessionProvider } from "./src/agy-client.js"
+import { hasCliPlugin } from "./src/cli-providers.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
@@ -1033,11 +1034,16 @@ export default {
       })
       return endpointStart
     }
-    // Only an installed opencode-agy-client starts it, at any version or sign-in state. The launcher comes from this
-    // plugin's own copy.
+    // Any installed registered CLI provider plugin starts the endpoint, at any version or sign-in state.
+    async function anyCliPlugin() {
+      try {
+        const raw = await ctx.plugin.list()
+        return hasCliPlugin(Array.isArray(raw) ? raw : raw?.data)
+      } catch { return false }
+    }
     async function startOnce() {
       try {
-        if (!(await agy.installed())) return null
+        if (!(await anyCliPlugin())) return null
         const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
         if (closed) return null
         return await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,

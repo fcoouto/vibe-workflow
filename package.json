@@ -55,6 +55,7 @@
     "src/routes.js",
     "src/dispatch-note.js",
     "src/agy-client.js",
+    "src/cli-providers.js",
     "src/agy-limit-events.js",
     "src/agy-notes.js",
     "src/agy-session-move.js",

@@ -1,7 +1,8 @@
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { PROVIDER, sessionProvider } from "./agy-client.js"
+import { sessionProvider } from "./agy-client.js"
+import { cliProvider } from "./cli-providers.js"
 import { isRunning, serverStart } from "./session-titles.js"
 
 export const DESCRIPTION = "vibe-workflow session move continue"
@@ -9,7 +10,6 @@ export const SETTLE_MS = 250
 export const RETRY_MS = 500
 export const MAX_MOVES_PER_USER = 2
 
-const MOVE_TOOL = "session move"
 const CONTROL = /[\u0000-\u001f\u007f]/
 const FAILED = new Set(["session.execution.failed", "session.execution.interrupted", "session.deleted"])
 const LIMITS = { moves: 128, claims: 256, generations: 256 }
@@ -40,7 +40,7 @@ function rowsOf(raw) {
 // A location-switched row names the folder of the rows before it. An idle row keeps the turn only when it succeeded
 // (OpenCode 2.6.3's outcome is "succeeded"; "completed" is a tool state, not a turn outcome) and carries no error.
 // Null unless every other row is an assistant row on the AGY provider with no error.
-function turnOf(list, here) {
+function turnOf(list, here, providerID) {
   const entries = []
   let folder = here
   for (let i = list.length - 1; i >= 0 && list[i]?.type !== "user" && list[i]?.type !== "synthetic"; i--) {
@@ -50,7 +50,7 @@ function turnOf(list, here) {
       if (typeof from === "string" && isAbsolute(from)) folder = from
     } else if (row?.type === "idle") {
       if ((row.outcome !== undefined && row.outcome !== "succeeded") || row.error != null) return null
-    } else if (row?.type === "assistant" && row.model?.providerID === PROVIDER && row.error == null) {
+    } else if (row?.type === "assistant" && row.model?.providerID === providerID && row.error == null) {
       entries.push({ row, folder })
     } else return null
   }
@@ -60,11 +60,11 @@ function turnOf(list, here) {
 // The turn's completed `executed: true` session move call whose target is `here`. A relative target resolves against
 // the folder its row ran in, and a leading ~ expands to the home folder. Any other target matches nothing.
 // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
-function movePartOf(entries, here) {
+function movePartOf(entries, here, moveTool) {
   for (const { row, folder } of entries) {
     const parts = Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []
     for (const part of parts) {
-      if (part?.type !== "tool" || part.name !== MOVE_TOOL || part.executed !== true || part.state?.status !== "completed") continue
+      if (part?.type !== "tool" || part.name !== moveTool || part.executed !== true || part.state?.status !== "completed") continue
       const dir = part.state?.input?.directory
       if (typeof dir !== "string" || dir.trim() === "") continue
       const expanded = dir === "~" ? homedir() : dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir
@@ -128,12 +128,13 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
     const [info, raw, providerID] = await read()
     if (!live()) return
     const list = rowsOf(raw)
-    if (typeof info?.parentID === "string" || providerID !== PROVIDER || canonical(info?.location?.directory) !== here
+    const cli = cliProvider(providerID)
+    if (typeof info?.parentID === "string" || !cli || canonical(info?.location?.directory) !== here
       || info?.outcome === "failed" || info?.outcome === "interrupted" || isRunning(info?.time, started) || !list) return
-    const entries = turnOf(list, here)
+    const entries = turnOf(list, here, cli.providerID)
     const lastAssistant = entries?.at(-1)?.row
     if (!entries || typeof lastAssistant?.id !== "string" || lastAssistant.id === "") return
-    const part = movePartOf(entries, here)
+    const part = movePartOf(entries, here, cli.moveTool)
     if (!part) return
     const lastUser = list.findLastIndex((row) => row?.type === "user")
     const resumes = list.slice(lastUser + 1).filter((row) => row?.type === "synthetic" && row?.description === DESCRIPTION).length
@@ -153,7 +154,7 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
       const [fresh, next, freshProvider] = await read()
       const nextList = rowsOf(next)
       if (!live() || !nextList || isRunning(fresh?.time, started) || canonical(fresh?.location?.directory) !== here
-        || freshProvider !== PROVIDER || fresh?.outcome === "failed" || fresh?.outcome === "interrupted") return false
+        || freshProvider !== cli.providerID || fresh?.outcome === "failed" || fresh?.outcome === "interrupted") return false
       const at = nextList.findIndex((row) => row?.id === lastAssistant.id)
       return at !== -1 && !nextList.slice(at + 1).some((row) => row?.type === "user" || row?.type === "synthetic" || row?.type === "assistant")
     }

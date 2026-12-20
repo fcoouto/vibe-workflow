@@ -4,6 +4,8 @@ import { mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ENTRY_KEY, agyWorkflowNotes, bridgeNote, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
+import { cliProvider } from "../../src/cli-providers.js"
+const AGY_CLI = cliProvider("agy-client")
 import { primaryCheckoutNote } from "../../src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT } from "../../src/skill-advice.js"
 
@@ -50,7 +52,7 @@ test("puts one entry for an agy-client session", async () => {
   const h = harness()
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.deepEqual(h.calls, [["put", { sessionID: "ses_1", key: ENTRY_KEY, value: "<note1>\n\n<note2>" }]])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("notesFor receives topLevel true without parentID and false with one", async () => {
@@ -65,7 +67,7 @@ test("notesFor receives topLevel true without parentID and false with one", asyn
 test("a null session with an agy-client prompt model gives topLevel false", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("close stops later prompts from reaching the host", async () => {
@@ -106,7 +108,7 @@ test("prompt model with no session info still puts the entry", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
   assert.deepEqual(names(h), ["put"])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("uses the session's model when the prompt has none", async () => {
@@ -307,7 +309,7 @@ test("a put that resolves after its deadline is not remembered, so the next prom
 test("notesFor receives the session's folder and parent", async () => {
   const h = harness({ info: { location: { directory: "/p" }, parentID: "ses_0" } })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: false, directory: "/p", parentID: "ses_0" }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: false, cli: AGY_CLI, directory: "/p", parentID: "ses_0" }])
 })
 
 test("a session in another location copy is left alone, on every model", async () => {

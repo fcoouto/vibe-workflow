@@ -5,7 +5,7 @@ import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, rea
   unlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { isAbsolute, join } from "node:path"
-import { PROVIDER as AGY_PROVIDER } from "./agy-client.js"
+import { isCliProvider } from "./cli-providers.js"
 import { checkRequest } from "./request-check.js"
 
 export const LAUNCHER_DIR = "orchestrator"
@@ -171,7 +171,7 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
         info = null
       }
       if (!info || info.directory !== directory) return send(res, 403, refusal("foreign_session"))
-      if (info.providerID !== AGY_PROVIDER) return send(res, 403, refusal("not_agy_session"))
+      if (!isCliProvider(info.providerID)) return send(res, 403, refusal("not_agy_session"))
       if (controller.signal.aborted) return
 
       let answer
