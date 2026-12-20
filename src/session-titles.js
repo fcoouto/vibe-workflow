@@ -631,13 +631,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       await load(root, admitted, info)
       const task = sessions.get(root)?.task
       if (!evidence.path && !evidence.action && (task?.top && task.top !== top || task && task.kind !== "work")) return
-      if (evidence.action && task?.top && task.top !== top) return
       if (evidence.paths && task) return
       if (top !== here && !await sameRepository(here, top)) return
       if (origin !== here && origin !== top && !await sameRepository(here, origin)) return
       if (!current(root, admitted)) return
       if (evidence.path) return bind(root, evidence.path, cwd, admitted, info, evidence.plan)
-      if (evidence.action) return recordDelivery(root, top, evidence.action, admitted)
+      if (evidence.action) return recordDelivery(root, top, evidence.action, admitted, info)
       const selected = await workPaths(top, cwd, evidence.paths)
       if (selected.size) await acceptWork(root, top, selected, admitted)
     }
@@ -661,8 +660,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       },
       delivery(id, action, exit) {
         if (!take(id) || exit !== 0 || !["push", "pr_create", "pr_ready", "pr_merge"].includes(action?.kind)) return
-        const { kind, head, number, created } = action
-        return tail = send({ action: { kind, head, number, created: kind === "pr_create" && created } })
+        const { kind, head, number, created, remote, dest } = action
+        return tail = send({ action: { kind, head, number, remote, dest, created: kind === "pr_create" && created } })
       },
       finish() {
         if (!finished && paths.size) tail = send({ paths: [...paths] })
@@ -672,14 +671,34 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }
   }
 
-  async function recordDelivery(id, top, action, admitted) {
+  async function recordDelivery(id, top, action, admitted, info) {
     const entry = sessions.get(id), task = entry?.task, batch = attempts.get(id)
     const target = task ?? entry?.creation ?? batch
-    if (entry?.silenced || retired.has(id) || (target && target.top !== top) || (!target && !action.created)) return
+    // After retirement the title still shows a full meter: a later delivery starts a new list under that topic. A
+    // session Title Sync never followed still needs a PR URL its own `gh pr create` printed.
+    const late = !entry && !batch && !action.created && finished(info?.title ?? "")
+    if (entry?.silenced || retired.has(id) || (!target && !action.created && !late)) return
     const head = await deliveryHead({ top, run })
     if (!head || !current(id, admitted) || (action.head && action.head !== head.branch &&
         !(action.kind === "push" && action.head === "HEAD"))) return
     const { branch, repo, oid } = head
+    if (target && target.top !== top) {
+      // Another checkout of the same repository, such as a subagent's worktree: a hint only. The task's own cells,
+      // branch and proof belong to its checkout.
+      if (!entry || sessions.get(id) !== entry) return
+      const hinted = withHint(entry, { repo, branch, top, oid, bound: target.bound, action })
+      if (hinted) entry.items = hinted
+      return save(id, entry, admitted)
+    }
+    if (late) {
+      if (sessions.has(id) || attempts.has(id)) return
+      const fresh = workEntry(top, info, branch)
+      const hinted = withHint(fresh, { repo, branch, top, oid, bound: null, action })
+      if (!hinted) return
+      fresh.items = hinted
+      keep(id, fresh)
+      return save(id, fresh, admitted)
+    }
     const old = target?.proof
     const proof = old?.repo === repo && old.branch === branch ? { ...old } : { branch, repo }
     if (action.kind === "push" && action.head) proof.pushedOid = oid
@@ -985,7 +1004,12 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         (whileRunning && !running(info.time)) || !still()) return
     const title = info.title ?? ""
     reconcileTitle(entry, title)
-    if (shownCells(entry) === 5) { await retire(sessionID, entry, admitted); return }
+    if (shownCells(entry) === 5) {
+      // A full meter kept for a running subagent waits for the turn end that finds no child running.
+      if (!(await activity(sessionID)).children && current(sessionID, admitted) && sessions.get(sessionID) === entry)
+        await retire(sessionID, entry, admitted)
+      return
+    }
     if (task.fresh) return
     if (!PREFIX.test(title)) { entry.silenced = true; await save(sessionID, entry, admitted); return }
     const next = compose(strip(title) || task.slug, shownCells(entry), waiting)
@@ -1376,10 +1400,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       (task.top === (workflow?.project ?? null) || !facts.changed.some(path => !path.startsWith("docs/"))))
     const combined = combine({ cells: own, branch, counted: entry.counted ?? true }, items())
     const cells = followed.length ? (joined ? combined : Math.max(entry.shown ?? own, combined)) : own
+    // A running subagent may still deliver: a full meter keeps its record until a check finds no child running.
+    const hold = cells === 5 && (busy ?? await activity(sessionID)).children
+    if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     const reset = task.fresh && typeof task.resetFrom === "string"
     const renamed = reset && title !== task.resetFrom && !firstMeterOf(task, title)
     if (renamed || (entry.last !== null && !PREFIX.test(title))) {
-      if (cells === 5 && task.kind !== "work") await retire(sessionID, entry, admitted)
+      if (cells === 5 && task.kind !== "work" && !hold) await retire(sessionID, entry, admitted)
       else {
         Object.assign(task, updates)
         entry.diag = diag
@@ -1402,7 +1429,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (next !== title && !await updateTitle(sessionID, entry, next, own, admitted)) return
     if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     sentTitles.delete(task)
-    if (cells === 5) { await retire(sessionID, entry, admitted); return }
+    if (cells === 5 && !hold) { await retire(sessionID, entry, admitted); return }
     Object.assign(task, updates, { cells: own, fresh: false })
     entry.shown = followed.length ? cells : null
     entry.diag = diag

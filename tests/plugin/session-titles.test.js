@@ -281,14 +281,14 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       if (args[0] === "status") {
         calls.status.push(cwd)
         if (facts.failStatus) throw Error("status")
-        return gitStatus(facts, args)
+        return gitStatus({ ...facts, branch: facts.branches?.[cwd] ?? facts.branch }, args)
       }
       if (args.includes("--git-common-dir")) {
         if (!facts.common?.[cwd]) throw Error("not a repository")
         return `${facts.common[cwd]}\n`
       }
       if (args[0] === "rev-parse") return "origin/main\n"
-      return facts.changed.join("\0")
+      return (facts.changedAt?.[cwd] ?? facts.changed).join("\0")
     }
     const root = separateSettings || (projects[name] && projects[name] !== project) ? dirs[name] : dirs[folders[0]]
     const registered = await registerSessionTitles(ctx, { run, started,
@@ -3637,4 +3637,112 @@ test("mid-turn plan progress shows the combined meter", async t => {
   await editWork(h, "a.js", "m2")
   await editWork(h, "b.js", "m3")
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, false))
+})
+
+// Deliveries from other checkouts of the same repository, subagents and late deliveries.
+const PR8 = "https://github.com/org/repo/pull/8"
+const pr8 = (state = "OPEN") => ({ number: 8, url: PR8, state, title: "y", headRefName: "feat/y", headRefOid: "a".repeat(40),
+  isCrossRepository: false, createdAt: afterBound() })
+async function threeCheckouts(t) {
+  const w = await world(t, { folders: ["main", "wt", "wt2"], separateSettings: true })
+  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git", [w.dirs.wt2]: "/repo/.git" }
+  w.facts.branches = { [w.dirs.wt2]: "feat/y" }
+  w.facts.changed = ["src/a.js"]
+  w.session("ses_1", "wt")
+  await w.write(SPEC)
+  await w.end()
+  return w
+}
+async function childCreate(w, folder = "wt2", id = "child_1") {
+  w.session(id, folder, { parentID: "ses_1" })
+  await w.hook({ sessionID: id, tool: "shell", status: "completed", input: { command: "gh pr create --draft" }, ...created(PR8) })
+}
+
+test("a subagent delivery from its own worktree joins the root's items", async t => {
+  const w = await threeCheckouts(t)
+  const own = [1, 2, 3, 4].find(cells => w.title() === compose("Fix login flow", cells, true))
+  assert.ok(own)
+  w.facts.graph = { numbers: { 8: pr8() } }
+  await childCreate(w)
+  await w.end()
+  assert.deepEqual(w.record().items.map(item => [item.branch, item.number]), [["feat/y", 8]])
+  assert.equal(w.title(), compose("Fix login flow", Math.floor((own + 4) / 2), true))
+  assert.equal(w.record().task.cells, own)
+})
+
+test("a delivery from another repository never joins", async t => {
+  const w = await threeCheckouts(t)
+  w.facts.common[w.dirs.wt2] = "/other/.git"
+  w.facts.graph = { numbers: { 8: pr8() } }
+  await childCreate(w)
+  await w.end()
+  assert.deepEqual(w.record().items ?? [], [])
+})
+
+test("edits from another checkout never move the task's own cells", async t => {
+  const w = await threeCheckouts(t)
+  const before = w.title()
+  w.facts.changedAt = { [w.dirs.wt2]: ["src/b.js"] }
+  w.session("child_1", "wt2", { parentID: "ses_1" })
+  await w.hook({ sessionID: "child_1", tool: "write", status: "completed", input: { path: "src/b.js" } })
+  await w.end()
+  assert.equal(w.title(), before)
+})
+
+test("no retirement while a subagent runs", async t => {
+  const h = await host(t)
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  h.facts.active = ["child_1"]
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.ok(stored(h), "kept while the child runs")
+  const next = await host(t, h)
+  next.titles.set("ses_1", h.titles.get("ses_1"))
+  next.facts.active = ["child_1"]
+  const nine = prY({ number: 9, headRefName: "feat/z", url: "https://github.com/org/repo/pull/9" })
+  next.facts.graph = { branches: { "feat/z": [nine] } }
+  next.facts.branch = "feat/z"
+  await next.shell("git push origin feat/z", "child_1", success)
+  next.facts.branch = "feat/x"
+  await next.end()
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, false))
+  next.facts.graph = { numbers: { 9: { ...nine, state: "MERGED" } } }
+  next.facts.active = []
+  await next.end("child_1")
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(next.storage.data.has(KEY), false)
+})
+
+test("a delivery after retirement starts a new list", async t => {
+  const h = await host(t)
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(h.storage.data.has(KEY), false)
+  await h.start()
+  h.facts.graph = { branches: { "feat/z": [prY({ number: 9, headRefName: "feat/z", url: "https://github.com/org/repo/pull/9" })] } }
+  await pushOther(h, "feat/z")
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("a request while a subagent runs never retires a full meter", async t => {
+  const h = await host(t)
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  h.facts.active = ["child_1"]
+  await h.end()
+  assert.ok(stored(h), "after end")
+  await h.start()
+  assert.ok(stored(h), "after start")
+  await ask(h, "permission.asked", "per_1", "child_1")
+  assert.ok(stored(h), "after child ask")
+  await ask(h, "permission.asked", "per_2")
+  assert.ok(stored(h), "kept while the child runs")
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
 })
