@@ -62,28 +62,43 @@ Made with the user:
 - 5/5 comes only from a move. Merged-PR proofs, PR pins, the planless creation record, the followed-PR list and
   cleanup detection are removed.
 - One branch: first add moves, then remove the old code in later commits on the same pull request (approach 1 below).
+- A move into a worktree is a new task, as a new spec is today: it clears a manual-rename silence and brings the meter
+  back at 1/5, with the renamed title kept as the topic.
 
 Proposed by the designer (the user may correct these):
 
-- **Main checkout** is the project's primary checkout, the `project` path that `gitWorkflow.inspect()` returns.
-  **Worktree** is a linked checkout of the same repository: its git folder (`commonDir`) equals the main checkout's,
-  and it is not the main checkout. Any other destination (another repository, a folder with no git) forgets the
-  session, as today.
-- **Moving into a worktree** binds a work task with `top` set to the destination and cells set to 1. This holds whether
-  the session had no task, a task in the main checkout, or a task in another worktree. The topic is the current title
-  text (meter and `WAITING · ` removed). If that is empty or the host default, use the worktree folder's name. A spec or
-  plan written later in that worktree sets the topic and plan as today. The title is written at once, not at the next
-  turn end.
-- **Moving back to main** marks the task as finishing, without changing its cells. At each turn end, a finishing task
-  whose `top` is missing (`stat` gives `ENOENT`) shows 5/5 and retires (the record is removed). While the folder still
-  exists, the meter keeps its value and is checked again at later turn ends. Any other `stat` failure counts as not
-  gone. The cleanup procedure moves the session first and removes the worktree in the same turn, so in practice the
-  5/5 comes at that turn's end.
-- **Moving from a worktree straight to another worktree** starts the new task at 1/5. The previous task is dropped,
-  not finished.
+- **Classifying the destination.** Resolve the destination's checkout top (`git rev-parse --show-toplevel`). It is the
+  **main checkout** when that top equals the project's primary checkout (the `project` path from
+  `gitWorkflow.inspect()`), even if the session landed in a subfolder of it. It is a **worktree** when its top differs
+  from the main checkout's but its git folder (`commonDir`) is the same. A task's `top` is always the checkout top,
+  never a subfolder. Any other destination (another repository, no git) forgets the session, as today.
+- **Moving into a worktree** depends on the current task:
+  - Already bound to that same worktree (a visit to main and back, or a spec written there before the move): resume it.
+    Clear the finishing mark; keep cells, spec, plan and topic.
+  - Bound to the main checkout with a spec or plan (planning before the work): carry spec, plan and topic over. `top`
+    becomes the worktree, the spec and plan paths move to the same relative paths in it, cells restart at 1.
+  - Anything else (no task, a planless task in main, a task in another worktree): bind a new work task at 1/5. The
+    previous task is dropped, not finished. The topic is the current title text (meter and `WAITING · ` removed); if
+    that is empty or the host default, use the worktree folder's name, marked as a placeholder so a later spec or plan
+    slug replaces it.
+  - A spec or plan written later in the worktree attaches to the move-bound task: it keeps the higher cells and sets the
+    plan. Its slug replaces the topic only when the topic is the placeholder, as `"Development"` works today.
+- **Writing the title on a move-in.** Write it at once, with `WAITING · ` decided the way a relabel decides it today.
+  Exception: while the session still has the host's default title (its first turn, before OpenCode names it), wait and
+  write the meter at the turn end instead, so OpenCode's own title is not mistaken for a manual rename. This is the
+  same guard `firstMeter` uses today.
+- **Moving back to main** marks the task as finishing, without changing its cells. A finishing task whose `top` is
+  missing (`stat` gives `ENOENT`) shows 5/5 and retires (the record is removed). This is checked on the move event
+  itself, then at every turn start and turn end until it holds. While the folder still exists, the meter keeps its
+  value. Any other `stat` failure counts as not gone. A finishing task makes no git or GitHub reads: it only waits for
+  the folder to go. The cleanup procedure moves the session first and removes the worktree later in the same turn, so
+  in practice the 5/5 comes at that turn's end. On AGY, where the turn can end before the move event arrives, the
+  auto-continue turn that follows a move gives the next check.
 - **4/5 for a pull request** comes from one `gh pr list --head <branch> --state all --limit 1` at the turn end, run
   only when the checkout has a branch with an upstream (today's lookup in `readFacts`). Any pull request on that branch
-  counts. No proof, pin or GitHub verification beyond that.
+  counts. No proof, pin or GitHub verification beyond that. This applies to every task that is not finishing,
+  planless ones included, so a planless task in a pushed worktree now makes that one read per turn end. An unpushed
+  checkout still makes no GitHub call.
 - **Only root sessions** (no parent) take part. A silenced session is never written to, moves included.
 - **Older records** are restored without `proof`, `creation`, `items` and `shown`. A restored task keeps its `top`,
   cells (1-4) and topic. A stored record holding only a `creation` (no task) is dropped.
@@ -139,12 +154,21 @@ Using the existing `world` fixture (several folders and plugin copies, `session.
 - Plan progress after a move fills the meter (2, 3, 4) in the new worktree. A pull request on its branch gives 4/5.
 - A restart between the move to main and the worktree removal still finishes at 5/5 (the finishing state is saved).
 - An older record with `proof`, `creation` or `items` loads without them, and a creation-only record is dropped.
-- The same move behavior on an AGY session.
+- The same move behavior on an AGY session, including the turn end arriving before the move event.
+- A visit to main and back into the same worktree resumes the task with its cells and plan.
+- A spec and plan written in main, then a move into a worktree, carries the plan over: plan progress there fills to 4/5
+  (today's "the lab move sequence keeps the plan" test, updated to finish at 5/5 after removal).
+- A move into a subfolder of the main checkout counts as main; into a subfolder of a worktree binds that worktree's top.
+- A move-in during the session's first turn (default title) writes the meter at the turn end, and OpenCode's own
+  title written in between does not silence the session.
+- A session silenced by a rename gets its meter back on a move into a worktree, with the renamed text as its topic.
 
 ## Left to the builder
 
 - Which plugin copy acts on a move (the one that owns the session after the move, by today's ownership rules), and how
-  the finishing state is stored in the record.
+  the finishing state is stored in the record. Constraint: the move handling runs on the session's queue and the
+  destination's result wins. A save the source copy started before the move must not overwrite it (the generation
+  bump in `forget` already makes `live()` false; check every write after an `await`).
 - Whether the title on a move-in is written from the event handler or a queued job, as long as it lands before the
   next turn end and respects the session queue.
 - The exact wording of the new `docs/development.md` section.
