@@ -463,10 +463,9 @@ def _balance(ordered, pool, qualifies):
         multipliers, ends = {}, []
         for item in found:
             value, end = _multiplier(pool['source'], item, now)
-            value = usage_balance.with_preference(value, item.get('subagent_only'))
             if value != 1:
                 multipliers[item['route']] = value
-                if end is not None:  # a preference alone rests on no reading, so nothing expires it
+                if end is not None:
                     ends.append(end)
         group = [item for item in found if item is ordered[0] or item['route'] in multipliers]
         balanced = usage_balance.weigh(ordered, multipliers)
@@ -496,8 +495,7 @@ def _balance(ordered, pool, qualifies):
 def _settle(ordered, pool, qualifies):
     """`_balance`, then the final `_confirm`. A reorder is discarded when that final check proves the binding of one of
     its participants gone, or when a supporting reading no longer holds once the check ends: it reset or aged out, or
-    the clock stepped back behind the one it was ranked at. A reorder that no reading supports (a subagent-only
-    preference alone) has no expiry. A route that changes at the final check proves its binding
+    the clock stepped back behind the one it was ranked at. A route that changes at the final check proves its binding
     (scope and original marker) gone for every alias carrying it, one confirmed a moment earlier included; a newer
     marker of the same scope is untouched. The surviving routes are then confirmed once more, in their original group
     order, with no new reads beyond that confirmation and no restored exclusions."""
@@ -614,7 +612,6 @@ def _peer_prices(peers, pool):
             value, _ = _multiplier(pool['source'], item, now)
         except Exception:
             value = Fraction(1)
-        value = usage_balance.with_preference(value, item.get('subagent_only'))
         prices[item['route']] = review.effective(item['price'], value)
     return prices
 

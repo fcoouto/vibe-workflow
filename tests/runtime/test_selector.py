@@ -1,5 +1,4 @@
 """Protect ranked selection, caller-owned classification and the no-launch boundary."""
-import contextlib
 import copy
 from datetime import datetime, timezone
 import json
@@ -1297,18 +1296,8 @@ def balance_body(*, go=(4, 20, 75), gpt=(3, 19, 78), claude=(3, 15, 76), gemini=
                 ("moonshot/kimi-x-1", 50, *go), *extra, *fillers(third))
 
 
-def with_subagent_only():
-    """The shipped rules with the Antigravity path flagged `subagent_only`: the shipped rules carry no flag, so only
-    tests of the preference itself ask for it."""
-    rules = routing_paths.load_rules()
-    flagged = dict(rules, paths=[dict(rule, subagent_only=True) if rule["path"] == antigravity.PATH else rule
-                                 for rule in rules["paths"]])
-    return mock.patch.object(routing_paths, "load_rules", new=lambda: copy.deepcopy(flagged))
-
-
 AG_NEON = antigravity.PATH + ":gemini-4-neon"
 AG_BALANCE = [model("claude-agent", "claude-sonnet-5-5"), model("agy-client", "gemini-4-neon", variants=["high"], released=0)]
-AG_FRESH = {"5h": fresh(20, 3600, 18000), "7d": fresh(20, 4 * 86400, 604800)}  # 5h scores 4.0: a 1.5 boost
 SONNET_56 = "opencode-claude-subscription:claude-sonnet-5-6"
 KIMI = {n: f"opencode-go-subscription:kimi-x-{n}" for n in range(1, 7)}
 
@@ -1418,48 +1407,11 @@ class BalanceTest(unittest.TestCase):
         result = self.select(Hinted({CLAUDE_ROUTE: scoped, SONNET_56: CLAUDE_PLAIN}), models=models, raw=alias_body())
         self.assertEqual(result["route"]["route"], SONNET_56)  # 6.5 < 6 x 1.25 = 7.5; kimi costs 7
 
-    def ag_pick(self, gemini=(4, 20, 61.4), ag_hints=None):
-        """Sonnet on Claude (price 6, the cheapest qualifier) against gemini-4-neon on Antigravity."""
-        hints = dict({CLAUDE_ROUTE: CLAUDE_PLAIN}, **({AG_NEON: ag_hints} if ag_hints else {}))
-        result = self.select(Hinted(hints), models=AG_BALANCE, raw=balance_body(gemini=gemini))
-        self.assertEqual(result["state"], "selected")
-        return result
-
-    @with_subagent_only()
-    def test_a_subagent_only_plan_wins_within_one_and_a_half(self):
-        result = self.ag_pick()
-        self.assertEqual(result["route"]["route"], AG_NEON)  # 8 / 1.5 < 6, with no readings
-        self.assertIs(result["route"]["subagent_only"], True)
-
-    @with_subagent_only()
-    def test_a_subagent_only_plan_above_one_and_a_half_loses(self):
-        self.assertEqual(self.ag_pick(gemini=(4, 26, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 9.5 / 1.5 > 6
-
-    @with_subagent_only()
-    def test_the_preference_stacks_with_an_expiry_boost(self):
-        self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4), ag_hints=AG_FRESH)["route"]["route"], AG_NEON)  # 11 / 2.25
-        self.assertEqual(self.ag_pick(gemini=(4, 32, 61.4))["route"]["route"], CLAUDE_ROUTE)  # 11 / 1.5 > 6
-
-    @with_subagent_only()
-    def test_the_headroom_penalty_cancels_the_preference(self):
-        near_limit = dict(AG_FRESH, **{"5h": fresh(95, 3600, 18000)})
-        # 6.6 / 0.8 > 6; a penalty multiplied by the preference (1.2) would wrongly win at 5.5.
-        self.assertEqual(self.ag_pick(gemini=(3, 17.4, 61.4), ag_hints=near_limit)["route"]["route"], CLAUDE_ROUTE)
-
-    @with_subagent_only()
-    def test_a_below_bar_subagent_only_model_never_wins(self):
-        # 3.5 is below the bar of 60 and above half of 6, so the near-price clause keeps it out too.
-        self.assertEqual(self.ag_pick(gemini=(2, 8, 59))["route"]["route"], CLAUDE_ROUTE)
-
-    @with_subagent_only()
-    def test_a_subagent_only_copy_wins_an_exact_tie_over_the_home_copy(self):
-        models = [model("claude-agent", "claude-opus-5-5", released=0), *ag_models("claude-opus-5-5-high")]
-        result = self.select(Facts(), models=models, raw=TIE_BODY)
-        self.assertEqual([result["route"]["route"], *(i["route"] for i in result["alternatives"])][:2],
-                         [AG_OPUS, CLAUDE_OPUS])
-
-    def test_a_rule_without_the_flag_keeps_the_raw_order(self):
-        self.assertEqual(self.ag_pick()["route"]["route"], CLAUDE_ROUTE)
+    def test_an_antigravity_copy_gets_no_quota_discount(self):
+        # Sonnet on Claude (price 6, the cheapest qualifier) against gemini-4-neon on Antigravity (price 8).
+        result = self.select(Hinted({CLAUDE_ROUTE: CLAUDE_PLAIN}), models=AG_BALANCE,
+                             raw=balance_body(gemini=(4, 20, 61.4)))
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
 
     def test_an_invalid_price_keeps_the_raw_order(self):
         with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
@@ -1896,15 +1848,6 @@ class MovingClockTest(unittest.TestCase):
                  CHATGPT_ROUTE: {"7d": fresh(90, 7200, 604800)}}
         result = self.select(Ticking(hints, self.clock, jump_at=5, jump=10), Fetch(balance_body()))
         self.assertEqual(result["route"]["route"], CLAUDE_ROUTE)
-
-    @with_subagent_only()
-    def test_a_preference_only_promotion_survives_a_slow_confirmation(self):
-        # No reading supports the order, so none can reset or age out while the final confirmation takes ten seconds.
-        self.models = list(AG_BALANCE)
-        source = Ticking({}, self.clock, jump_at=5, jump=10)
-        result = self.select(source, Fetch(balance_body()))
-        self.assertEqual((result["state"], result["route"]["route"]), ("selected", AG_NEON))
-        self.assertGreaterEqual(len(source.billed), 5)  # the slow read did happen
 
     def test_an_alias_that_rotates_during_fallback_invalidates_the_previously_confirmed_alias(self):
         models = self.models + [model("claude-agent", "claude-sonnet-5-6")]
@@ -2509,8 +2452,7 @@ GOOGLE_NEON = "opencode-google-subscription:gemini-4-neon"
 
 
 class HomePlanTest(unittest.TestCase):
-    """An exact tie between copies of one model starts on the model's own company's plan; usage may move it. The
-    subagent-only preference would decide every tie with an Antigravity copy, so these run without it."""
+    """An exact tie between copies of one model starts on the model's own company's plan; usage may move it."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -2702,7 +2644,7 @@ class ReviewPriceBandTest(unittest.TestCase):
         self.assertNotIn("reviewer_basis", result)
 
     def test_review_same_lab_when_other_labs_out_of_band(self):
-        # Worked example: author g at 6; g' at 8 subagent-only (eff 16/3), a at 16, o at 16 -> bound 10 < 16.
+        # Worked example: author g at 6; g' at 8, a at 16, o at 16 -> bound 15 < 16.
         models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
                   model("claude-agent", "claude-fable-5-2"), model("openai", "gpt-6-2-astra")]
         result = self.run_select(models)
@@ -2741,7 +2683,7 @@ class ReviewPriceBandTest(unittest.TestCase):
     def test_review_settle_other_fails_falls_to_peers(self):
         models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
                   model("openai", "gpt-6-2-astra")]
-        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * (16/3), so astra is in `other`
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * 8 = 15, so astra is in `other`
         source = Hinted(drift={"opencode-chatgpt-subscription"})
         result = self.run_select(models, source=source, raw=raw)
         self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
@@ -2762,23 +2704,6 @@ class ReviewPriceBandTest(unittest.TestCase):
         self.assertEqual((penalized["route"]["model"], penalized["reviewer_independent"],
                           penalized["reviewer_basis"]),
                          ("gemini-4-carbon", False, "price"))
-
-    def test_review_subagent_preference_pulls_in(self):
-        raw = self.catalog()  # fable list price 16; carbon 8 -> bound 15
-        native = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
-                  model("claude-agent", "claude-fable-5-2")]
-        out_of_band = self.run_select(native, raw=raw)
-        self.assertEqual((out_of_band["route"]["model"], out_of_band["reviewer_independent"],
-                          out_of_band["reviewer_basis"]),
-                         ("gemini-4-carbon", False, "price"))
-        subagent = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon"),
-                    *ag_models("claude-fable-5-2-high")]  # 16 / 1.5 = 10.67 <= 15
-        # The preference applies only to a route flagged subagent_only; the shipped rules flag none.
-        with with_subagent_only():
-            pulled_in = self.run_select(subagent, raw=raw)
-        self.assertEqual((pulled_in["route"]["route"], pulled_in["reviewer_independent"]),
-                         (AG_PATH + ":claude-fable-5-2", True))
-        self.assertNotIn("reviewer_basis", pulled_in)
 
     def test_review_near_price_model_never_reviewer(self):
         raw = self.catalog(extra=[("anthropic/claude-haiku-5-5", 60, 1, 5, 58.5)])  # 58.5 >= 0.97 * 60, price 2
@@ -2914,24 +2839,17 @@ class ReviewPriceBandTest(unittest.TestCase):
                          ("selected", "gemini-4-carbon", False, "level"))
 
     def test_held_review_priced_without_exhausted_reading(self):
-        # Paused routes use multiplier 1 * subagent_only preference, never reading or using their exhausted meter.
+        # Paused routes use multiplier 1, never reading or using their exhausted meter.
         base = [model("google-ai-plan", "gemini-4-neon"), model("google-ai-plan", "gemini-4-carbon")]
-        raw = self.catalog(astra=(7, 35, 64), fable=(10, 50, 65))  # carbon 8 (bound 15); astra 14; ag fable 20/1.5=13.33
-        meter_100 = {"7d": fresh(100, 3 * 86400, 604800)}
-        for paused_models, paused_path, route_id in (
-            ([model("openai", "gpt-6-2-astra")], "opencode-chatgpt-subscription",
-             "opencode-chatgpt-subscription:gpt-6-2-astra"),
-            (ag_models("claude-fable-5-2-high"), AG_PATH, AG_PATH + ":claude-fable-5-2"),
-        ):
-            with self.subTest(route_id=route_id):
-                source = self._paused_source({paused_path}, reopen=(), hints={route_id: meter_100})
-                # The AGY case prices fable with the subagent_only preference, which the shipped rules no longer flag.
-                with with_subagent_only() if paused_path == AG_PATH else contextlib.nullcontext():
-                    result = self.run_select([*base, *paused_models], source=source, raw=raw)
-                self.assertEqual(source.rechecks, [route_id])
-                self.assertNotIn(route_id, source.hint_reads)
-                self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
-                                 ("gemini-4-carbon", False, "level"))
+        raw = self.catalog(astra=(7, 35, 64))  # carbon 8 (bound 15); astra 14
+        route_id = "opencode-chatgpt-subscription:gpt-6-2-astra"
+        source = self._paused_source({"opencode-chatgpt-subscription"}, reopen=(),
+                                     hints={route_id: {"7d": fresh(100, 3 * 86400, 604800)}})
+        result = self.run_select([*base, model("openai", "gpt-6-2-astra")], source=source, raw=raw)
+        self.assertEqual(source.rechecks, [route_id])
+        self.assertNotIn(route_id, source.hint_reads)
+        self.assertEqual((result["route"]["model"], result["reviewer_independent"], result["reviewer_basis"]),
+                         ("gemini-4-carbon", False, "level"))
         # A 0% boost meter on an out-of-band paused route (16 > 15) is likewise never read or used.
         boost = {"5h": fresh(0, 100, 18000), "7d": fresh(0, 3 * 86400, 604800)}
         source = self._paused_source({"opencode-chatgpt-subscription"},

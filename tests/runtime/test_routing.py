@@ -320,13 +320,6 @@ class AgyClientRouteTest(unittest.TestCase):
         found = routing_paths.routes([self.host(id='gemini-pro-orchestrator-neon'), self.host(id='gemini-4-neon')])
         self.assertEqual([item['model'] for item in found], ['gemini-4-neon'])
 
-    def test_agy_route_is_not_subagent_only(self):
-        from runtime.selection import routing_paths
-        found = routing_paths.routes([self.host(id='gemini-4-neon')])
-        self.assertNotIn('subagent_only', found[0])
-        self.assertNotIn('subagent_only', next(rule for rule in routing_paths.load_rules()['paths']
-                                                if rule['provider'] == 'agy-client'))
-
 
 if __name__ == '__main__':
     unittest.main()
