@@ -736,18 +736,21 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const withError = (diag, code) => diag ? { ...diag, errors: [...diag.errors, { step: "pr", code }].slice(-5) } : diag
 
   // One GitHub read per repository for the items that need one. A failed read changes nothing; the next turn end retries.
-  async function refreshItems(items, { project = null, state, worktree_cleanup }, fallback) {
+  async function refreshItems(items, { project = null, state, worktree_cleanup }) {
     const cleanupOn = state === "on" && worktree_cleanup === true
     // Only a missing folder counts as cleaned up; any other failure is unknown and never finishes an item. A stored
     // folder is used as a working directory only while it is a checkout of the project's own repository, so a record
     // can never point git or gh at another repository's configuration.
-    const exists = new Map(), gone = new Map()
-    const home = project ?? fallback, homeDir = home ? await commonDir({ top: home, run }) : null
+    // The project folder comes from the plugin's own location, never from storage. Without it, or without its git
+    // folder, nothing is read: the items wait for a later turn end.
+    const homeDir = project ? await commonDir({ top: project, run }) : null
+    if (!homeDir) return { items, joined: false, errors: ["project"] }
+    const exists = new Map(), gone = new Map(), home = project
     for (const item of items) {
       if (exists.has(item.top)) continue
       const where = await stat(item.top).then(info => ({ exists: info.isDirectory(), gone: false }),
         error => ({ exists: false, gone: error?.code === "ENOENT" }))
-      const dir = where.exists && item.top !== home ? await commonDir({ top: item.top, run }) : homeDir
+      const dir = where.exists && item.top !== home ? await commonDir({ top: item.top, run }) : where.exists ? homeDir : null
       exists.set(item.top, where.exists && dir === homeDir)
       gone.set(item.top, where.gone)
     }
@@ -755,7 +758,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     let joined = false
     for (const repo of new Set(items.filter(needsRead).map(item => item.repo))) {
       const due = next.map((item, index) => [item, index]).filter(([item]) => item.repo === repo && needsRead(item)).slice(0, 8)
-      const cwd = home ?? due.map(([item]) => item.top).find(top => exists.get(top))
+      const cwd = home
       let found
       try {
         found = await lookupPRs({ repo, run, cwd, branches: due.filter(([item]) => item.number === null).map(([item]) => item.branch),
@@ -1390,7 +1393,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }
     if (ended && items().some(needsRead)) {
       workflow ??= await gitWorkflow.inspect()
-      const result = await refreshItems(items(), workflow, (task ?? entry.creation)?.top ?? null)
+      const result = await refreshItems(items(), workflow)
       if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry) return
       entry.items = result.items
       // A newly joined PR may lower the meter; clearing the shown value now keeps that even if this evaluation stops.

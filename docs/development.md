@@ -643,8 +643,10 @@ the head to its own branch on origin (not tags only or a deletion), or a
 head counts only while it is still on the item's branch. Two matches, or a full page
 without one, follow nothing and record the `ambiguous` diagnostic. A failed read
 changes nothing and retries at the next turn end. Only a missing checkout counts as
-cleaned up. A stored checkout folder is read only while it shares the project's git
-folder, and a full page of PRs for a branch is ambiguous. A PR closed unmerged leaves the list until a later delivery finds it
+cleaned up. Reads run from the project folder, which comes from the plugin's location;
+a stored checkout folder is read only while it shares the project's git folder. Without
+a readable project repository nothing is read (diagnostic `project`). A full page of
+PRs for a branch is ambiguous. A PR closed unmerged leaves the list until a later delivery finds it
 open again; a new delivery on a finished branch starts a fresh verification.
 
 The meter averages the task's own cells and every followed PR, rounded down. The

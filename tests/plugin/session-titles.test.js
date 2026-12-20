@@ -191,7 +191,8 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     if (args[0] === "rev-parse" && args[1] === "HEAD") return facts.oid ?? "a".repeat(40)
     if (args[0] === "status") return gitStatus(facts, args)
     if (args.includes("--git-common-dir")) {
-      const common = facts.common?.[options?.cwd]
+      // Without `facts.common`, the session's checkout and the project folder share one repository.
+      const common = facts.common ? facts.common[options?.cwd] : [root, project].includes(options?.cwd) ? "/repo/.git" : undefined
       if (!common) throw Error("not a repository")
       return `${common}\n`
     }
@@ -3883,4 +3884,17 @@ test("a followed checkout outside the project's repository is never read", async
   await h.end()
   assert.ok(!h.calls.run.some(call => call[0] === "git" && call[1] === "remote"), "no repository reads in a foreign checkout")
   assert.ok(h.calls.graph.every(call => call.cwd !== h.root))
+})
+
+test("without a readable project repository no stored folder is read", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [pull] } }
+  await h.shell("gh pr ready", "ses_1", success)
+  h.facts.common = {}
+  h.calls.run.length = 0
+  await h.end()
+  assert.equal(h.calls.graph.length, 0)
+  assert.ok(stored(h).diag.errors.some(error => error.step === "pr" && error.code === "project"))
+  assert.equal(stored(h).items[0].pending, true, "kept for a later turn end")
 })
