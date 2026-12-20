@@ -173,7 +173,9 @@ export function pinnedPR(pr, { repo, branch }) {
 // `seen` (a branch seen at an earlier turn end) is used only on positive evidence that the checkout no longer shows a
 // branch: the folder is gone (ENOENT) or a successful status read shows a detached head. A PR found through it counts
 // only when it was created at or after `bound`, so a reused branch name cannot credit a PR opened before the task.
-export async function readFacts({ top, plan, remembered = null, seen = null, bound = null, fallback, run = defaultRun, localOnly = false, proof }) {
+// `followed` lists branches whose PRs Title Sync already verifies another way; their older lookup is skipped.
+export async function readFacts({ top, plan, remembered = null, seen = null, bound = null, fallback, run = defaultRun, localOnly = false, proof,
+  followed = [] }) {
   const git = (cwd, ...args) => run("git", args, { cwd, timeout: 2000 })
   const where = await stat(top).then((info) => ({ exists: info.isDirectory(), gone: false }),
     (error) => ({ exists: false, gone: error?.code === "ENOENT" }))
@@ -217,7 +219,7 @@ export async function readFacts({ top, plan, remembered = null, seen = null, bou
   }
   if (!facts.head && remembered) Object.assign(facts, { head: remembered, via: "remembered" })
   else if (!facts.head && seen && typeof bound === "number" && (facts.gone || facts.detached)) Object.assign(facts, { head: seen, via: "seen" })
-  if (localOnly) return facts
+  if (localOnly || (facts.head && followed.includes(facts.head)) || (proof && followed.includes(proof.branch))) return facts
   if (proof !== undefined) {
     if (proof && (facts.gone || facts.detached || facts.branch === proof.branch)) {
       try { facts.pr = await verifiedPR(proof, run, facts.exists ? top : fallback) }

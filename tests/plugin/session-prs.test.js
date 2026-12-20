@@ -10,7 +10,9 @@ test("restoreItems keeps only valid items", () => {
   assert.equal(MAX_ITEMS, 8)
   assert.deepEqual(restoreItems([item()]), [item()])
   for (const bad of [{ oids: ["abc"] }, { cells: 3 }, { final: true }, { number: null }, { oids: [A, A, A, A, A] },
-    { pushed: "x" }, { top: "rel" }, { repo: "org repo" }, { state: "DRAFT" }, { title: "x".repeat(201) }, { pending: 1 }])
+    { pushed: "x" }, { top: "rel" }, { repo: "org repo" }, { state: "DRAFT" }, { title: "x".repeat(201) }, { pending: 1 },
+    { cells: 5, final: true }, { state: "CLOSED" }, { state: "CLOSED", cells: 5, final: true },
+    { state: "MERGED", cells: 0, number: null }, { cells: 0, number: null }])
     assert.deepEqual(restoreItems([item(bad)]), [], JSON.stringify(bad))
   assert.deepEqual(restoreItems([item({ cells: 0, number: null, state: null })]), [item({ cells: 0, number: null, state: null })])
   assert.deepEqual(restoreItems([{ ...item(), extra: "kept?" }]), [item()])
@@ -90,4 +92,14 @@ test("combine", () => {
   assert.equal(combine(counted(3), [item({ cells: 0, number: null, branch: "a" })]), 3)
   assert.equal(combine(null, [item({ cells: 4 }), item({ branch: "a", cells: 5 })]), 4)
   assert.equal(combine(null, []), 1)
+})
+
+test("a new hint on a final branch starts a fresh verification", () => {
+  const done = item({ state: "MERGED", cells: 5, final: true })
+  const { items } = addHint([done], { repo: "org/repo", branch: "feat/x", top: "/w/x", oid: B, at: 5000, bound: null, pushed: true })
+  assert.deepEqual(items, [item({ bound: 5000, oids: [A, B], pushed: [B], number: null, state: null, title: "", cells: 0,
+    final: false, pending: true })])
+  assert.deepEqual(restoreItems([item({ state: "CLOSED", title: "[SUPERSEDED] x", cells: 5, final: true })]).length, 1)
+  assert.deepEqual(restoreItems([item({ state: "CLOSED", cells: 0, number: null })]).length, 1)
+  assert.deepEqual(restoreItems([item({ state: "MERGED", cells: 4 })]).length, 1)
 })

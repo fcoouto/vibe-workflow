@@ -205,7 +205,8 @@ function deliveryOf(words) {
       if (!dir) return null
     }
     if (words.shift() !== "push") return null
-    if (words.some(word => word === "--dry-run" || word === "-n")) return null
+    const short = (letter) => words.some(word => /^-[a-zA-Z]+$/.test(word) && word.includes(letter))
+    if (words.some(word => word === "--dry-run" || word === "--help") || short("n") || short("h")) return null
     const [remote, refspec] = words.filter(word => !word.startsWith("-"))
     const action = { kind: "push", ...(dir && { dir }) }
     if (remote && remote !== "origin") action.remote = remote
@@ -214,6 +215,9 @@ function deliveryOf(words) {
       if (REF.test(source)) action.head = source
       if (dest !== undefined && dest !== source && REF.test(dest)) action.dest = dest
     }
+    // Tags only, a deletion or an empty source: the checkout's head was not pushed to its branch.
+    if (words.includes("--delete") || short("d") || refspec?.startsWith(":") || (!refspec && words.includes("--tags")))
+      action.skipsHead = true
     return action
   }
   const [, , verb, ...args] = words

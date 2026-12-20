@@ -628,7 +628,8 @@ The design is `docs/superpowers/specs/2026-12-20-title-sync-outcome-prs-design.m
 Only the delivery verb matters: `git push`, `gh pr create`, `gh pr merge` and
 `gh pr ready` count whatever their flags. Previews (`--dry-run`, `-n`, `--help`),
 unknown exits and chains that could move the checkout after a delivery never count.
-Flags such as `--repo`, `--head`, a PR number or URL and a push refspec are hints.
+Flags such as `--repo`, `--head`, a PR number or URL and a push refspec are hints;
+the PR URL that `gh pr create` prints never pins a PR by itself.
 
 A delivery that succeeded on a GitHub origin adds a hint for its repository and
 branch to the session's followed items (`src/session-prs.js`, at most 8). At turn
@@ -636,18 +637,25 @@ end, items that need a read get one `gh api graphql` call per repository; branch
 names and numbers travel only as variables. A pinned PR keeps its pin through
 rebases, but never across branches, repositories or forks. An unpinned branch
 follows a PR only when its head is a commit this session saw and it opened after
-the work began, or the session pushed that head itself. Two matches, or a full page
+the work began in that checkout, or the session delivered that head itself: a push of
+the head to its own branch on origin (not tags only or a deletion), or a
+`gh pr create` that printed a PR URL for that repository. The checkout's current
+head counts only while it is still on the item's branch. Two matches, or a full page
 without one, follow nothing and record the `ambiguous` diagnostic. A failed read
-changes nothing and retries at the next turn end. A PR closed unmerged leaves the
-meter until a later delivery finds it open again.
+changes nothing and retries at the next turn end. Only a missing checkout counts as
+cleaned up. A PR closed unmerged leaves the list until a later delivery finds it
+open again; a new delivery on a finished branch starts a fresh verification.
 
 The meter averages the task's own cells and every followed PR, rounded down. The
 item on the task's branch folds into the task's value. The task's checkout stops
 counting once a PR is followed elsewhere and it holds no code of its own (the
-primary checkout or docs only). Without a newly joined PR, the shown meter never
-goes down. A new spec keeps followed PRs and drops hints that never matched.
-Work-task `proof` and planless `creation` records keep their earlier checks; the
-`gh pr list` lookup is skipped only when an item already follows that checkout.
+primary checkout or docs only), has no verified PR of its own, and its status and
+diff reads succeeded. The shown meter drops only when a PR joins, never when one
+closes. A full meter keeps the record while a subagent runs. A new spec keeps
+followed PRs and drops hints that never matched. Work-task `proof` and planless
+`creation` records keep their earlier checks. A spec or plan task's `gh pr list`
+lookup is skipped for any branch with an item; a work task's proof check still runs
+until its item finds a PR.
 Another session that pushes the same branch and commit counts too: an accepted
 limit.
 

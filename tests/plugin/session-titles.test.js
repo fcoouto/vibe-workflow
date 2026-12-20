@@ -67,7 +67,8 @@ function graphAnswer(facts, args, options, calls) {
     const match = /^([hn])(\d+)=(.*)$/s.exec(args[i + 1] ?? "")
     if (!["-f", "-F"].includes(args[i]) || !match) continue
     const [, kind, index, value] = match
-    if (kind === "h") repository[`b${index}`] = { nodes: facts.graph ? facts.graph.branches?.[value] ?? [] : synthesized(value) }
+    const numbered = Object.values(facts.byNumber ?? {}).filter(pr => pr?.headRefName === value)
+    if (kind === "h") repository[`b${index}`] = { nodes: facts.graph ? facts.graph.branches?.[value] ?? [] : [...numbered, ...synthesized(value)] }
     else repository[`p${index}`] = facts.graph?.numbers?.[value] ?? facts.byNumber?.[value] ?? null
     i++
   }
@@ -195,6 +196,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
       return `${common}\n`
     }
     if (args[0] === "rev-parse") return "origin/main\n"
+    if (args[0] === "diff" && facts.failDiff) throw Error("diff")
     return facts.changed.join("\0")
   }
   const titlesFor = await registerSessionTitles(ctx, { run, started, ...(deadline && { deadline }), settings: { inspect: async () => preference },
@@ -3470,7 +3472,7 @@ test("the #517 sequence reaches five cells with one item", async t => {
   await h.shell(`git push --force-with-lease=feat/x:${"a".repeat(40)} origin feat/x`, "ses_1", success)
   await h.shell("gh pr merge 7 --repo org/repo --merge", "ses_1", success)
   assert.equal(stored(h).items.length, 1)
-  h.facts.graph = { numbers: { 7: { ...pull, state: "MERGED", headRefOid: B40 } } }
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, state: "MERGED", headRefOid: B40 }] } }
   rmSync(h.root, { recursive: true, force: true })
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
@@ -3499,7 +3501,7 @@ test("reads happen only when needed", async t => {
   assert.equal(h.calls.graph.length, 1, "a new hint is read once")
   await h.end()
   assert.equal(h.calls.graph.length, 1, "an unmatched hint is not read again without a new hint")
-  h.facts.graph.numbers = { 7: pull }
+  h.facts.graph = { branches: { "feat/x": [pull] }, numbers: { 7: pull } }
   await h.shell("gh pr create --draft", "ses_1", created(pull.url))
   await h.end()
   assert.equal(h.calls.graph.length, 2)
@@ -3520,7 +3522,7 @@ test("a failed graph read changes nothing and retries next turn", async t => {
   assert.ok(stored(h).diag.errors.some(error => error.step === "pr"))
   assert.equal(stored(h).items[0].cells, 0)
   h.facts.graphFail = false
-  h.facts.graph = { numbers: { 7: pull } }
+  h.facts.graph = { branches: { "feat/x": [pull] } }
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
 })
@@ -3539,7 +3541,7 @@ test("ambiguous matches follow nothing", async t => {
 test("close and reopen", async t => {
   const h = await host(t, { project: separate(t) })
   await h.write(SPEC)
-  h.facts.graph = { numbers: { 7: pull } }
+  h.facts.graph = { branches: { "feat/x": [pull] } }
   await h.shell("gh pr create --draft", "ses_1", created(pull.url))
   await h.end()
   assert.equal(stored(h).items[0].number, 7)
@@ -3662,7 +3664,8 @@ test("a subagent delivery from its own worktree joins the root's items", async t
   const w = await threeCheckouts(t)
   const own = [1, 2, 3, 4].find(cells => w.title() === compose("Fix login flow", cells, true))
   assert.ok(own)
-  w.facts.graph = { numbers: { 8: pr8() } }
+  // The command creates the PR before its hook runs, so the PR predates the child checkout's first hint.
+  w.facts.graph = { branches: { "feat/y": [{ ...pr8(), createdAt: new Date(Date.now() - 1000).toISOString() }] } }
   await childCreate(w)
   await w.end()
   assert.deepEqual(w.record().items.map(item => [item.branch, item.number]), [["feat/y", 8]])
@@ -3673,7 +3676,7 @@ test("a subagent delivery from its own worktree joins the root's items", async t
 test("a delivery from another repository never joins", async t => {
   const w = await threeCheckouts(t)
   w.facts.common[w.dirs.wt2] = "/other/.git"
-  w.facts.graph = { numbers: { 8: pr8() } }
+  w.facts.graph = { branches: { "feat/y": [pr8()] } }
   await childCreate(w)
   await w.end()
   assert.deepEqual(w.record().items ?? [], [])
@@ -3745,4 +3748,127 @@ test("a request while a subagent runs never retires a full meter", async t => {
   await ask(h, "permission.asked", "per_2")
   assert.ok(stored(h), "kept while the child runs")
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+})
+
+// Review fixes: hints stay hints until GitHub shows a PR this session made.
+const prList = (h) => h.calls.run.filter(call => call[0] === "gh" && call[2] === "list").length
+
+test("a created URL is a hint: a PR whose head this session never had is not followed", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, headRefOid: B40, createdAt: afterBound() }] }, numbers: { 7: pull } }
+  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
+  await h.end()
+  assert.equal(stored(h).items[0].number, null)
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+})
+
+test("an unmatched hint never falls back to the older branch lookup", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [] } }
+  h.facts.prs["feat/x"] = [{ state: "MERGED", title: "old" }]
+  await h.shell("gh pr ready", "ses_1", success)
+  await h.end()
+  await h.end()
+  assert.equal(prList(h), 0)
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+})
+
+test("an older record's own open PR keeps the meter below 5 when a PR elsewhere merges", async t => {
+  const h = await host(t)
+  h.facts.changed = ["src/a.js"]
+  await editWork(h)
+  h.facts.byNumber = { 7: pull }
+  await h.shell("gh pr create", "ses_1", created())
+  await h.end()
+  const record = stored(h)
+  // As an earlier release saved it: the own PR only in `proof`, plus a merged PR from another checkout.
+  record.items = [{ repo: "org/repo", branch: "feat/y", top: separate(t), bound: 1, oids: [B40], pushed: [B40], number: 8,
+    state: "MERGED", title: "y", cells: 5, final: true, pending: false }]
+  delete record.shown
+  const next = await host(t, h)
+  next.titles.set("ses_1", h.titles.get("ses_1"))
+  next.facts.byNumber = { 7: pull }
+  await next.end()
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("pushing tags or deleting a branch never counts as pushing its head", async t => {
+  for (const command of ["git push --tags origin", "git push origin :feat/x"]) {
+    const h = await host(t, { project: separate(t) })
+    await h.write(SPEC)
+    h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: "2000-01-01T00:00:00Z" }] } }
+    await h.shell(command, "ses_1", success)
+    await h.end()
+    assert.equal(stored(h).items[0].number, null, command)
+  }
+})
+
+test("a subagent checkout's bound starts at its own first delivery", async t => {
+  const w = await threeCheckouts(t)
+  await new Promise(done => setTimeout(done, 5))
+  w.facts.graph = { branches: { "feat/y": [{ ...pr8(), createdAt: new Date().toISOString() }] } }
+  await new Promise(done => setTimeout(done, 5))
+  w.session("child_1", "wt2", { parentID: "ses_1" })
+  await w.hook({ sessionID: "child_1", tool: "shell", status: "completed", input: { command: "gh pr merge 8" }, ...success })
+  await w.end()
+  assert.equal(w.record().items[0].number, null)
+})
+
+test("the current head counts only while the checkout is still on the item's branch", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  await h.shell("gh pr ready", "ses_1", success)
+  h.facts.oid = B40
+  h.facts.branch = "other"
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, headRefOid: B40, createdAt: afterBound() }] } }
+  await h.end()
+  assert.equal(stored(h).items[0].number, null)
+})
+
+test("an unreadable checkout is not taken as cleaned up", async t => {
+  const base = separate(t)
+  const locked = join(base, "locked"), root = join(locked, "wt")
+  mkdirSync(root, { recursive: true })
+  t.after(() => fs.chmod(locked, 0o755).catch(() => {}))
+  const h = await host(t, { cleanup: true, project: separate(t), root })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, state: "MERGED", createdAt: afterBound() }] } }
+  await h.shell("git push origin feat/x", "ses_1", success)
+  await fs.chmod(locked, 0)
+  await h.end()
+  await fs.chmod(locked, 0o755)
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("a failed diff read keeps the task's checkout in the meter", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["src/a.js"]
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  h.facts.failDiff = true
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+})
+
+test("closing the last followed PR does not lower the meter", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["src/a.js"]
+  h.facts.graph = { branches: { "feat/y": [prY()] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  h.facts.graph = { numbers: { 8: prY({ state: "CLOSED" }) } }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  const next = await host(t, h)
+  next.titles.set("ses_1", h.titles.get("ses_1"))
+  next.facts.changed = ["src/a.js"]
+  await next.end()
+  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 3, true))
 })

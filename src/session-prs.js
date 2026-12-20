@@ -21,8 +21,10 @@ function valid(item) {
   return typeof repo === "string" && REPO.test(repo) && typeof branch === "string" && BRANCH.test(branch) &&
     typeof top === "string" && isAbsolute(top) && (bound === null || finite(bound)) && oids(item.oids) && oids(item.pushed) &&
     (number === null || positive(number)) && STATES.includes(state) && typeof title === "string" && title.length <= 200 &&
-    [0, 4, 5].includes(cells) && typeof final === "boolean" && typeof pending === "boolean" &&
-    (!final || cells === 5) && (cells === 0 || number !== null)
+    typeof final === "boolean" && typeof pending === "boolean" && final === (cells === 5) &&
+    (cells === 0 ? number === null && (state === null || state === "CLOSED")
+      : number !== null && (cells === 4 ? state === "OPEN" || state === "MERGED"
+        : cells === 5 && (state === "MERGED" || (state === "CLOSED" && title.startsWith("[SUPERSEDED]")))))
 }
 
 // Rebuilt from exactly the known fields, so a stored record can never carry anything else into the next save.
@@ -43,6 +45,12 @@ export function addHint(items, { repo, branch, top, oid, at, bound, pushed }) {
   const start = finite(bound) ? bound : at
   if (index >= 0) {
     const old = items[index]
+    // A branch reused after its PR finished needs a fresh verification: the old pin would hide a replacement PR.
+    if (old.final) {
+      const fresh = { ...old, top, bound: start, oids: newest(old.oids, oid), pushed: pushed ? newest(old.pushed, oid) : [...old.pushed],
+        number: null, state: null, title: "", cells: 0, final: false, pending: true }
+      return { items: items.map((item, i) => i === index ? fresh : item), refused: false }
+    }
     const next = { ...old, top, oids: newest(old.oids, oid), pushed: pushed ? newest(old.pushed, oid) : [...old.pushed],
       bound: old.bound === null ? start : Math.min(old.bound, start), pending: true }
     return { items: items.map((item, i) => i === index ? next : item), refused: false }

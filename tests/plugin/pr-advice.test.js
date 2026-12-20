@@ -71,7 +71,16 @@ test("delivery verbs count whatever their flags", () => {
 test("previews and chains that could move the checkout never count", () => {
   for (const command of ["gh pr merge 5 --dry-run", "gh pr create --help", "git push --dry-run origin feat/x",
     "git push -n origin feat/x", "cd /x && gh pr merge 5", "gh pr merge 5 && git switch main",
-    "gh repo set-default x && gh pr merge 5"]) assert.equal(titleActions(command), null, command)
+    "gh repo set-default x && gh pr merge 5", "git push --help", "git push -h", "git push -qn origin HEAD",
+    "git push -nu origin feat/x"]) assert.equal(titleActions(command), null, command)
+})
+
+test("pushes that do not update the checkout's branch say so", () => {
+  for (const command of ["git push --tags origin", "git push origin :feat/x", "git push -d origin feat/x",
+    "git push --delete origin feat/x", "git push origin --tags"])
+    assert.equal(titleActions(command)?.[0].skipsHead, true, command)
+  for (const command of ["git push --tags origin feat/x", "git push origin feat/x", "git push -u origin HEAD", "git push --all"])
+    assert.equal(titleActions(command)?.[0].skipsHead, undefined, command)
 })
 
 const on = { state: "on", agent_merge: false }
