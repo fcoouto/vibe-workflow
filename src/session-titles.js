@@ -1022,7 +1022,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         (whileRunning && !running(info.time)) || !still()) return
     const title = info.title ?? ""
     reconcileTitle(entry, title)
-    if (shownCells(entry) === 5) {
+    if (shownCells(entry) === 5 && !task.finishing) {
       // A full meter kept for a running subagent waits for the turn end that finds no child running.
       if (!(await activity(sessionID)).children && current(sessionID, admitted) && sessions.get(sessionID) === entry)
         await retire(sessionID, entry, admitted)
@@ -1232,7 +1232,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   function scheduleProgress(sessionID, entry, state, admitted) {
     const task = entry.task
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task &&
-      progress.get(task) === state && state.plan === task.plan && task.cells < 4 && !entry.silenced
+      progress.get(task) === state && state.plan === task.plan && task.cells < 4 && !entry.silenced && !task.finishing
     const wanted = () => milestone(state) > Math.max(task.cells, state.attempted)
     if (state.queued || !live() || (!state.reload && !wanted())) return
     state.queued = true
@@ -1286,7 +1286,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const source = admit(sessionID)
     const candidate = (entry) => {
       const task = entry?.task
-      if (!task || entry.silenced || task.cells >= 4 || task.top !== top) return null
+      if (!task || entry.silenced || task.finishing || task.cells >= 4 || task.top !== top) return null
       const planPath = task.plan && relative(top, task.plan)
       const edited = planPath && files.includes(planPath)
       const state = progress.get(task)
@@ -1413,10 +1413,42 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       entry.last = text
       return save(sessionID, entry, admitted)
     }
-    if (!task || task.at === place.top) return
+    if (!task) return
+    // Back in the main checkout from the task's worktree: the task finishes once that worktree is gone.
+    if (place.kind === "main" && moved && task.top !== place.home && !task.finishing) {
+      task.finishing = true
+      task.at = place.top
+      await save(sessionID, entry, admitted)
+      if (live()) await finish(sessionID, entry, admitted)
+      return
+    }
+    const resumed = place.kind === "worktree" && task.top === place.top && task.finishing
+    if (task.at === place.top && !resumed) return
     task.at = place.top
+    task.finishing &&= !resumed
     // At a turn boundary the evaluation that follows saves it; a move event has no such save.
-    if (event) await save(sessionID, entry, admitted)
+    if (event || resumed) await save(sessionID, entry, admitted)
+  }
+
+  // A finishing task whose worktree is gone (only ENOENT counts) shows 5/5 and retires; a title that is silenced or
+  // lost the meter is left as it is. Makes no git or gh read. True when it retired the session.
+  async function finish(sessionID, entry, admitted) {
+    const task = entry?.task
+    if (!task?.finishing || !await on()) return false
+    const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
+    const gone = await stat(task.top).then(() => false, (error) => error?.code === "ENOENT")
+    if (!gone || !live()) return false
+    const info = await read(sessionID)
+    if (typeof info?.parentID === "string" || await owns(info) !== true || !live()) return false
+    const title = info.title ?? ""
+    reconcileTitle(entry, title)
+    if (!entry.silenced && !(entry.last !== null && !PREFIX.test(title))) {
+      const next = compose(strip(title) || task.slug, 5, false)
+      if (next !== title && !await updateTitle(sessionID, entry, next, 5, admitted)) return false
+      if (!live()) return false
+    }
+    await retire(sessionID, entry, admitted)
+    return true
   }
 
   async function evaluate(sessionID, ended, fromChild, admitted) {
@@ -1435,7 +1467,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     let diag = entry.diag, facts, proof, workflow = null
     const updates = {}
     const items = () => entry.items ?? []
-    if (ended && (task?.kind !== "work" || task.plan || task.proof || items().some(needsRead))) {
+    if (ended && !task?.finishing && (task?.kind !== "work" || task.plan || task.proof || items().some(needsRead))) {
       workflow = await gitWorkflow.inspect()
       const { state, project = null, worktree_cleanup } = workflow
       const target = task ?? entry.creation
@@ -1478,7 +1510,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const pr = facts.pr && { state: facts.pr.state, title: typeof facts.pr.title === "string" ? facts.pr.title : "" }
       proof = { ...facts, pr, cleanupOn: state === "on" && worktree_cleanup === true, primary: task.top === project }
     }
-    if (ended && items().some(needsRead)) {
+    if (ended && !task?.finishing && items().some(needsRead)) {
       workflow ??= await gitWorkflow.inspect()
       const result = await refreshItems(items(), workflow)
       if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry) return
@@ -1649,6 +1681,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
                 await acceptWork(sessionID, batch.top, batch.paths, batch.admitted, true)
               attempts.delete(sessionID)
               await locate(sessionID, admitted)
+              if (await finish(sessionID, sessions.get(sessionID), admitted)) return
               await evaluate(sessionID, ended, null, admitted)
             })
             // After the turn's own job, so a same-folder subagent's ingestion has finished before the root is evaluated.
