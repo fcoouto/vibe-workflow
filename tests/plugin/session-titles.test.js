@@ -3251,3 +3251,27 @@ test("an older record with remembered loads without it", async (t) => {
   assert.equal(w.title(), compose("Fix login flow", 2, true))
   assert.equal("remembered" in w.record().task, false)
 })
+
+test("a moved task saved without bound restores", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt", { title: compose("Fix login flow", 1, true) })
+  w.storage.data.set(KEY, { location: w.dirs.wt, project: "p1", at: 1, last: compose("Fix login flow", 1, true), silenced: false,
+    diag: null, task: { kind: "work", top: w.dirs.wt, spec: null, plan: null, cells: 1, slug: "Fix login flow", fresh: false,
+      moved: true, at: w.dirs.wt, finishing: false } })
+  w.facts.changed = ["a.js"]
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+})
+
+test("a rename while a move-in is saved is kept as the topic", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  let once = true
+  w.facts.setGate = { then: (resolve) => {
+    if (once) w.table.set("ses_1", { ...w.table.get("ses_1"), title: "My words" })
+    once = false
+    resolve()
+  } }
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("My words", 1, true))
+})

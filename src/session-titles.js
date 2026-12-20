@@ -227,7 +227,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 5 ||
       typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan].every(text) ||
       (!work && !(task.spec || task.plan)) || !(task.seen === undefined || short(task.seen)) ||
-      (work && (!isAbsolute(task.top) || !finite(task.bound) || (task.cells < 2 && task.moved !== true) ||
+      (work && (!isAbsolute(task.top) || (!finite(task.bound) && task.moved !== true) || (task.cells < 2 && task.moved !== true) ||
         (!task.plan && task.cells === 3))) ||
       !(task.at === undefined || task.at === null || (typeof task.at === "string" && isAbsolute(task.at) && task.at.length <= MAX_PATH)) ||
       ![task.finishing, task.moved].every((flag) => flag === undefined || typeof flag === "boolean") ||
@@ -1090,10 +1090,13 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (replaced) taskRevisions.set(entry, ++taskRevision)
       keep(sessionID, entry)
       await save(sessionID, entry, admitted)
-      if (DEFAULT_TITLE.test(title)) return
       const fresh = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === next
-      const text = compose(strip(title) || next.slug, 1, pending.get(sessionID)?.size > 0 || !running(info.time))
-      if (!fresh() || (text !== title && !await updateTitle(sessionID, entry, text, 1, admitted)) || !fresh()) return
+      // The title is read again after the checkout and storage waits, so a rename made meanwhile is kept as the topic.
+      const now = fresh() ? await read(sessionID) : null
+      const shown = now?.title ?? ""
+      if (!fresh() || !now || DEFAULT_TITLE.test(shown)) return
+      const text = compose(strip(shown) || next.slug, 1, pending.get(sessionID)?.size > 0 || !running(now.time))
+      if ((text !== shown && !await updateTitle(sessionID, entry, text, 1, admitted)) || !fresh()) return
       sentTitles.delete(next)
       next.fresh = false
       entry.last = text
