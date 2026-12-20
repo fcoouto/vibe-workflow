@@ -1068,10 +1068,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const task = entry?.task ?? null
     if (!task && !event) return
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && (entry?.task ?? null) === task
-    // A finishing task makes no git read: removal is checked first, and a session still in the folder it finished in
-    // needs no checkout lookup.
+    // A finishing task still in the folder it finished in needs no checkout lookup, so it makes no git read; the turn's
+    // own `finish` then checks removal. Anywhere else the lookup runs, so a move into another worktree is not retired.
     if (task?.finishing && !event) {
-      if (await finish(sessionID, entry, admitted) || !live()) return
       const dir = info.location?.directory
       if (typeof dir === "string" && await realpath(dir).catch(() => null) === task.at) return
       if (!live()) return

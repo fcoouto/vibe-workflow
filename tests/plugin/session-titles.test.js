@@ -3305,3 +3305,14 @@ test("a move-in whose session moves on during the save writes no title", async (
   await w.move("ses_1", "wt")
   assert.deepEqual(updates(w), [])
 })
+
+test("a finishing session that silently moves into another worktree starts a new task, even after removal", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  w.moveSilently("ses_1", "wt2")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+})
