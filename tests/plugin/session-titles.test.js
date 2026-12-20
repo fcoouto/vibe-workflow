@@ -310,7 +310,8 @@ test("a spec write binds without renaming; turn boundaries write the meter and l
   assert.equal(h.registered.registered, true)
   assert.deepEqual(h.subscribed().types, ["session.execution.started", "session.execution.succeeded",
     "session.execution.failed", "session.execution.interrupted", "session.moved", "permission.asked", "form.created",
-    "permission.replied", "form.replied", "form.cancelled", "shell.exited", "session.step.ended", "experimental.job.updated", "session.deleted"])
+    "permission.replied", "form.replied", "form.cancelled", "shell.exited", "session.step.ended", "experimental.job.updated",
+    "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed", "session.deleted"])
   await h.write(SPEC)
   assert.deepEqual(h.calls.update, [])
   await h.end()
@@ -3249,4 +3250,90 @@ test("a cross-folder AGY subagent's PR create is recorded before its root is eva
     rows: [user, agyRow("msg_c", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })])] })
   await w.end("child_1")
   assert.equal(w.title(), compose("Fix login flow", 4, true))
+})
+
+// Live ACP tool events as OpenCode 2.6.5 broadcasts them during a turn (split across started -> called -> success).
+async function emitAgyTool(push, { sessionID = "ses_1", messageID = "msg_live", id, name, input, content = "", executed = true, failed = false, metadata }) {
+  push({ type: "session.tool.input.started", data: { sessionID, assistantMessageID: messageID, id, name } })
+  push({ type: "session.tool.called", data: { sessionID, assistantMessageID: messageID, id, input, executed, native: { acp: true } } })
+  push(failed
+    ? { type: "session.tool.failed", data: { sessionID, assistantMessageID: messageID, id, error: { message: "boom" }, content, executed, native: { acp: true } } }
+    : { type: "session.tool.success", data: { sessionID, assistantMessageID: messageID, id, content, ...(metadata && { metadata }), executed, native: { acp: true } } })
+  await settle()
+}
+
+test("live AGY tool events record push, create and merge before same-turn detach and session move", async (t) => {
+  const w = await world(t, { separateSettings: true })
+  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
+  mkdirSync(join(w.dirs.wt, "src"))
+  writeFileSync(join(w.dirs.wt, "src/a.js"), "")
+  w.facts.changed = ["src/a.js"]
+  w.session("ses_1", "wt", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
+  await w.start()
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  // One turn runs push+create, merge, then detaches the branch and moves to main before execution.succeeded fires.
+  w.facts.byNumber = { 42: pr42("MERGED") }
+  await w.start()
+  await emitAgyTool(w.push, { id: "call_1", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
+  await emitAgyTool(w.push, { id: "call_2", messageID: "msg_2", name: "shell", input: { command: "gh pr merge 42 --squash" },
+    content: blocks("Command exited with code 0.\n") })
+  // Same-turn cleanup detaches HEAD and deletes the feature branch before turn end.
+  w.facts.branch = null
+  w.facts.detached = true
+  w.table.set("ses_1", {
+    ...w.table.get("ses_1"),
+    rows: [...w.table.get("ses_1").rows, user, agyRow("msg_2", [
+      { id: "call_1", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
+      { id: "call_2", ...shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") }) },
+    ]), { type: "location-switched", previous: { location: { directory: w.dirs.wt } } }],
+  })
+  await w.move("ses_1", "main")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+  assert.equal(w.record(), undefined)
+})
+
+test("live AGY tool events survive a queued user message that hides the delivery row at turn end", async (t) => {
+  const h = await workTask(t)
+  h.facts.byNumber = { 42: pr42("MERGED") }
+  await h.start()
+  await emitAgyTool(h.push, { id: "call_1", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
+  await emitAgyTool(h.push, { id: "call_2", messageID: "msg_2", name: "shell", input: { command: "gh pr merge 42 --squash" },
+    content: blocks("Command exited with code 0.\n") })
+  // A queued user message lands before idle, so turn-end context slicing skips msg_2.
+  h.facts.rows.ses_1 = [...h.facts.rows.ses_1, user, agyRow("msg_2", [
+    { id: "call_1", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
+    { id: "call_2", ...shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") }) },
+  ]), user, agyRow("msg_3", [])]
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(h.storage.data.has(KEY), false)
+})
+
+test("live AGY tool events ignore native executed=false calls, failed calls, and non-AGY sessions, and deduplicate against turn end", async (t) => {
+  const h = await workTask(t)
+  // Native tool (executed: false) and failed AGY tool must not record proof.
+  await emitAgyTool(h.push, { id: "call_native", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), executed: false })
+  await emitAgyTool(h.push, { id: "call_fail", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), failed: true })
+  assert.equal(h.storage.data.get(KEY).task.proof, undefined)
+  // Non-AGY session ignores even executed: true tool events.
+  const other = await host(t)
+  other.facts.models = { ses_1: "claude-agent" }
+  await emitAgyTool(other.push, { id: "call_x", messageID: "msg_1", name: "write", input: { path: SPEC } })
+  assert.equal(other.storage.data.has(KEY), false)
+  // Live AGY spec write binds before turn end and is skipped when turn-end context repeats the same call id.
+  const live = await host(t)
+  live.facts.models = { ses_1: AGY }
+  await emitAgyTool(live.push, { id: "call_spec", messageID: "msg_1", name: "write", input: { path: SPEC } })
+  assert.equal(live.storage.data.get(KEY).task.spec, join(live.root, SPEC))
+  const writesBefore = live.storage.calls.set
+  live.facts.rows = { ses_1: [user, agyRow("msg_1", [{ id: "call_spec", ...agyTool("write", { path: SPEC }) }])] }
+  await live.end()
+  assert.equal(live.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(live.storage.calls.set, writesBefore + 1)
 })

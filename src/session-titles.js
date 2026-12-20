@@ -67,10 +67,18 @@ const MAX_SHELLS = 64
 const SHELL_EXIT_GRACE_MS = 200
 const JOB = "experimental.job.updated"
 const STEP = "session.step.ended"
-const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, "session.deleted"]
+const TOOL_STARTED = "session.tool.input.started"
+const TOOL_CALLED = "session.tool.called"
+const TOOL_SUCCESS = "session.tool.success"
+const TOOL_FAILED = "session.tool.failed"
+const TOOL_EVENTS = new Set([TOOL_STARTED, TOOL_CALLED, TOOL_SUCCESS, TOOL_FAILED])
+const LIVE_TOOLS = new Set(["write", "edit", "shell"])
+const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, ...TOOL_EVENTS, "session.deleted"]
 const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
 const MAX_MESSAGES = 256
+const MAX_LIVE_TOOLS = 64
+const MAX_TOOLS = 1024
 const AGY_ENVELOPE = ["stdout", "stderr", "output", "exitCode", "exit_code"]
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
@@ -124,6 +132,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const evidence = createEvidence(), attempts = new Map(), retired = new Set()
   // Each session's provider as its last read saw it (null when it has none), and the AGY and native messages seen so far.
   const providers = new Map(), nativeMessages = new Set(), seenAgyMessages = new Set()
+  const liveTools = new Map(), seenAgyTools = new Set()
   const where = ctx.location?.directory ?? null, storage = where ? ctx.storage : undefined
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
   let preference = { revision: 0, copies: 0 }, leave = () => {}, source
@@ -142,7 +151,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     controller.abort()
     if (owners.get(ownerKey(here)) === receiver) owners.delete(ownerKey(here))
     evidence.clear(); attempts.clear(); retired.clear()
-    providers.clear(); nativeMessages.clear(); seenAgyMessages.clear()
+    providers.clear(); nativeMessages.clear(); seenAgyMessages.clear(); liveTools.clear(); seenAgyTools.clear()
     for (const id of shellGraces.keys()) cancelShellGrace(id)
     leave(); sessions.clear(); checked.clear(); saved.clear(); pending.clear(); shells.clear()
     shellStarts.clear(); shellRoots.clear(); exited.clear(); deleted.clear()
@@ -182,6 +191,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     evidence.forget(sessionID)
     attempts.delete(sessionID)
     providers.delete(sessionID)
+    liveTools.delete(sessionID)
     cancelShellGrace(sessionID)
     sessions.delete(sessionID)
     checked.delete(sessionID)
@@ -728,7 +738,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         addBounded(seenAgyMessages, row.id)
         // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
         const parts = (Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []).filter((part) =>
-          part?.type === "tool" && part.executed === true && part.state?.status === "completed")
+          part?.type === "tool" && part.executed === true && part.state?.status === "completed" &&
+          !(typeof part.id === "string" && seenAgyTools.has(`${sessionID}\0${part.id}`)))
         // Specs and plans first: a turn that writes a spec and edits code binds the spec, not a work task.
         for (const part of parts) {
           const path = part.name === "write" ? part.state.input?.path : undefined
@@ -758,6 +769,71 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }
     for (const action of actions) await record(sessionID, admitted, action, legacy)
     if (!actions.length && legacy) await record(sessionID, admitted, null, legacy)
+  }
+
+  // One completed AGY (`executed: true`) tool call observed live over the event stream, before same-turn cleanup can
+  // detach the branch or move the session. Reuses the same handlers as turn-end ingestion and records its call id so
+  // `ingestAgyTurn` skips it at turn end.
+  async function ingestAgyTool(sessionID, part, messageID, admitted) {
+    try {
+      if (here === null || !await on() || !current(sessionID, admitted)) return
+      if (messageID && nativeMessages.has(messageID)) return
+      const key = `${sessionID}\0${part.id}`
+      if (seenAgyTools.has(key)) return
+      const cached = providers.get(sessionID)
+      if (cached === null || (typeof cached === "string" && cached !== AGY_PROVIDER)) return
+      const info = await read(sessionID)
+      if (providers.get(sessionID) !== AGY_PROVIDER || await owns(info) !== true || !current(sessionID, admitted)) return
+      addBounded(seenAgyTools, key, MAX_TOOLS)
+      if (part.name === "write" && typeof part.state.input?.path === "string" && ARTIFACT.test(part.state.input.path)) {
+        await route(sessionID, resolve(here, part.state.input.path), admitted)
+      } else if ((part.name === "write" || part.name === "edit") && typeof part.state.input?.path === "string") {
+        if (!sessions.has(sessionID) && !retired.has(sessionID)) await forward(sessionID, here, { paths: [part.state.input.path] }, admitted)
+      } else if (part.name === "shell" && typeof part.state.input?.command === "string") {
+        await ingestShell(sessionID, admitted, part, here)
+      }
+    } catch {}
+  }
+
+  // OpenCode 2.6.5 splits a live ACP tool call across `input.started` (name), `called` (input, executed) and `success`
+  // (content, metadata, executed). Correlates the three by `(sessionID, id)` and drops everything else immediately.
+  function liveToolEvent(event, sessionID) {
+    const data = event.data, id = data?.id
+    if (typeof id !== "string" || !id) return
+    if (event.type === TOOL_STARTED) {
+      if (!LIVE_TOOLS.has(data.name)) return
+      let calls = liveTools.get(sessionID)
+      if (!calls) {
+        if (liveTools.size >= MAX_PARENTS) liveTools.delete(liveTools.keys().next().value)
+        liveTools.set(sessionID, calls = new Map())
+      }
+      calls.delete(id)
+      calls.set(id, { name: data.name })
+      if (calls.size > MAX_LIVE_TOOLS) calls.delete(calls.keys().next().value)
+    } else if (event.type === TOOL_CALLED) {
+      const calls = liveTools.get(sessionID), call = calls?.get(id)
+      if (!call) return
+      if (data.executed !== true || !data.input || typeof data.input !== "object" || Array.isArray(data.input)) {
+        calls.delete(id)
+        if (!calls.size) liveTools.delete(sessionID)
+        return
+      }
+      call.input = data.input
+      call.executed = true
+    } else if (event.type === TOOL_FAILED) {
+      const calls = liveTools.get(sessionID)
+      calls?.delete(id)
+      if (calls && !calls.size) liveTools.delete(sessionID)
+    } else if (event.type === TOOL_SUCCESS) {
+      const calls = liveTools.get(sessionID), call = calls?.get(id)
+      calls?.delete(id)
+      if (calls && !calls.size) liveTools.delete(sessionID)
+      if (here === null || data.executed !== true || !call?.executed || !call.input) return
+      const part = { id, name: call.name, executed: true,
+        state: { status: "completed", input: call.input, content: data.content, metadata: data.metadata } }
+      const messageID = typeof data.assistantMessageID === "string" && data.assistantMessageID ? data.assistantMessageID : null
+      enqueue(sessionID, (admitted) => ingestAgyTool(sessionID, part, messageID, admitted))
+    }
   }
 
   // A subagent in another checkout ingests its turn on that checkout's copy. Waits for that copy's queue for the session,
@@ -1296,6 +1372,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             stepProgress(event, sessionID)
             evidence.take(event, (paths, admitted) => enqueue(sessionID, () => forward(sessionID, here, { paths }, admitted), admitted))
           }
+          else if (TOOL_EVENTS.has(event.type)) liveToolEvent(event, sessionID)
           else if (event.type === "session.moved") forget(sessionID)
           else if (TURNS.includes(event.type)) {
             if (event.type === TURNS[0]) {
@@ -1306,6 +1383,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             }
             // A blocking request cannot outlive its session's own turn boundary; this also drops a missed reply.
             pending.delete(sessionID)
+            liveTools.delete(sessionID)
             resetProgress(sessionID)
             evidence.forget(sessionID)
             const turnJob = enqueue(sessionID, async admitted => {
