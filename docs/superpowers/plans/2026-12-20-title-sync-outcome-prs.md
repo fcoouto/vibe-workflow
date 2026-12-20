@@ -20,7 +20,7 @@ single PR source for new deliveries; a stored work-task `proof` or planless `cre
   by then). After Task 3 it is
   `node --test --test-timeout=120000 tests/plugin/pr-advice.test.js tests/plugin/session-facts.test.js tests/plugin/session-prs.test.js tests/plugin/session-titles.test.js tests/plugin/plugin.test.js`.
 - Full command (fails fast, cleans up on exit):
-  `set -e; out=$(mktemp -d); trap 'rm -rf "$out"' EXIT; python3 -B scripts/validate.py; python3 -B -m unittest discover -s tests -t .; node --test --test-timeout=120000 "tests/**/*.test.js"; python3 -B scripts/package.py --output "$out/dist"; python3 -B scripts/validate.py --root "$out/dist"`
+  `set -e; out=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$out"' EXIT; python3 -B scripts/validate.py; python3 -B -m unittest discover -s tests -t .; node --test --test-timeout=120000 "tests/**/*.test.js"; python3 -B scripts/package.py --output "$out/dist"; python3 -B scripts/validate.py --root "$out/dist"`
 - Queued local run: `python3 -B scripts/run_queued.py --deadline-minutes 10 -- sh -c '<full command>'`, with each
   single quote inside the full command written as `'\''`.
 - Full gate runs: `ci test (ubuntu-latest, Python 3.11), test (ubuntu-latest, Python 3.x)` (`.github/workflows/check.yml`),
