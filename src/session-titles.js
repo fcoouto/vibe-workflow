@@ -67,10 +67,20 @@ const MAX_SHELLS = 64
 const SHELL_EXIT_GRACE_MS = 200
 const JOB = "experimental.job.updated"
 const STEP = "session.step.ended"
-const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, "session.deleted"]
+const TOOL_STARTED = "session.tool.input.started"
+const TOOL_CALLED = "session.tool.called"
+const TOOL_SUCCESS = "session.tool.success"
+const TOOL_FAILED = "session.tool.failed"
+const TOOL_EVENTS = new Set([TOOL_STARTED, TOOL_CALLED, TOOL_SUCCESS, TOOL_FAILED])
+const TYPES = [...TURNS, "session.moved", ...Object.keys(REQUESTS), "shell.exited", STEP, JOB, ...TOOL_EVENTS, "session.deleted"]
 const MAX_GENERATIONS = 256
 const MAX_PARENTS = 1024
 const MAX_MESSAGES = 256
+const MAX_LIVE_TOOLS = 16
+const MAX_TOOLS = 1024
+const MAX_TOOL_ID = 128
+const MAX_COMMAND = 65536
+const MAX_PATH = 4096
 const AGY_ENVELOPE = ["stdout", "stderr", "output", "exitCode", "exit_code"]
 // OpenCode evaluates plugin modules separately per location in the same server realm.
 const PREFERENCES = Symbol.for("vibe-workflow.session-titles.preferences.v1")
@@ -124,6 +134,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   const evidence = createEvidence(), attempts = new Map(), retired = new Set()
   // Each session's provider as its last read saw it (null when it has none), and the AGY and native messages seen so far.
   const providers = new Map(), nativeMessages = new Set(), seenAgyMessages = new Set()
+  const liveTools = new Map(), seenAgyTools = new Set()
   const where = ctx.location?.directory ?? null, storage = where ? ctx.storage : undefined
   const project = typeof ctx.location?.project?.id === "string" ? ctx.location.project.id : null
   let preference = { revision: 0, copies: 0 }, leave = () => {}, source
@@ -142,7 +153,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     controller.abort()
     if (owners.get(ownerKey(here)) === receiver) owners.delete(ownerKey(here))
     evidence.clear(); attempts.clear(); retired.clear()
-    providers.clear(); nativeMessages.clear(); seenAgyMessages.clear()
+    providers.clear(); nativeMessages.clear(); seenAgyMessages.clear(); liveTools.clear(); seenAgyTools.clear()
     for (const id of shellGraces.keys()) cancelShellGrace(id)
     leave(); sessions.clear(); checked.clear(); saved.clear(); pending.clear(); shells.clear()
     shellStarts.clear(); shellRoots.clear(); exited.clear(); deleted.clear()
@@ -182,6 +193,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     evidence.forget(sessionID)
     attempts.delete(sessionID)
     providers.delete(sessionID)
+    liveTools.delete(sessionID)
     cancelShellGrace(sessionID)
     sessions.delete(sessionID)
     checked.delete(sessionID)
@@ -424,11 +436,11 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   }
 
   async function acceptWork(id, top, paths, admitted, final = false) {
-    if (retired.has(id) || sessions.has(id) || !await on()) return
+    if (retired.has(id) || sessions.get(id)?.task || !await on()) return
     const info = await read(id)
     if (info.parentID || await owns(info) !== true) return
     await load(id, admitted, info)
-    if (!current(id, admitted) || sessions.has(id)) return
+    if (!current(id, admitted) || sessions.get(id)?.task) return
     const batch = attempts.get(id)
     if (batch && !final) {
       if (batch.top !== top) batch.mixed = true
@@ -442,7 +454,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!matchesWork(facts, paths) || !current(id, admitted) || attempts.get(id) !== attempt) return
     const branch = facts.branch === facts.base.replace(/^origin\//, "") ? null : facts.branch
     const entry = workEntry(top, info, branch)
-    if (attempt.proof?.branch === branch) entry.task.proof = attempt.proof
+    const carried = sessions.get(id)?.creation
+    const proof = attempt.proof ?? (carried?.top === top ? carried.proof : null)
+    if (proof?.branch === branch) entry.task.proof = proof
     attempt.task = entry.task
     keep(id, entry)
     await save(id, entry, admitted)
@@ -728,7 +742,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         addBounded(seenAgyMessages, row.id)
         // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
         const parts = (Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []).filter((part) =>
-          part?.type === "tool" && part.executed === true && part.state?.status === "completed")
+          part?.type === "tool" && part.executed === true && part.state?.status === "completed" &&
+          !(typeof part.id === "string" && seenAgyTools.has(`${sessionID}\0${part.id}`)))
         // Specs and plans first: a turn that writes a spec and edits code binds the spec, not a work task.
         for (const part of parts) {
           const path = part.name === "write" ? part.state.input?.path : undefined
@@ -736,7 +751,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         }
         const edits = parts.filter((part) => (part.name === "write" || part.name === "edit") && typeof part.state.input?.path === "string")
           .map((part) => part.state.input.path)
-        if (!sessions.has(sessionID) && !retired.has(sessionID) && edits.length) await forward(sessionID, folders[i], { paths: edits }, admitted)
+        if (!sessions.get(sessionID)?.task && !retired.has(sessionID) && edits.length) await forward(sessionID, folders[i], { paths: edits }, admitted)
         for (const part of parts) {
           if (part.name === "shell" && typeof part.state.input?.command === "string") await ingestShell(sessionID, admitted, part, folders[i])
         }
@@ -744,20 +759,107 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     } catch {}
   }
 
+  // Pre-parses a shell tool input into bounded delivery fields so live tracking retains no raw command or body text.
+  function parseShellInput(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null
+    const command = input.command
+    if (typeof command !== "string" || command.length > MAX_COMMAND) return null
+    const legacy = classify(command).some(({ kind }) => RECORDING.has(kind))
+    const actions = titleActions(command) ?? []
+    if (!actions.length && !legacy) return null
+    const workdir = typeof input.workdir === "string" && input.workdir.length <= MAX_PATH ? input.workdir : undefined
+    const cwd = typeof input.cwd === "string" && input.cwd.length <= MAX_PATH ? input.cwd : undefined
+    const badDir = Boolean((input.workdir !== undefined && workdir === undefined) ||
+      (input.cwd !== undefined && cwd === undefined) ||
+      (input.workdir && input.cwd && input.workdir !== input.cwd))
+    return { actions, legacy, dir: workdir ?? cwd, badDir, background: Boolean(input.background) }
+  }
+
   // One AGY shell call: a verified foreground exit-0 call records its push, PR create and PR merge in order, as the native
   // shell hook does. A call that is not verified records nothing, but still refreshes the branch like the native hook.
+  async function recordShell(sessionID, admitted, parsed, ok, created, folder) {
+    const dir = parsed.dir ?? folder
+    const actions = ok && !parsed.badDir && typeof dir === "string" && dir
+      ? parsed.actions.map((action) => ({
+          ...action,
+          cwd: resolve(folder, dir, action.dir ?? "."),
+          ...(action.kind === "pr_create" && { created }),
+        }))
+      : []
+    for (const action of actions) await record(sessionID, admitted, action, parsed.legacy)
+    if (!actions.length && parsed.legacy) await record(sessionID, admitted, null, parsed.legacy)
+  }
+
   async function ingestShell(sessionID, admitted, part, folder) {
-    const input = part.state.input, command = input.command
-    const legacy = classify(command).some(({ kind }) => RECORDING.has(kind))
-    const result = shellResult(part), dir = input.workdir ?? input.cwd ?? folder
-    const actions = (result !== null && typeof dir === "string" && dir && !(input.workdir && input.cwd && input.workdir !== input.cwd) &&
-      titleActions(command)) || []
-    for (const action of actions) {
-      action.cwd = resolve(folder, dir, action.dir ?? ".")
-      if (action.kind === "pr_create") action.created = createdPull({ content: result })
-    }
-    for (const action of actions) await record(sessionID, admitted, action, legacy)
-    if (!actions.length && legacy) await record(sessionID, admitted, null, legacy)
+    const parsed = parseShellInput(part.state.input)
+    if (!parsed) return
+    const result = shellResult({ state: { input: { background: parsed.background }, content: part.state.content, metadata: part.state.metadata } })
+    const created = result !== null && parsed.actions.some((action) => action.kind === "pr_create") ? createdPull({ content: result }) : undefined
+    await recordShell(sessionID, admitted, parsed, result !== null, created, folder)
+  }
+
+  // One completed AGY (`executed: true`) shell delivery call observed live over the event stream, before same-turn
+  // cleanup can detach the branch or move the session. Writes and edits stay in `ingestAgyTurn` so spec-first binding
+  // and edit batching are unchanged.
+  async function ingestAgyShell(sessionID, id, parsed, ok, created, messageID, admitted) {
+    try {
+      if (here === null || !await on() || !current(sessionID, admitted)) return
+      if (messageID && nativeMessages.has(messageID)) return
+      const key = `${sessionID}\0${id}`
+      if (seenAgyTools.has(key)) return
+      const cached = providers.get(sessionID)
+      if (cached === null || (typeof cached === "string" && cached !== AGY_PROVIDER)) return
+      const info = await read(sessionID)
+      if (providers.get(sessionID) !== AGY_PROVIDER || await owns(info) !== true || !current(sessionID, admitted)) return
+      addBounded(seenAgyTools, key, MAX_TOOLS)
+      await recordShell(sessionID, admitted, parsed, ok, created, here)
+    } catch {}
+  }
+
+  // OpenCode 2.6.5 splits a live ACP tool call across `input.started` (name), `called` (input, executed) and `success`
+  // (content, metadata, executed). Only bounded delivery `shell` fields are kept, and raw tool output is parsed
+  // synchronously before queueing so stalled queues never retain large payloads.
+  function liveToolEvent(event, sessionID) {
+    try {
+      const data = event.data, id = data?.id
+      if (typeof id !== "string" || !id || id.length > MAX_TOOL_ID) return
+      if (event.type === TOOL_STARTED) {
+        if (data.name !== "shell") return
+        let calls = liveTools.get(sessionID)
+        if (!calls) {
+          if (liveTools.size >= MAX_PARENTS) liveTools.delete(liveTools.keys().next().value)
+          liveTools.set(sessionID, calls = new Map())
+        }
+        calls.delete(id)
+        calls.set(id, null)
+        if (calls.size > MAX_LIVE_TOOLS) calls.delete(calls.keys().next().value)
+      } else if (event.type === TOOL_CALLED) {
+        const calls = liveTools.get(sessionID)
+        if (!calls?.has(id)) return
+        const parsed = data.executed === true ? parseShellInput(data.input) : null
+        if (!parsed) {
+          calls.delete(id)
+          if (!calls.size) liveTools.delete(sessionID)
+          return
+        }
+        calls.set(id, parsed)
+      } else if (event.type === TOOL_FAILED) {
+        const calls = liveTools.get(sessionID)
+        calls?.delete(id)
+        if (calls && !calls.size) liveTools.delete(sessionID)
+      } else if (event.type === TOOL_SUCCESS) {
+        const calls = liveTools.get(sessionID), parsed = calls?.get(id)
+        calls?.delete(id)
+        if (calls && !calls.size) liveTools.delete(sessionID)
+        if (here === null || data.executed !== true || !parsed) return
+        const result = shellResult({ state: { input: { background: parsed.background }, content: data.content, metadata: data.metadata } })
+        if (result === null && !parsed.legacy) return
+        const created = result !== null && parsed.actions.some((action) => action.kind === "pr_create") ? createdPull({ content: result }) : undefined
+        const rawMsg = data.assistantMessageID
+        const messageID = typeof rawMsg === "string" && rawMsg && rawMsg.length <= MAX_TOOL_ID ? rawMsg : null
+        enqueue(sessionID, (admitted) => ingestAgyShell(sessionID, id, parsed, result !== null, created, messageID, admitted))
+      }
+    } catch {}
   }
 
   // A subagent in another checkout ingests its turn on that checkout's copy. Waits for that copy's queue for the session,
@@ -1296,6 +1398,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             stepProgress(event, sessionID)
             evidence.take(event, (paths, admitted) => enqueue(sessionID, () => forward(sessionID, here, { paths }, admitted), admitted))
           }
+          else if (TOOL_EVENTS.has(event.type)) liveToolEvent(event, sessionID)
           else if (event.type === "session.moved") forget(sessionID)
           else if (TURNS.includes(event.type)) {
             if (event.type === TURNS[0]) {
@@ -1306,6 +1409,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             }
             // A blocking request cannot outlive its session's own turn boundary; this also drops a missed reply.
             pending.delete(sessionID)
+            liveTools.delete(sessionID)
             resetProgress(sessionID)
             evidence.forget(sessionID)
             const turnJob = enqueue(sessionID, async admitted => {
