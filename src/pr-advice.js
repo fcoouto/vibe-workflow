@@ -77,8 +77,7 @@ function skipSubstitution(text, i) {
 }
 
 // A word keeps `quoted` (any quoted part) and `bare` (it began unquoted) so flags are never read from quoted text.
-// Strict mode rejects every operator except `&&`, which splits parts; an empty part rejects the whole text.
-function simpleCommands(text, strict = false) {
+function simpleCommands(text) {
   const commands = [[]]
   const pending = []
   let word = null, i = 0
@@ -90,25 +89,15 @@ function simpleCommands(text, strict = false) {
   const split = () => { flush(); if (commands.at(-1).length) commands.push([]) }
   while (i < text.length) {
     const c = text[i]
-    if (strict && c === "&" && text[i + 1] === "&") {
-      flush()
-      if (!commands.at(-1).length) return []
-      commands.push([])
-      i += 2
-      continue
-    }
-    if (strict && (SEPARATORS.has(c) || "\n\r$`<>\\#*?[]~".includes(c))) return []
     if (c === "\\") { open(true); word.text += text[i + 1] ?? ""; i += 2 }
     else if (c === "'") {
       open(true)
       const end = text.indexOf("'", i + 1)
-      if (strict && end < 0) return []
       word.text += text.slice(i + 1, end < 0 ? text.length : end)
       i = end < 0 ? text.length : end + 1
     } else if (c === '"') {
       open(true)
       const end = skipDouble(text, i + 1)
-      if (strict && (text[end - 1] !== '"' || /[$`\\]/.test(text.slice(i, end)))) return []
       word.text += text.slice(i + 1, Math.max(i + 1, end - 1))
       i = end
     } else if (c === "`") { open(true); i = skipBackticks(text, i + 1) }
@@ -132,7 +121,6 @@ function simpleCommands(text, strict = false) {
     else { open(false); word.text += c; i++ }
   }
   flush()
-  if (strict && !commands.at(-1).length) return []
   return commands.filter((words) => words.length)
 }
 
@@ -160,83 +148,6 @@ function isPreview(words) {
     else if (PREVIEW_OPTIONS.has(words[index].text)) return true
   }
   return false
-}
-
-// Only git and gh may run before a delivery: any other command could change PATH, the folder or the environment
-// a later part runs in. gh subcommands that change its own repository, aliases or settings are excluded too.
-const GH_SETUP = new Set(["repo", "alias", "config", "extension"])
-const MAX_ACTIONS = 8
-const isDelivery = (words) => (words[0] === "git" && (words[1] === "push" || (words[1] === "-C" && words[3] === "push"))) ||
-  (words[0] === "gh" && words[1] === "pr" && ["create", "merge", "ready"].includes(words[2]))
-
-// Unlike advice, delivery needs proof that these literal commands ran: one command, or parts joined only by `&&`,
-// whose zero exit proves every part ran and succeeded. Null when rejected or when no part is a delivery.
-export function titleActions(command) {
-  const parts = simpleCommands(command, true)
-  const actions = []
-  for (const part of parts) {
-    const words = part.map(word => word.text)
-    if (words[0] === "rtk") words.shift()
-    if (!["git", "gh"].includes(words[0]) || (words[0] === "gh" && GH_SETUP.has(words[1]))) return null
-    // The checkout is read after the whole call: once a delivery ran, a later part must not move HEAD or the branch.
-    if (!isDelivery(words)) { if (actions.length) return null; continue }
-    if (words[0] === "gh" && isPreview(part.slice(part.length - words.length + 3))) return null
-    const action = deliveryOf(words)
-    if (!action || actions.push(action) > MAX_ACTIONS) return null
-  }
-  return actions.length ? actions : null
-}
-
-// Values of these gh options are data: they never name a PR number.
-const DELIVERY_VALUES = new Set([...VALUE_OPTIONS, "--match-head-commit", "--author-email", "-A", "--subject"])
-const REF = /^[\w][\w./-]*$/
-const REPO = /^[\w-]+\/[\w.-]+$/
-const PULL = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i
-
-// Only the verb matters: Title Sync proves the PR on GitHub afterwards, so flags never refuse a delivery. The fields
-// kept here are hints. A preview changes nothing and records nothing.
-function deliveryOf(words) {
-  if (words[0] === "git") {
-    let dir
-    words.shift()
-    if (words[0] === "-C") {
-      words.shift()
-      dir = words.shift()
-      if (!dir) return null
-    }
-    if (words.shift() !== "push") return null
-    const short = (letter) => words.some(word => /^-[a-zA-Z]+$/.test(word) && word.includes(letter))
-    if (words.some(word => word === "--dry-run" || word === "--help") || short("n") || short("h")) return null
-    const [remote, refspec] = words.filter(word => !word.startsWith("-"))
-    const action = { kind: "push", ...(dir && { dir }) }
-    if (remote && remote !== "origin") action.remote = remote
-    if (refspec) {
-      const [source, dest] = refspec.split(":")
-      if (REF.test(source)) action.head = source
-      if (dest !== undefined && dest !== source && REF.test(dest)) action.dest = dest
-    }
-    // Tags only, a deletion or an empty source: the checkout's head was not pushed to its branch.
-    if (words.includes("--delete") || short("d") || refspec?.startsWith(":") || (!refspec && words.includes("--tags")))
-      action.skipsHead = true
-    return action
-  }
-  const [, , verb, ...args] = words
-  const action = { kind: `pr_${verb}` }
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]
-    if (arg.startsWith("-")) {
-      if (!DELIVERY_VALUES.has(arg)) continue
-      const value = args[++i]
-      if ((arg === "--repo" || arg === "-R") && REPO.test(value ?? "")) action.repo = value.toLowerCase()
-      else if (verb === "create" && (arg === "--head" || arg === "-H") && value) action.head = value
-      continue
-    }
-    if (action.number) continue
-    const pull = PULL.exec(arg)
-    if (pull && Number.isSafeInteger(+pull[2])) Object.assign(action, { number: +pull[2], repo: pull[1].toLowerCase() })
-    else if (/^[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg))) action.number = Number(arg)
-  }
-  return action
 }
 
 export function classify(command) {
