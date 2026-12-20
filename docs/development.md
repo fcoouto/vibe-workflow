@@ -613,11 +613,6 @@ later matches. The plugin does not poll, scan chat history or check GitHub for a
 planless edit alone. `session-titles.test.js` counts status, PR and title calls.
 Only the root owner saves the binding. Moving a session invalidates pending evidence.
 
-An exact creation result or a unique open PR matching an explicit push to the
-same GitHub origin can pin delivery. Branch names alone cannot. Compound commands,
-unknown exits, ambiguous remotes and forks do not qualify. Only a pinned or otherwise
-verified PR and the existing cleanup rules can finish the meter.
-
 Both CLI entry points use `beginRun` for one validated invocation. A runner can
 report completed edits or structured delivery with exit zero. The ACP adapter
 handles edits only: an allowed `session/request_permission` supplies an unambiguous
@@ -626,6 +621,46 @@ path, and a `tool_call` or `tool_call_update` must report `completed` for the sa
 release, without waiting for a host snapshot. Missing IDs or paths, text summaries
 and shell updates do not count. The tests use a fake transport and a second fake
 runner. Live ACP payload coverage and structured shell exits remain unverified.
+
+## Title Sync followed PRs
+
+The design is `docs/superpowers/specs/2026-12-20-title-sync-outcome-prs-design.md`.
+Only the delivery verb matters: `git push`, `gh pr create`, `gh pr merge` and
+`gh pr ready` count whatever their flags. Previews (`--dry-run`, `-n`, `--help`),
+unknown exits and chains that could move the checkout after a delivery never count.
+Flags such as `--repo`, `--head`, a PR number or URL and a push refspec are hints;
+the PR URL that `gh pr create` prints never pins a PR by itself.
+
+A delivery that succeeded on a GitHub origin adds a hint for its repository and
+branch to the session's followed items (`src/session-prs.js`, at most 8). At turn
+end, items that need a read get one `gh api graphql` call per repository; branch
+names and numbers travel only as variables. A pinned PR keeps its pin through
+rebases, but never across branches, repositories or forks. An unpinned branch
+follows a PR only when its head is a commit this session saw and it opened after
+the work began in that checkout, or the session delivered that head itself: a push of
+the head to its own branch on origin (not tags only or a deletion), or a
+`gh pr create` that printed a PR URL for that repository. The checkout's current
+head counts only while it is still on the item's branch. Two matches, or a full page
+without one, follow nothing and record the `ambiguous` diagnostic. A failed read
+changes nothing and retries at the next turn end. Only a missing checkout counts as
+cleaned up. Reads run from the project folder, which comes from the plugin's location;
+a stored checkout folder is read only while it shares the project's git folder. Without
+a readable project repository nothing is read (diagnostic `project`). A full page of
+PRs for a branch is ambiguous. A PR closed unmerged leaves the list until a later delivery finds it
+open again; a new delivery on a finished branch starts a fresh verification.
+
+The meter averages the task's own cells and every followed PR, rounded down. The
+item on the task's branch folds into the task's value. The task's checkout stops
+counting once a PR is followed elsewhere and it holds no code of its own (the
+primary checkout or docs only), has no verified PR of its own, and its status and
+diff reads succeeded. The shown meter drops only when a PR joins, never when one
+closes. A full meter keeps the record while a subagent runs. A new spec keeps
+followed PRs and drops hints that never matched. Work-task `proof` and planless
+`creation` records keep their earlier checks. A spec or plan task's `gh pr list`
+lookup is skipped for any branch with an item; a work task's proof check still runs
+until its item finds a PR.
+Another session that pushes the same branch and commit counts too: an accepted
+limit.
 
 ## Smart Router automatic selection: what is known
 

@@ -45,6 +45,7 @@
     "src/skill-advice.js",
     "src/merged-worktrees.js",
     "src/session-facts.js",
+    "src/session-prs.js",
     "src/session-evidence.js",
     "src/session-titles.js",
     "src/council.js",
