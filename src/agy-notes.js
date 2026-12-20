@@ -72,8 +72,8 @@ const GIT_ON = "Git workflow: work in a worktree without asking; if the primary 
   "there. After worktree_create leaves a detached HEAD, run git switch -c. After session_move, end the turn without asking the " +
   "user to reply continue. Finishing: skip the options menu; push, open a [BLOCKED] draft and mark it [READY] via vibe-pull-requests; " +
   "return it to [BLOCKED] on any push or base change; run git push, gh pr create, gh pr ready and gh pr merge plainly, alone or " +
-  "joined only by &&."
-const MERGE_ON = "Merge: merge [READY] PRs whose evidence is current yourself, then fast-forward a clean primary checkout on main (ignoring .vibe-workflow/settings.json)."
+  "joined only by &&. Before [READY], run required independent review yourself without asking."
+const MERGE_ON = "Merge: merge [READY] PRs whose evidence is current yourself without asking, then fast-forward a clean primary checkout on main (ignoring .vibe-workflow/settings.json)."
 const MERGE_OFF = "Merge off. Stop at [READY] and tell the user it awaits their merge."
 const CLEANUP_ON = "Cleanup: before [READY], check leftovers per vibe-pull-requests and delete nothing; after a confirmed merge, " +
   "clean up, sweeping older idle merged worktrees (session_move out first if inside one)."

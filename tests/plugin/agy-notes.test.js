@@ -411,7 +411,9 @@ test("a top-level session gets the project policy with its sized rules", () => {
 test("the git workflow lines follow agent_merge and worktree_cleanup live", () => {
   const merge = agyWorkflowNotes(ALL).join("\n\n")
   const hold = agyWorkflowNotes({ ...ALL, gitWorkflow: { state: "on", agent_merge: false, worktree_cleanup: false } }).join("\n\n")
-  assert.ok(merge.includes("merge [READY] PRs whose evidence is current yourself"))
+  assert.ok(merge.includes("run required independent review yourself without asking"))
+  assert.ok(hold.includes("run required independent review yourself without asking"))
+  assert.ok(merge.includes("merge [READY] PRs whose evidence is current yourself without asking"))
   assert.ok(!hold.includes("merge [READY] PRs whose evidence is current yourself"))
   assert.ok(hold.includes("Stop at [READY] and tell the user it awaits their merge"))
   assert.ok(!merge.includes("Stop at [READY]"))
