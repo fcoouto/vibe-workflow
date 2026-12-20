@@ -36,7 +36,7 @@ test("CLI_PROVIDERS is immutable at runtime and lookup helpers fail closed on un
   assert.equal(hasCliPlugin(null), false)
 })
 
-test("a custom CLI provider registry enables notes, move resume, Title Sync (turn-end and live), and endpoint auth", async (t) => {
+test("a custom CLI provider registry enables notes, move resume, Title Sync turn-end ingestion, and endpoint auth", async (t) => {
   const providers = Object.freeze(Object.assign(Object.create(null), { [FAKE_ID]: FAKE_DESCRIPTOR }))
   assert.equal(isCliProvider(FAKE_ID), false)
   assert.equal(isCliProvider(FAKE_ID, providers), true)
@@ -108,7 +108,7 @@ test("a custom CLI provider registry enables notes, move resume, Title Sync (tur
   assert.equal(res.status, 200)
   assert.deepEqual(await res.json(), { state: "ok" })
 
-  // 4. Title Sync ingests executed=true tools (turn-end and live shell delivery) for the registered provider.
+  // 4. Title Sync ingests executed=true tools at turn end for the registered provider.
   const repo = join(root, "repo")
   mkdirSync(join(repo, "docs/superpowers/specs"), { recursive: true })
   const spec = join(repo, "docs/superpowers/specs/2026-12-20-future-cli-design.md")
@@ -155,9 +155,4 @@ test("a custom CLI provider registry enables notes, move resume, Title Sync (tur
   pushEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_t" } })
   await new Promise((r) => setTimeout(r, 80))
   assert.equal(updates.at(-1), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · future cli")
-  pushEvent({ type: "session.tool.input.started", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", name: "shell" } })
-  pushEvent({ type: "session.tool.called", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", input: { command: "git push -u origin feat/x" }, executed: true } })
-  pushEvent({ type: "session.tool.success", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", content: [{ type: "text", text: "Command exited with code 0.\n" }], executed: true } })
-  await new Promise((r) => setTimeout(r, 80))
-  assert.equal(stored.get("session-titles/ses_t")?.task?.remembered, "feat/x")
 })

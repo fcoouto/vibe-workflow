@@ -383,6 +383,9 @@ Not observed:
 
 Other versions are unverified.
 
+Changed 20 December 2026: cell 5 now comes only from session moves (see "Title Sync moves"). The cell-5
+evidence and gaps above concern the removed merge-watching.
+
 ## Onboarding questions: what is known
 
 Observed live (OpenCode 2.3.2, 20 November 2026, model `opencode/tidepool-alpha-free`,
@@ -609,58 +612,55 @@ stops a primary-checkout session from saving in main; only the procedure does. T
 An eligible `edit`, `write` or structured patch result must match the same session,
 assistant message, directory and step file. A matching local status or merge-base
 change starts the root at two cells. A turn gets one early check and one retry on
-later matches. The plugin does not poll, scan chat history or check GitHub for a
-planless edit alone. `session-titles.test.js` counts status, PR and title calls.
-Only the root owner saves the binding. Moving a session invalidates pending evidence.
+later matches. The plugin does not poll or scan chat history for a planless edit.
+Once bound, a planless task reads its checkout at each turn end like any other task,
+so a pushed branch costs one `gh pr list`. `session-titles.test.js` counts status,
+PR and title calls. Only the root owner saves the binding. Moving a session
+invalidates pending evidence.
 
 Both CLI entry points use `beginRun` for one validated invocation. A runner can
-report completed edits or structured delivery with exit zero. The ACP adapter
+report completed edits. The ACP adapter
 handles edits only: an allowed `session/request_permission` supplies an unambiguous
 path, and a `tool_call` or `tool_call_update` must report `completed` for the same
 `toolCallId`. A changed path invalidates the match. The adapter flushes before
 release, without waiting for a host snapshot. Missing IDs or paths, text summaries
 and shell updates do not count. The tests use a fake transport and a second fake
-runner. Live ACP payload coverage and structured shell exits remain unverified.
+runner. Live ACP payload coverage remains unverified.
 
-## Title Sync followed PRs
+## Title Sync moves
 
-The design is `docs/superpowers/specs/2026-12-20-title-sync-outcome-prs-design.md`.
-Only the delivery verb matters: `git push`, `gh pr create`, `gh pr merge` and
-`gh pr ready` count whatever their flags. Previews (`--dry-run`, `-n`, `--help`),
-unknown exits and chains that could move the checkout after a delivery never count.
-Flags such as `--repo`, `--head`, a PR number or URL and a push refspec are hints;
-the PR URL that `gh pr create` prints never pins a PR by itself.
+The design is `docs/superpowers/specs/2026-12-20-title-sync-moves-design.md`. Session moves start and
+finish the meter; the checks in between fill cells 2 to 4.
 
-A delivery that succeeded on a GitHub origin adds a hint for its repository and
-branch to the session's followed items (`src/session-prs.js`, at most 8). At turn
-end, items that need a read get one `gh api graphql` call per repository; branch
-names and numbers travel only as variables. A pinned PR keeps its pin through
-rebases, but never across branches, repositories or forks. An unpinned branch
-follows a PR only when its head is a commit this session saw and it opened after
-the work began in that checkout, or the session delivered that head itself: a push of
-the head to its own branch on origin (not tags only or a deletion), or a
-`gh pr create` that printed a PR URL for that repository. The checkout's current
-head counts only while it is still on the item's branch. Two matches, or a full page
-without one, follow nothing and record the `ambiguous` diagnostic. A failed read
-changes nothing and retries at the next turn end. Only a missing checkout counts as
-cleaned up. Reads run from the project folder, which comes from the plugin's location;
-a stored checkout folder is read only while it shares the project's git folder. Without
-a readable project repository nothing is read (diagnostic `project`). A full page of
-PRs for a branch is ambiguous. A PR closed unmerged leaves the list until a later delivery finds it
-open again; a new delivery on a finished branch starts a fresh verification.
+Each task remembers the checkout top the session last sat in (`task.at`). A `session.moved` event, and
+every turn start and end for a session with a task, compare the session's checkout with it. Only root
+sessions take part, and only the copy that owns the session after the move acts. `placeOf` resolves the
+checkout top (`git rev-parse --show-toplevel`): equal to the main checkout from `gitWorkflow.inspect()`
+(subfolders included) is main; a different top sharing the main checkout's git folder is a worktree;
+anything else changes nothing. Paths are compared after `realpath`, and `main` and `worktree` answers are
+cached per folder (at most 256).
 
-The meter averages the task's own cells and every followed PR, rounded down. The
-item on the task's branch folds into the task's value. The task's checkout stops
-counting once a PR is followed elsewhere and it holds no code of its own (the
-primary checkout or docs only), has no verified PR of its own, and its status and
-diff reads succeeded. The shown meter drops only when a PR joins, never when one
-closes. A full meter keeps the record while a subagent runs. A new spec keeps
-followed PRs and drops hints that never matched. Work-task `proof` and planless
-`creation` records keep their earlier checks. A spec or plan task's `gh pr list`
-lookup is skipped for any branch with an item; a work task's proof check still runs
-until its item finds a PR.
-Another session that pushes the same branch and commit counts too: an accepted
-limit.
+- **Into a worktree.** A task already bound to that worktree resumes as it was. A task in the main checkout
+  with a spec or plan carries them over (same relative paths in the worktree), at 1 cell. Anything else
+  starts a new work task at 1 cell, which clears a rename's silence: its topic is the title's text, or the
+  worktree folder's name as a placeholder that a later spec or plan slug replaces. A spec or plan written
+  in the worktree attaches to that task. The meter is written at once, unless the session still has the
+  host's default title (its first turn): then the turn end writes it, so OpenCode's own title is not taken
+  for a rename.
+- **Back to the main checkout** from a worktree task marks it finishing, without changing its cells. At the
+  move and at every turn start and end, a finishing task whose `task.top` is gone (`stat` gives `ENOENT`;
+  any other error is not gone) shows 5/5 and retires. A silenced title, or one that lost the meter, is left
+  as it is and the record is removed. A finishing task makes no git status or `gh` read, and a move back
+  into its worktree resumes it.
+- **In between.** 2 for code changes, 3 for half the plan's files, 4 for all of them or a pull request on
+  the branch. The pull request comes from one `gh pr list --head <branch> --state all --limit 1` per turn
+  end, only when the checkout exists and has a pushed branch other than the base; any state counts.
+  Sessions that never move top out at 4/5.
+
+Older records load without `proof`, `items`, `shown`, `creation` and `remembered`; a record holding only a
+`creation` is not loaded. Accepted limits: removing a worktree by hand and moving back to main shows 5/5;
+a move made while the plugin was not loaded is caught only by a copy that had not already cached that it
+does not own the session, otherwise the meter keeps its value until the next move.
 
 ## Smart Router automatic selection: what is known
 
@@ -1145,9 +1145,7 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   them. At turn end, on the session's own queue and before the turn is evaluated, `ingestAgyTurn` reads the
   rows after the last user or synthetic row (one `session.context` read, bounded by the 3 s deadline; a
   non-AGY session costs at most one read) and ingests each completed `executed: true` part once: a `write`
-  of a spec or plan path routes an artifact, `write` and `edit` paths count as edits, and a verified
-  foreground exit-0 `shell` command records push, PR create and PR merge in order, as the native shell hook
-  does. A row written before a `location-switched` row takes that row's `previous.location.directory`, so a
+  of a spec or plan path routes an artifact, and `write` and `edit` paths count as edits. A row written before a `location-switched` row takes that row's `previous.location.directory`, so a
   tool call made before a move keeps its own folder. A row that also has a native message is skipped.
 
 ## Claude subscription limits: what is known

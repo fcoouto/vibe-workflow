@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
@@ -21,22 +21,18 @@ test("the meter is medium circles in text style, and earlier meters still strip"
   assert.equal(strip("\uFFFB▰▰▰▰▰ Fix auth"), "Fix auth")
 })
 
-test("cellsFor takes the highest fact that holds", () => {
-  const base = { changed: [], declared: ["a.js", "b.js", "c.js"], pr: null, exists: true, cleanupOn: false, primary: false }
-  assert.equal(cellsFor(base), 1)
-  assert.equal(cellsFor({ ...base, changed: ["docs/x.md"] }), 1)
-  assert.equal(cellsFor({ ...base, changed: ["z.js"] }), 2)
-  assert.equal(cellsFor({ ...base, changed: ["a.js", "b.js"] }), 3)
-  assert.equal(cellsFor({ ...base, changed: ["a.js", "b.js", "c.js"] }), 4)
-  assert.equal(cellsFor({ ...base, declared: [], changed: ["z.js"] }), 2)
+test("cellsFor never returns 5", () => {
+  const base = { changed: [], declared: [], pr: null }
+  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" } }), 4)
+  assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "[SUPERSEDED] x" } }), 4)
   assert.equal(cellsFor({ ...base, pr: { state: "OPEN", title: "[BLOCKED] x" } }), 4)
-  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" } }), 5)
-  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true }), 4)
-  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false }), 5)
-  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, exists: false, gone: false }), 4)
-  assert.equal(cellsFor({ ...base, pr: { state: "MERGED", title: "x" }, cleanupOn: true, primary: true }), 5)
-  assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "[SUPERSEDED] x" }, cleanupOn: true }), 5)
-  assert.equal(cellsFor({ ...base, pr: { state: "CLOSED", title: "x" } }), 4)
+  const declared = ["a.js", "b.js", "c.js"]
+  assert.equal(cellsFor({ ...base, declared, changed: declared }), 4)
+  assert.equal(cellsFor({ ...base, declared, changed: ["a.js", "b.js"] }), 3)
+  assert.equal(cellsFor({ ...base, declared, changed: ["z.js"] }), 2)
+  assert.equal(cellsFor({ ...base, changed: ["src/a.js"] }), 2)
+  assert.equal(cellsFor({ ...base, changed: ["docs/a.md"] }), 1)
+  assert.equal(cellsFor(base), 1)
 })
 
 test("DEFAULT_TITLE matches generated titles only", () => {
@@ -52,27 +48,6 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((don
 const gitStatus = (facts, args) => {
   const sep = args.includes("-z") ? "\0" : "\n"
   return [`# branch.oid ${facts.oid ?? "a".repeat(40)}`, `# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
-}
-
-// `gh api graphql` as Title Sync sends it: branches as `-f hN=<branch>`, pinned numbers as `-F nN=<number>`. Answers
-// come from `facts.graph` ({ branches, numbers }) or, without it, from the older `facts.prs` and `facts.byNumber`.
-function graphAnswer(facts, args, options, calls) {
-  calls.graph.push({ args, cwd: options?.cwd })
-  if (facts.graphFail) throw Error("graph")
-  const repository = {}
-  const synthesized = (branch) => (facts.prs[branch] ?? []).map((pr, i) => ({ number: i + 1, url: `https://github.com/org/repo/pull/${i + 1}`,
-    headRefName: branch, headRefOid: facts.oid ?? "a".repeat(40), isCrossRepository: false, createdAt: new Date().toISOString(), ...pr,
-    title: pr.title ?? "" }))
-  for (let i = 0; i < args.length; i++) {
-    const match = /^([hn])(\d+)=(.*)$/s.exec(args[i + 1] ?? "")
-    if (!["-f", "-F"].includes(args[i]) || !match) continue
-    const [, kind, index, value] = match
-    const numbered = Object.values(facts.byNumber ?? {}).filter(pr => pr?.headRefName === value)
-    if (kind === "h") repository[`b${index}`] = { nodes: facts.graph ? facts.graph.branches?.[value] ?? [] : [...numbered, ...synthesized(value)] }
-    else repository[`p${index}`] = facts.graph?.numbers?.[value] ?? facts.byNumber?.[value] ?? null
-    i++
-  }
-  return JSON.stringify({ data: { repository } })
 }
 
 function pushable(signal) {
@@ -110,7 +85,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     t.after(() => rmSync(made, { recursive: true, force: true }))
   }
   directory ??= root
-  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], graph: [], list: 0, context: [] }
+  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], list: 0, context: [] }
   const facts = { branch: "feat/x", upstream: true, changed: [], prs: {}, fail: false, gate: null,
     active: [], finished: [], stale: [], silent: [], busyOnly: [], busyAgo: {}, longBusy: [], busyAt: {}, many: 0, parents: {}, listFail: false, listArray: false, listRaw: undefined, listHang: false, models: {}, rows: {} }
   const preference = { state }
@@ -182,8 +157,6 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     if (facts.fail) throw Error("run")
     if (command === "gh") {
       await facts.gate
-      if (args[0] === "api") return graphAnswer(facts, args, options, calls)
-      if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
     if (args[0] === "status") await facts.statusGate
@@ -222,19 +195,20 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
 
 // Two or more plugin copies, one per folder, as OpenCode runs them: one shared storage and session table, every copy
 // receives every event, and a tool hook runs only in the copy for the session's current folder.
+// `base` and `storage` let a second world reuse a first one's folders and records, as after a server restart.
 async function world(t, { folders = ["main", "wt"], project = "p1", projects = {}, separateSettings = false, inherit = false,
-  started = Date.now() - 60 * 60 * 1000 } = {}) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "session-world-")))
-  t.after(() => rmSync(base, { recursive: true, force: true }))
+  started = Date.now() - 60 * 60 * 1000, base: shared, storage: sharedStorage } = {}) {
+  const base = shared ?? realpathSync(mkdtempSync(join(tmpdir(), "session-world-")))
+  if (!shared) t.after(() => rmSync(base, { recursive: true, force: true }))
   const dirs = Object.fromEntries(folders.map((name) => [name, join(base, name)]))
   for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true })
-  const storage = memoryStorage(), table = new Map(), preference = { state: "on" }, reads = new Map()
+  const storage = sharedStorage ?? memoryStorage(), table = new Map(), preference = { state: "on" }, reads = new Map()
   const facts = { branch: "feat/x", upstream: true, changed: [], prs: {}, gate: null, storageGate: null, getGate: null,
     updateGate: null, failGet: new Set() }
   const sessionOf = (id) => table.get(id) ?? { location: dirs[folders[0]] }
   const copies = {}
   for (const name of folders) {
-    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0, graph: [] }, hooks = []
+    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0, git: 0 }, hooks = []
     let stream
     const ctx = {
       location: { directory: dirs[name], project: { id: projects[name] ?? project } },
@@ -271,14 +245,13 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       event: { subscribe: ({ signal }) => (stream = pushable(signal)) },
     }
     const run = async (command, args, { cwd } = {}) => {
+      if (command === "git") calls.git++
       if (args[0] === "remote") return "https://github.com/org/repo.git"
       if (args[0] === "rev-parse" && args[1] === "HEAD") return "a".repeat(40)
-      if (args.includes("--show-toplevel")) return cwd
+      if (args.includes("--show-toplevel")) return facts.tops?.[cwd] ?? cwd
       if (command === "gh") {
         calls.gh++
         await facts.gate
-        if (args[0] === "api") return graphAnswer(facts, args, { cwd }, calls)
-        if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
         return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
       }
       if (args[0] === "status") {
@@ -336,7 +309,7 @@ test("a spec write binds without renaming; turn boundaries write the meter and l
   assert.deepEqual(h.subscribed().types, ["session.execution.started", "session.execution.succeeded",
     "session.execution.failed", "session.execution.interrupted", "session.moved", "permission.asked", "form.created",
     "permission.replied", "form.replied", "form.cancelled", "shell.exited", "session.step.ended", "experimental.job.updated",
-    "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed", "session.deleted"])
+    "session.deleted"])
   await h.write(SPEC)
   assert.deepEqual(h.calls.update, [])
   await h.end()
@@ -438,7 +411,7 @@ test("default titles take the spec slug and a distinct spec replaces the previou
   assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · fix auth")
 })
 
-test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session", async (t) => {
+test("facts drive cells 2 to 4 and never decrease; a merged PR alone never fills the meter", async (t) => {
   const h = await host(t)
   mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
   writeFileSync(join(h.root, PLAN), "**Files:**\n- Modify: `a.js`, `b.js`\n")
@@ -454,12 +427,7 @@ test("facts drive cells 2 to 5, never decrease, and cell 5 releases the session"
   h.facts.changed = ["a.js", "b.js"]
   assert.equal(await meter(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   h.facts.prs = { "feat/x": [{ state: "MERGED", title: null }] }
-  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
-  const counts = [h.calls.get.length, h.calls.run.length, h.calls.update.length]
-  await h.start()
-  await h.end()
-  // The turn end reads the session once, for its provider (a turn start clears that cache); nothing else runs.
-  assert.deepEqual([h.calls.get.length - counts[0], h.calls.run.length - counts[1], h.calls.update.length - counts[2]], [1, 0, 0])
+  assert.equal(await meter(), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
   Object.assign(h.facts, { prs: {}, changed: [] })
   await h.write(OTHER)
   await h.end()
@@ -483,38 +451,6 @@ test("plans set declared paths under the same checkout, bind when unbound, and a
   await other.write(join(elsewhere.root, PLAN))
   await other.end()
   assert.equal(other.titles.get("ses_1"), "⚫︎⚫︎⚪︎⚪︎⚪︎ WAITING · Fix login flow")
-})
-
-test("a symlinked session directory reaches cell 5 through the primary checkout", async (t) => {
-  const real = realpathSync(mkdtempSync(join(tmpdir(), "session-real-")))
-  const link = join(tmpdir(), `session-link-${process.pid}-${Date.now()}`)
-  symlinkSync(real, link)
-  t.after(() => { rmSync(link, { force: true }); rmSync(real, { recursive: true, force: true }) })
-  const h = await host(t, { cleanup: true, directory: link, project: real })
-  h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
-  await h.write(SPEC)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
-})
-
-test("a primary-checkout task reaches cell 5 after the checkout returns to the default branch", async (t) => {
-  const h = await host(t, { cleanup: true })
-  h.facts.prs = { "feat/x": [{ state: "OPEN", title: "x" }] }
-  await h.write(SPEC)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚪︎ WAITING · Fix login flow")
-  h.facts.branch = "main"
-  h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
-})
-
-test("cleanup counts only while the git workflow feature is on", async (t) => {
-  const h = await host(t, { cleanup: true, gitState: "off", project: "/elsewhere" })
-  h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
-  await h.write(SPEC)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
 })
 
 test("a child's spec write binds its root, never the child; events without a session and unbound sessions write nothing; failed and interrupted evaluate", async (t) => {
@@ -566,23 +502,6 @@ test("new-task rename wins even before the first new meter", async (t) => {
     assert.equal(h.titles.get("ses_1"), name)
     assert.equal(h.calls.update.length, 1)
   }
-})
-
-test("confirmed completion retires the whole task without changing a manual title", async (t) => {
-  const h = await host(t)
-  await h.write(SPEC)
-  await h.end()
-  h.titles.set("ses_1", "My own title")
-  h.facts.prs["feat/x"] = [{ state: "MERGED", title: "x" }]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "My own title")
-  assert.equal(h.storage.data.has(KEY), false)
-
-  h.facts.prs = {}
-  h.facts.times = { ses_1: { busy: h.started + 20, idle: h.started + 10 } }
-  await h.write(PLAN)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · fix auth")
 })
 
 test("settings off, not onboarded or invalid do no work", async (t) => {
@@ -1247,6 +1166,28 @@ test("the lab move sequence keeps the plan", async (t) => {
   assert.deepEqual([w.record().task.plan, w.record().task.cells, w.record().project], [plan, 4, "p1"])
 })
 
+test("the lab move sequence finishes at 5/5", async (t) => {
+  const w = await checkouts(t, ["main", "wt"])
+  w.session("ses_1", "main")
+  const spec = `${w.dirs.wt}/docs/superpowers/specs/2026-11-25-x-design.md`, plan = planIn(w.dirs.wt, "2026-11-25-x.md", ["src/app.js"])
+  await w.write(spec)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  await w.move("ses_1", "wt")
+  await w.write(plan)
+  w.facts.changed = ["src/app.js"]
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+  await w.move("ses_1", "main")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true), "the worktree is still there")
+  assert.deepEqual([w.record().task.plan, w.record().task.cells, w.record().task.finishing], [plan, 4, true])
+  rmSync(w.dirs.wt, { recursive: true, force: true })
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+  assert.equal(w.record(), undefined)
+})
+
 test("a record from another project is ignored and a legacy record loads only in its folder", async (t) => {
   const w = await world(t)
   for (const [id, more, loaded] of [["ses_a", { project: "other" }, false], ["ses_b", { project: undefined }, true]]) {
@@ -1588,20 +1529,6 @@ test("a replacement bound while a request is open shows WAITING with its own top
   await h.write(OTHER)
   await settle()
   assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · add cache")
-})
-
-test("a replacement over a finished meter shows its meter at once", async (t) => {
-  const h = await host(t)
-  h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
-  await h.write(SPEC)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚫︎⚫︎⚫︎⚫︎ Fix login flow")
-  h.facts.prs = {}
-  await h.start()
-  h.facts.active = ["ses_1"]
-  await h.write(OTHER)
-  await settle()
-  assert.equal(h.titles.get("ses_1"), "⚫︎⚪︎⚪︎⚪︎⚪︎ add cache")
 })
 
 test("a replacement waits for the turn end when the title was renamed before its first meter", async (t) => {
@@ -2174,63 +2101,28 @@ test("a shell started while an earlier shell's exit check runs keeps WAITING off
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, false))
 })
 
-test("a background git push still records its branch", async (t) => {
+
+test("an unpushed checkout that is later removed starts no PR lookup", async (t) => {
   const h = await host(t)
   await h.write(SPEC)
-  Object.assign(h.facts, { branch: "feat/x", upstream: false })
-  await background(h, "sh_push", "git push -u origin feat/x")
-  assert.equal(h.storage.data.get(KEY).task.remembered, "feat/x")
-})
-
-const ago = (ms) => new Date(Date.now() - ms).toISOString()
-const later = () => new Date(Date.now() + 60000).toISOString()
-
-test("a removed worktree with a seen branch reaches 5 cells, and an unpushed checkout makes no gh call", async (t) => {
-  const h = await host(t)
-  await h.write(SPEC)
-  Object.assign(h.facts, { branch: "feat/x", upstream: false, prs: { "feat/x": [{ state: "MERGED", title: "x", createdAt: later() }] } })
-  await h.end()
-  await h.end()
-  assert.equal(h.calls.gh.length, 0)
-  assert.equal(h.storage.data.get(KEY).task.seen, "feat/x")
-  rmSync(h.root, { recursive: true, force: true })
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-})
-
-test("a PR opened before the bind is not credited through the seen branch", async (t) => {
-  const h = await host(t)
-  await h.write(SPEC)
-  Object.assign(h.facts, { branch: "feat/x", upstream: false, prs: { "feat/x": [{ state: "MERGED", title: "old", createdAt: ago(60000) }] } })
+  Object.assign(h.facts, { branch: "feat/x", upstream: false, prs: { "feat/x": [{ state: "MERGED", title: "old" }] } })
   await h.end()
   rmSync(h.root, { recursive: true, force: true })
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(h.calls.gh.length, 0)
 })
 
 
 test("the default branch is never remembered as the seen branch", async (t) => {
   const h = await host(t)
   await h.write(SPEC)
-  Object.assign(h.facts, { branch: "main", upstream: true, prs: { main: [{ state: "MERGED", title: "x", createdAt: later() }] } })
+  Object.assign(h.facts, { branch: "main", upstream: true, prs: { main: [{ state: "MERGED", title: "x" }] } })
   await h.end()
   assert.equal(h.storage.data.get(KEY).task.seen, null)
   rmSync(h.root, { recursive: true, force: true })
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
-})
-
-test("with cleanup on, a detached present checkout shows 4 and reaches 5 once removed", async (t) => {
-  const h = await host(t, { cleanup: true, project: join(tmpdir(), "session-primary-elsewhere") })
-  await h.write(SPEC)
-  Object.assign(h.facts, { branch: "feat/x", upstream: false })
-  await h.end()
-  Object.assign(h.facts, { branch: null, prs: { "feat/x": [{ state: "MERGED", title: "x", createdAt: later() }] } })
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-  rmSync(h.root, { recursive: true, force: true })
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
 })
 
 test("only the first same-topic plan in a checkout of the same repository adopts the task", async (t) => {
@@ -2250,7 +2142,7 @@ test("only the first same-topic plan in a checkout of the same repository adopts
     return h.storage.data.get(KEY).task
   }
   let task = await scenario(async (h) => { h.facts.branch = "feat/switched"; await h.write(plan(dirs.wt)) })
-  assert.deepEqual([task.top, task.plan, task.remembered, task.seen], [dirs.wt, plan(dirs.wt), null, null])
+  assert.deepEqual([task.top, task.plan, task.seen], [dirs.wt, plan(dirs.wt), null])
   task = await scenario(async (h) => { await h.write(plan(dirs.wt)); await h.write(plan(dirs.third)) })
   assert.equal(task.top, dirs.wt, "a second plan does not move the task again")
   task = await scenario((h) => h.write(plan(dirs.wt, "2026-11-20-other-thing")))
@@ -2327,14 +2219,13 @@ test("the tool result is never modified", async (t) => {
 
 const KEY = "session-titles/ses_1"
 
-const success = { result: { metadata: { exit: 0 } } }
 async function childEdit(w, folder = "wt", id = "child_1") {
   w.session(id, folder, { parentID: "ses_1" })
   await w.hook({ sessionID: id, tool: "edit", messageID: id, input: { path: "x" }, status: "completed" })
   await w.step(id, w.dirs[folder], ["x"], id)
 }
 
-test("child work and delivery belong to one root across checkouts and moves", async t => {
+test("child work belongs to one root across checkouts and moves", async t => {
   for (const folder of ["main", "wt"]) {
     const w = await world(t, { separateSettings: true })
     w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
@@ -2342,15 +2233,14 @@ test("child work and delivery belong to one root across checkouts and moves", as
     await childEdit(w, folder)
     assert.equal(w.record().task.top, w.dirs[folder])
     assert.equal(w.record("child_1"), undefined)
-    await w.hook({ tool: "shell", sessionID: "child_1", status: "completed", input: { command: "git push origin HEAD" }, ...success })
-    assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
     await w.end()
     assert.equal(w.copies.main.calls.update.length, 1)
     assert.equal(w.copies.wt.calls.update.length, 0)
     await w.move("ses_1", "wt")
     await w.start()
-    assert.equal(w.title(), compose("Fix login flow", 2, false))
-    assert.equal(w.record().task.top, w.dirs[folder])
+    // A move into the task's own worktree resumes it; a move out of the main checkout starts a new task there.
+    assert.equal(w.title(), compose("Fix login flow", folder === "wt" ? 2 : 1, false))
+    assert.equal(w.record().task.top, w.dirs.wt)
   }
 })
 
@@ -2365,38 +2255,11 @@ test("child edits fail closed across projects, disabled copies, missing owners a
     if (mode === "move") w.facts.getGate = new Promise(done => { release = done })
     await childEdit(w)
     if (release) { await w.move("ses_1", "wt"); release(); await settle() }
-    assert.equal(w.storage.data.size, 0, mode)
+    // The move binds its own task in the worktree; the child's edit adds nothing to it.
+    if (mode === "move") assert.deepEqual([w.storage.data.size, w.record().task.moved, w.record().task.cells], [1, true, 1], mode)
+    else assert.equal(w.storage.data.size, 0, mode)
   }
 })
-
-test("explicit delivery checkout must match bound work and permit tracking", async t => {
-  const w = await world(t, { separateSettings: true })
-  w.facts.common = { [w.dirs.main]: "shared", [w.dirs.wt]: "shared" }
-  w.facts.changed = ["x"]
-  await childEdit(w)
-  const shell = input => w.hook({ tool: "shell", sessionID: "ses_1", status: "completed", input, ...success })
-  const command = "git push origin HEAD"
-  await shell({ command })
-  await shell({ command: "cd ../wt && git push origin HEAD" })
-  await shell({ command: "git push origin HEAD; gh pr merge 7 --merge", workdir: w.dirs.wt })
-  assert.equal(w.record().task.proof, undefined)
-  await shell({ command, workdir: w.dirs.wt })
-  assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
-  await shell({ command: "gh pr merge 7 --merge", cwd: w.dirs.wt })
-  assert.equal(w.record().task.proof.mergedNumber, 7)
-  await shell({ command: "git fetch origin && git push origin HEAD && gh pr merge 8 --merge", workdir: w.dirs.wt })
-  assert.equal(w.record().task.proof.pushedOid, "a".repeat(40))
-  assert.equal(w.record().task.proof.mergedNumber, 8)
-  const before = w.copies.main.calls.status.length
-  await shell({ command: "git -C ../wt push origin HEAD" })
-  assert.equal(w.copies.main.calls.status.length, before + 1)
-  w.facts.inspect = name => ({ state: name === "wt" ? "off" : "on" })
-  await shell({ command: "git -C ../wt push origin HEAD" })
-  assert.equal(w.copies.main.calls.status.length, before + 1)
-})
-const pull = { state: "OPEN", number: 7, title: "change", headRefName: "feat/x", headRefOid: "a".repeat(40),
-  url: "https://github.com/org/repo/pull/7", isCrossRepository: false }
-const created = (text = pull.url) => ({ result: { metadata: { exit: 0 }, content: [{ type: "text", text }] } })
 
 const fakeRunner = (h, readOnly = false) => h.registered.beginRun({ sessionID: "ses_1", cwd: h.root, readOnly })
 
@@ -2418,23 +2281,6 @@ test("runner edits need no snapshot, deduplicate echoes and expire per invocatio
   assert.equal(h.calls.status.length, 1)
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
-})
-
-test("a stale child step cannot restart a retired meter in a new root turn", async t => {
-  const h = await host(t)
-  h.facts.changed = ["src/a.js"]
-  const late = h.registered.beginRun({ sessionID: "child_1", cwd: h.root, readOnly: false })
-  late.edit("e", ["src/a.js"])
-  await h.write("src/a.js", "child_1", { messageID: "late" })
-  await h.shell("gh pr create", "ses_1", created())
-  h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
-  await h.end()
-  await h.start()
-  await late.finish()
-  h.push({ type: "session.step.ended", location: { directory: h.root },
-    data: { sessionID: "child_1", assistantMessageID: "late", files: ["src/a.js"] } })
-  await settle()
-  assert.equal(h.storage.data.size, 0)
 })
 
 test("blank work titles use a fallback until the first matching artifact supplies a topic", async t => {
@@ -2466,113 +2312,6 @@ test("runner cannot publish after a move, new turn, disable or shutdown", async 
   }
 })
 
-test("runner delivery uses the same verified PR path and requires zero exit", async t => {
-  const h = await host(t)
-  h.facts.byNumber = { 7: pull }
-  const run = fakeRunner(h)
-  const action = { kind: "pr_create", created: { repo: "org/repo", number: 7 } }
-  await run.delivery("a", action, 1)
-  await run.delivery("b", action)
-  assert.equal(h.calls.status.length, 0)
-  await run.delivery("c", action, 0)
-  await run.finish()
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-})
-
-test("a chained create and merge in one call reaches five cells only with one verified creation URL", async t => {
-  for (const url of [pull.url, `${pull.url}\n${pull.url}`]) {
-    const h = await host(t, { cleanup: true, project: tmpdir() })
-    h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
-    await h.shell("gh pr create --draft && gh pr merge 7 --merge", "ses_1", created(url))
-    rmSync(h.root, { recursive: true })
-    await h.end()
-    assert.equal(h.titles.get("ses_1"), url === pull.url ? compose("Fix login flow", 5, false) : undefined, url)
-  }
-})
-
-test("a chained push's pull/new link does not hide the created PR URL", async t => {
-  const h = await host(t, { cleanup: true, project: tmpdir() })
-  h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
-  const push = "remote: Create a pull request for 'feat/x' on GitHub by visiting:\nremote:   https://github.com/org/repo/pull/new/feat/x"
-  await h.shell("git push -u origin feat/x && gh pr create --draft", "ses_1", created(`${push}\n${pull.url}`))
-  await h.shell("gh pr merge 7 --merge", "ses_1", success)
-  rmSync(h.root, { recursive: true })
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-})
-
-test("planless create, merge and remove in one turn requires verified creation", async t => {
-  for (const url of [pull.url, pull.url.replace("org", "other"), `${pull.url}\n${pull.url}`]) {
-    const h = await host(t, { cleanup: true, project: tmpdir() })
-    h.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
-    await h.shell("gh pr create --draft", "ses_1", created(url))
-    assert.deepEqual(h.calls.update, [])
-    await h.shell("gh pr merge 7 --merge", "ses_1", success)
-    rmSync(h.root, { recursive: true })
-    await h.end()
-    assert.equal(h.titles.get("ses_1"), url === pull.url ? compose("Fix login flow", 5, false) : undefined)
-    assert.equal(h.storage.data.size, 0)
-    if (url === pull.url) assert.deepEqual(h.calls.gh, [tmpdir()])
-  }
-})
-
-test("work pin survives upgrade and restart; manual removal wins over delivery", async t => {
-  const h = await host(t)
-  h.facts.changed = ["src/a.js"]
-  await editWork(h)
-  await h.shell("git push origin HEAD", "ses_1", success)
-  await h.write(PLAN)
-  // An older merged PR on the branch whose head this session never saw is not this work's PR.
-  h.facts.prs["feat/x"] = [{ ...pull, state: "MERGED", headRefOid: "c".repeat(40) }]
-  await h.end()
-  assert.equal(h.storage.data.get(KEY).task.cells, 2)
-  h.facts.prs["feat/x"] = [pull]
-  h.facts.oid = "b".repeat(40)
-  await h.end()
-  assert.equal(h.storage.data.get(KEY).task.proof.pinnedNumber, 7)
-  const next = await host(t, h)
-  next.titles.set("ses_1", "Manual")
-  next.facts.byNumber = { 7: { ...pull, state: "MERGED" } }
-  await next.end()
-  assert.equal(next.storage.data.get(KEY).silenced, true)
-  await editWork(next)
-  assert.equal(next.titles.get("ses_1"), "Manual")
-})
-
-test("creation fallback waits for cleanup, then fences late edits until another turn", async t => {
-  const h = await host(t)
-  await h.shell("gh pr create", "ses_1", created())
-  assert.equal(h.storage.data.get(KEY).task, null)
-  const next = await host(t, h)
-  next.facts.byNumber = { 7: pull }
-  await next.end()
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, true))
-  next.facts.byNumber[7] = { ...pull, state: "CLOSED", title: "[SUPERSEDED] newer" }
-  await next.end()
-  next.facts.changed = ["src/a.js"]
-  await editWork(next)
-  assert.equal(next.storage.data.size, 0)
-  await next.start()
-  await editWork(next)
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 2, false))
-})
-test("completed delivery does not mean exit zero, and push alone never starts work", async t => {
-  const h = await host(t)
-  const push = extra => h.shell("git push origin HEAD", "ses_1", extra)
-  await push(success)
-  assert.equal(h.storage.data.size, 0)
-  h.facts.changed = ["src/a.js"]
-  h.facts.upstream = false
-  await editWork(h)
-  for (const extra of [{}, { ...success, exitCode: 1 }, { result: { metadata: { exit: 0, shellID: "bg" } } },
-    { result: { metadata: { exit: 1 } } }]) await push(extra)
-  assert.equal(h.storage.data.get(KEY).task.remembered, null)
-  await push(success)
-  assert.deepEqual(h.storage.data.get(KEY).task.proof, { branch: "feat/x", repo: "org/repo", pushedOid: "a".repeat(40) })
-  assert.deepEqual(h.calls.update, [])
-})
-
 async function editWork(h, path = "src/a.js", messageID = "m", extra = {}) {
   await h.write(path, "ses_1", { tool: "edit", messageID, ...extra })
   h.push({ type: "session.step.ended", location: { directory: h.root },
@@ -2589,7 +2328,7 @@ test("planless root survives restart, upgrades and respects manual opt-out", asy
   assert.ok(!JSON.stringify(h.storage.data.get(KEY)).includes("src/a.js"))
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
-  assert.equal(h.calls.gh.length, 0)
+  assert.equal(h.calls.gh.length, 1, "a pushed planless checkout makes one PR lookup per turn end")
   const next = await host(t, h)
   next.titles.set("ses_1", h.titles.get("ses_1"))
   await next.write(SPEC)
@@ -2617,10 +2356,11 @@ test("work verification batches later matches, ignores dirty bystanders and skip
   assert.equal(h.calls.status.length, 1)
   h.titles.set("ses_1", "New session - 2026-11-20T10:11:12Z")
   await h.end()
-  assert.equal(h.calls.status.length, 2)
+  // The binding read, then the turn end's own read of the bound checkout.
+  assert.equal(h.calls.status.length, 3)
   assert.equal(h.titles.get("ses_1"), compose("Development", 2, true))
   await editWork(h)
-  assert.equal(h.calls.status.length, 2)
+  assert.equal(h.calls.status.length, 3)
   h.facts.branch = "other"
   await h.write(PLAN)
   assert.equal(h.storage.data.get(KEY).task.plan, null)
@@ -2752,17 +2492,9 @@ test("a child's replacement spec does not bind a root that left this folder whil
   assert.deepEqual(h.storage.data.get(KEY), stored)
 })
 
-test("completion drops its binding and task silence survives a restart until rebind", async (t) => {
+test("task silence survives a restart until rebind", async (t) => {
   const storage = memoryStorage()
   const h = await host(t, { storage })
-  await h.write(SPEC)
-  await h.end()
-  assert.ok(storage.data.has(KEY))
-  h.facts.prs["feat/x"] = [{ state: "MERGED", title: "x" }]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(storage.data.has(KEY), false)
-  h.facts.prs = {}
   await h.write(SPEC, "ses_2")
   await h.end("ses_2")
   h.titles.set("ses_2", "My own title")
@@ -2882,7 +2614,7 @@ test("a saved record says what the last read saw and which read failed", async (
   await h.end()
   const { diag } = h.storage.data.get(KEY)
   assert.ok(diag.errors.length > 0)
-  assert.deepEqual([diag.branch, diag.head], [null, "feat/x"])
+  assert.deepEqual([diag.branch, diag.head], [null, null], "a failed read names no branch")
   assert.doesNotMatch(JSON.stringify(diag), /run/)
 })
 
@@ -2934,43 +2666,6 @@ test("the saved diag keeps only a known PR state, and its instance id survives a
   assert.deepEqual(storage.data.get(KEY).diag, open, "the whole valid diag survives the reload, not dropped or rebuilt")
 })
 
-test("a push whose record was still loading when the plugin closed does no git read and no write", async (t) => {
-  const storage = memoryStorage()
-  const h = await host(t, { storage })
-  storage.data.set(KEY, { location: h.root, at: 1, last: null, silenced: false, diag: null,
-    task: { top: h.root, spec: `${h.root}/s.md`, plan: null, remembered: null, cells: 1, slug: "x", fresh: false } })
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  const get = storage.get
-  storage.get = async (key) => { await gate; return get(key) }
-  const pending = h.shell("git push")
-  await settle()
-  h.registered.close()
-  release()
-  await pending
-  await settle()
-  assert.equal(statusCalls(h), 0)
-  assert.equal(storage.calls.set, 0)
-  assert.equal(storage.data.get(KEY).task.remembered, null)
-})
-
-test("a push whose git read was still running when the plugin closed saves nothing", async (t) => {
-  const h = await host(t)
-  await h.write(SPEC)
-  const writes = h.storage.calls.set
-  let release
-  h.facts.statusGate = new Promise((resolve) => { release = resolve })
-  const pending = h.shell("git push")
-  await settle()
-  assert.equal(statusCalls(h), 1, "the read started")
-  h.registered.close()
-  release()
-  await pending
-  await settle()
-  assert.equal(h.storage.calls.set, writes)
-  assert.equal(h.storage.data.get(KEY).task.remembered, null)
-})
-
 test("the saved diag counts declared and changed plan paths", async (t) => {
   const h = await host(t)
   mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
@@ -2983,106 +2678,18 @@ test("the saved diag counts declared and changed plan paths", async (t) => {
   assert.deepEqual([diag.declared, diag.done], [2, 1])
 })
 
-const statusCalls = (h) => h.calls.run.filter((call) => call[1] === "status").length
-
-test("a push, PR create or PR merge records the bound checkout's branch, with or without an upstream", async (t) => {
-  for (const command of ["git push origin HEAD", "rtk git push -u origin feat/x", "git -C /elsewhere push", "gh pr create --draft",
-    "gh pr merge 5 --merge", "cd /x && git push"]) {
-    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "session-titles-elsewhere-")))
-    const commandDir = realpathSync(mkdtempSync(join(tmpdir(), "session-titles-command-")))
-    t.after(() => { rmSync(elsewhere, { recursive: true, force: true }); rmSync(commandDir, { recursive: true, force: true }) })
-    const h = await host(t, { directory: elsewhere })
-    await h.write(`${h.root}/${SPEC}`)
-    Object.assign(h.facts, { branch: "feat/x", upstream: false })
-    await h.shell(command, "ses_1", { input: { command, workdir: commandDir } })
-    assert.equal(h.storage.data.get(KEY).task.remembered, "feat/x", command)
-    assert.deepEqual(h.calls.update, [], "the title is not written at tool time")
-    const status = h.calls.status.at(-1)
-    assert.notEqual(h.root, elsewhere)
-    assert.equal(status.cwd, h.root, `${command} reads the bound checkout, not the session or command directory`)
-    assert.ok(status.args.includes("-uno"), command)
-  }
-})
-
-test("merge and cleanup inside one turn still reach cell 5 once the branch was recorded at merge time", async (t) => {
-  const flow = async (record) => {
-    const primary = realpathSync(mkdtempSync(join(tmpdir(), "session-titles-primary-")))
-    t.after(() => rmSync(primary, { recursive: true, force: true }))
-    const h = await host(t, { cleanup: true, project: primary })
-    await h.write(SPEC)
-    h.facts.branch = "feat/x"
-    if (record) await h.shell("gh pr merge 5 --merge")
-    rmSync(h.root, { recursive: true, force: true })
-    h.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
-    h.calls.gh.length = 0
-    await h.end()
-    assert.deepEqual(h.calls.gh, record ? [primary] : [], "the PR is looked up, from the existing primary checkout, only when the branch was recorded")
-    return h.titles.get("ses_1")
-  }
-  assert.equal(await flow(true), compose("Fix login flow", 5, false))
-  assert.equal(await flow(false), compose("Fix login flow", 1, true))
-})
-
-test("a command that is not a push, PR create or PR merge, or that failed, reads nothing", async (t) => {
-  const h = await host(t)
-  await h.write(SPEC)
-  await h.shell("git status")
-  await h.shell("gh pr view 5")
-  await h.shell("git push", "ses_1", { status: "error" })
-  await h.shell("git push", "ses_9")
-  assert.equal(statusCalls(h), 0)
-  assert.equal(h.storage.data.get(KEY).task.remembered, null)
-})
-
-test("a child session records nothing", async (t) => {
-  const storage = memoryStorage()
-  const h = await host(t, { storage })
-  storage.data.set("session-titles/child_1", { location: h.root, at: 1, last: null, silenced: false,
-    task: { top: h.root, spec: `${h.root}/s.md`, plan: null, remembered: null, cells: 1, slug: "x", fresh: false } })
-  await h.shell("git push", "child_1")
-  assert.equal(statusCalls(h), 0)
-  assert.equal(storage.data.get("session-titles/child_1").task.remembered, null)
-})
-
-test("the default branch and a detached checkout are never recorded", async (t) => {
-  for (const branch of ["main", null]) {
-    const h = await host(t)
-    await h.write(SPEC)
-    h.facts.branch = branch
-    await h.shell("git push")
-    assert.equal(h.storage.data.get(KEY).task.remembered, null, String(branch))
-  }
-})
-
-test("with the feature off or a failing read, a push does no work and never throws", async (t) => {
-  const off = await host(t)
-  await off.write(SPEC)
-  off.preference.state = "off"
-  await off.shell("git push")
-  assert.equal(statusCalls(off), 0)
-  assert.equal(off.storage.data.get(KEY).task.remembered, null)
-  const h = await host(t)
-  await h.write(SPEC)
-  h.facts.fail = true
-  await h.shell("git push")
-  assert.equal(h.storage.data.get(KEY).task.remembered, null)
-})
 
 // AGY runs its own tools, so their completed calls reach Title Sync only through the session's rows.
-const AGY = "agy-client", PR = "https://github.com/org/repo/pull/42", CREATE = 'git push -u origin feat/x && gh pr create --draft --title "[BLOCKED] X"'
+const AGY = "agy-client"
 const user = { type: "user" }
-const blocks = (value) => [{ type: "text", text: value }]
 const agyRow = (id, parts) => ({ type: "assistant", id, model: { providerID: AGY }, parts })
 const agyTool = (name, input = {}, state = {}) => ({ type: "tool", name, executed: true, state: { status: "completed", input, content: "", ...state } })
-const shellTool = (command, state = {}, input = {}) => agyTool("shell", { command, ...input }, state)
-// The PR `gh pr view 42` returns for the work task's delivery, in the state the test needs.
-const pr42 = (state) => ({ number: 42, url: PR, state, title: "x", headRefName: "feat/x", headRefOid: "a".repeat(40), isCrossRepository: false })
 // One more turn of the session's rows: only the new assistant row is after the last user row, so only it is read.
 async function turnWith(h, id, parts, sessionID = "ses_1") {
   h.facts.rows[sessionID] = [...(h.facts.rows[sessionID] ?? []), user, agyRow(id, parts)]
   await h.end(sessionID)
 }
-// A session with a bound work task, the state a PR delivery is recorded against.
+// A session with a bound AGY work task.
 async function workTask(t) {
   const h = await host(t)
   h.facts.models = { ses_1: AGY }
@@ -3167,42 +2774,6 @@ test("OpenCode 2.6.3 content rows: an AGY source edit binds a two-cell work mete
   assert.equal(h.storage.data.get(KEY).task.kind, "work")
 })
 
-test("an AGY PR create records the pushed commit and the created PR, from every output shape", async (t) => {
-  for (const content of [blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), blocks(`{"stdout":"${PR}\\n","exit_code":0}`),
-    `{"stdout":"${PR}\\n","exit_code":0}`]) {
-    const h = await workTask(t)
-    await turnWith(h, "msg_2", [shellTool(CREATE, { content })])
-    const proof = h.storage.data.get(KEY).task.proof
-    assert.deepEqual([proof.pushedOid, proof.createdNumber], ["a".repeat(40), 42], JSON.stringify(content))
-  }
-})
-
-test("an AGY PR merge advances the work task and retires it at five cells", async (t) => {
-  const h = await workTask(t)
-  await turnWith(h, "msg_2", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })])
-  h.facts.byNumber = { 42: pr42("MERGED") }
-  await turnWith(h, "msg_3", [shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") })])
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(h.storage.data.has(KEY), false)
-})
-
-test("failed, backgrounded and unverified AGY shell parts record nothing", async (t) => {
-  const cases = [
-    shellTool(CREATE, { content: blocks(`Command exited with code 1.\n\nCommand output:\n${PR}\n`) }),
-    shellTool(CREATE, { content: `${PR}\n[exit code: 2]` }),
-    shellTool(CREATE, { content: `{"stdout":"${PR}\\n","exit_code":1}` }),
-    shellTool(CREATE, { content: blocks(`{"stdout":"${PR}\\n","exit_code":1}`) }),
-    shellTool(CREATE, { content: blocks(`Tool is running as a background task...\n${PR}`) }),
-    shellTool(CREATE, { content: blocks(`Command exited with code 0.\n${PR}`) }, { background: true }),
-    shellTool(CREATE, { content: blocks(`Command exited with code 0.\n${PR}`), status: "error" }),
-  ]
-  for (const part of cases) {
-    const h = await workTask(t)
-    await turnWith(h, "msg_2", [part])
-    assert.equal(h.storage.data.get(KEY).task.proof, undefined, JSON.stringify(part.state))
-  }
-})
-
 test("a message the native hooks already saw is not ingested again", async (t) => {
   const h = await host(t)
   h.facts.models = { ses_1: AGY }
@@ -3214,33 +2785,6 @@ test("a message the native hooks already saw is not ingested again", async (t) =
   await h.end()
   assert.deepEqual(h.calls.update, [])
   assert.equal(h.storage.data.has(KEY), false)
-})
-
-test("a PR merge and a session move in one AGY turn: the destination resolves the merge against the pre-move folder", async (t) => {
-  const w = await world(t, { separateSettings: true })
-  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
-  mkdirSync(join(w.dirs.wt, "src"))
-  writeFileSync(join(w.dirs.wt, "src/a.js"), "")
-  w.facts.changed = ["src/a.js"]
-  w.session("ses_1", "wt", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
-  await w.start()
-  await w.end()
-  assert.equal(w.title(), compose("Fix login flow", 2, true))
-  // The PR is created in the worktree first, so the merge can be verified by its number.
-  w.facts.byNumber = { 42: pr42("OPEN") }
-  const add = (...parts) => w.table.set("ses_1", { ...w.table.get("ses_1"), rows: [...w.table.get("ses_1").rows, ...parts] })
-  add(user, agyRow("msg_2", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })]))
-  await w.start()
-  await w.end()
-  assert.equal(w.record().task.proof.createdNumber, 42)
-  w.facts.byNumber = { 42: pr42("MERGED") }
-  add(user, agyRow("msg_3", [shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") })]),
-    { type: "location-switched", previous: { location: { directory: w.dirs.wt } } })
-  await w.start()
-  await w.move("ses_1", "main")
-  await w.end()
-  assert.equal(w.title(), compose("Fix login flow", 5, false))
-  assert.equal(w.record(), undefined)
 })
 
 test("a same-folder AGY subagent's spec write is bound before its root is evaluated", async (t) => {
@@ -3261,23 +2805,6 @@ test("a cross-folder AGY subagent's spec write is bound before its root is evalu
   assert.equal(w.title(), compose("Fix login flow", 1, true))
 })
 
-test("a cross-folder AGY subagent's PR create is recorded before its root is evaluated", async (t) => {
-  const w = await world(t)
-  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
-  mkdirSync(join(w.dirs.main, "src"))
-  writeFileSync(join(w.dirs.main, "src/a.js"), "")
-  w.facts.changed = ["src/a.js"]
-  w.session("ses_1", "main", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
-  await w.start()
-  await w.end()
-  assert.equal(w.title(), compose("Fix login flow", 2, true))
-  w.facts.byNumber = { 42: pr42("OPEN") }
-  w.session("child_1", "wt", { parentID: "ses_1", model: { providerID: AGY },
-    rows: [user, agyRow("msg_c", [shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })])] })
-  await w.end("child_1")
-  assert.equal(w.title(), compose("Fix login flow", 4, true))
-})
-
 // Live ACP tool events as OpenCode 2.6.5 broadcasts them during a turn (split across started -> called -> success).
 async function emitAgyTool(push, { sessionID = "ses_1", messageID = "msg_live", id, name, input, content = "", executed = true, failed = false, metadata }) {
   push({ type: "session.tool.input.started", data: { sessionID, assistantMessageID: messageID, id, name } })
@@ -3287,93 +2814,6 @@ async function emitAgyTool(push, { sessionID = "ses_1", messageID = "msg_live", 
     : { type: "session.tool.success", data: { sessionID, assistantMessageID: messageID, id, content, ...(metadata && { metadata }), executed, native: { acp: true } } })
   await settle()
 }
-
-test("live AGY tool events record push, create and merge before same-turn detach and session move", async (t) => {
-  const w = await world(t, { separateSettings: true })
-  w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git" }
-  mkdirSync(join(w.dirs.wt, "src"))
-  writeFileSync(join(w.dirs.wt, "src/a.js"), "")
-  w.facts.changed = ["src/a.js"]
-  w.session("ses_1", "wt", { model: { providerID: AGY }, rows: [user, agyRow("msg_1", [agyTool("write", { path: "src/a.js" })])] })
-  await w.start()
-  await w.end()
-  assert.equal(w.title(), compose("Fix login flow", 2, true))
-  // One turn runs push+create, merge, then detaches the branch and moves to main before execution.succeeded fires.
-  w.facts.byNumber = { 42: pr42("MERGED") }
-  await w.start()
-  await emitAgyTool(w.push, { id: "call_1", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  await emitAgyTool(w.push, { id: "call_2", messageID: "msg_2", name: "shell", input: { command: "gh pr merge 42 --squash" },
-    content: blocks("Command exited with code 0.\n") })
-  // Same-turn cleanup detaches HEAD and deletes the feature branch before turn end.
-  w.facts.branch = null
-  w.facts.detached = true
-  w.table.set("ses_1", {
-    ...w.table.get("ses_1"),
-    rows: [...w.table.get("ses_1").rows, user, agyRow("msg_2", [
-      { id: "call_1", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
-      { id: "call_2", ...shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") }) },
-    ]), { type: "location-switched", previous: { location: { directory: w.dirs.wt } } }],
-  })
-  await w.move("ses_1", "main")
-  await w.end()
-  assert.equal(w.title(), compose("Fix login flow", 5, false))
-  assert.equal(w.record(), undefined)
-})
-
-test("live AGY tool events survive a queued user message that hides the delivery row at turn end", async (t) => {
-  const h = await workTask(t)
-  h.facts.byNumber = { 42: pr42("MERGED") }
-  await h.start()
-  await emitAgyTool(h.push, { id: "call_1", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  await emitAgyTool(h.push, { id: "call_2", messageID: "msg_2", name: "shell", input: { command: "gh pr merge 42 --squash" },
-    content: blocks("Command exited with code 0.\n") })
-  // A queued user message lands before idle, so turn-end context slicing skips msg_2.
-  h.facts.rows.ses_1 = [...h.facts.rows.ses_1, user, agyRow("msg_2", [
-    { id: "call_1", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
-    { id: "call_2", ...shellTool("gh pr merge 42 --squash", { content: blocks("Command exited with code 0.\n") }) },
-  ]), user, agyRow("msg_3", [])]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(h.storage.data.has(KEY), false)
-})
-
-test("live AGY tool events ignore native executed=false calls, failed calls, and non-AGY sessions, and deduplicate against turn end", async (t) => {
-  const h = await workTask(t)
-  // Native tool (executed: false) and failed AGY tool must not record proof.
-  await emitAgyTool(h.push, { id: "call_native", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), executed: false })
-  await emitAgyTool(h.push, { id: "call_fail", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), failed: true })
-  await emitAgyTool(h.push, { id: "x".repeat(129), messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  assert.equal(h.storage.data.get(KEY).task.proof, undefined)
-  // Non-AGY session ignores executed: false without reading the session, and ignores executed: true shell deliveries.
-  const other = await host(t)
-  other.facts.models = { ses_1: "claude-agent" }
-  let gets = 0
-  const rawGet = other.ctx.session.get
-  other.ctx.session.get = async (input) => { gets++; return rawGet(input) }
-  await emitAgyTool(other.push, { id: "call_n", messageID: "msg_1", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), executed: false })
-  assert.equal(gets, 0)
-  await emitAgyTool(other.push, { id: "call_x", messageID: "msg_1", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  assert.equal(other.storage.data.has(KEY), false)
-  // Live AGY shell delivery records proof before turn end and is skipped when turn-end context repeats the same call id.
-  h.facts.byNumber = { 42: pr42("OPEN") }
-  await emitAgyTool(h.push, { id: "call_create", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
-  const writesBefore = h.storage.calls.set
-  h.facts.rows.ses_1 = [...h.facts.rows.ses_1, user, agyRow("msg_2", [
-    { id: "call_create", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
-  ])]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-  assert.equal(h.storage.calls.set, writesBefore + 1)
-})
 
 test("live AGY write and edit events preserve spec-first binding and turn-end edit batching", async (t) => {
   // Edit fires before spec write in the same turn: spec-first semantics must still bind a 1-cell spec task.
@@ -3412,240 +2852,7 @@ test("live AGY write and edit events preserve spec-first binding and turn-end ed
   assert.equal(delayed.storage.data.get(KEY).task.kind, "work")
 })
 
-test("live AGY PR create before deferred turn-end edit still binds the work task when the PR lookup fails", async (t) => {
-  const h = await host(t)
-  h.facts.models = { ses_1: AGY }
-  mkdirSync(join(h.root, "src"))
-  writeFileSync(join(h.root, "src/a.js"), "")
-  h.facts.changed = ["src/a.js"]
-  h.facts.ghFail = true
-  await h.start()
-  // Live PR create runs during the turn (storing a creation-only entry) while the edit waits for turn end.
-  await emitAgyTool(h.push, { id: "call_create", messageID: "msg_1", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  assert.equal(h.storage.data.get(KEY).task, null)
-  assert.equal(h.storage.data.get(KEY).creation.proof.createdNumber, 42)
-  h.facts.rows = { ses_1: [user, agyRow("msg_1", [
-    { id: "call_e", ...agyTool("edit", { path: "src/a.js" }) },
-    { id: "call_create", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
-  ])] }
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
-  assert.equal(h.storage.data.get(KEY).task.kind, "work")
-  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
-})
-
-test("a malformed live tool command that throws in parsing does not kill the event stream", async (t) => {
-  const h = await workTask(t)
-  // Deeply nested `"$(` overflows simpleCommands's recursion; the stream must stay alive for later events.
-  const nested = '"$('.repeat(10000) + "git push"
-  await emitAgyTool(h.push, { id: "call_bad", messageID: "msg_2", name: "shell", input: { command: nested },
-    content: blocks("Command exited with code 0.\n") })
-  h.facts.byNumber = { 42: pr42("OPEN") }
-  await emitAgyTool(h.push, { id: "call_ok", messageID: "msg_2", name: "shell", input: { command: CREATE },
-    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
-  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
-})
-
-// Outcome-verified PRs: hints at delivery, one GitHub read per repository at turn end, one combined meter.
-const B40 = "b".repeat(40)
-const afterBound = () => new Date(Date.now() + 60 * 1000).toISOString()
-const prY = (extra = {}) => ({ ...pull, number: 8, headRefName: "feat/y", url: "https://github.com/org/repo/pull/8", createdAt: afterBound(), ...extra })
-const stored = (h) => h.storage.data.get(KEY)
-const pair = (args, flag, value) => args.some((arg, i) => arg === flag && args[i + 1] === value)
-const separate = (t) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "session-titles-primary-")))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
-async function pushOther(h, branch = "feat/y") {
-  h.facts.branch = branch
-  await h.shell(`git push origin ${branch}`, "ses_1", success)
-  h.facts.branch = "feat/x"
-}
-
-test("the #517 sequence reaches five cells with one item", async t => {
-  const primary = separate(t)
-  const h = await host(t, { cleanup: true, project: primary })
-  await h.write(SPEC)
-  await h.shell("gh pr create --repo org/repo --draft", "ses_1", created(pull.url))
-  h.facts.oid = B40
-  await h.shell(`git push --force-with-lease=feat/x:${"a".repeat(40)} origin feat/x`, "ses_1", success)
-  await h.shell("gh pr merge 7 --repo org/repo --merge", "ses_1", success)
-  assert.equal(stored(h).items.length, 1)
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, state: "MERGED", headRefOid: B40 }] } }
-  rmSync(h.root, { recursive: true, force: true })
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(h.calls.graph.length, 1)
-  assert.equal(h.calls.graph[0].cwd, primary)
-})
-
-test("a delivery from a non-GitHub checkout saves no hint", async t => {
-  const h = await host(t)
-  h.facts.remote = "https://gitlab.com/org/repo.git\n"
-  await h.write(SPEC)
-  await h.shell("git push origin feat/x", "ses_1", success)
-  await h.end()
-  assert.equal(h.calls.graph.length, 0)
-  assert.deepEqual(stored(h).items ?? [], [])
-})
-
-test("reads happen only when needed", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  await h.end()
-  assert.equal(h.calls.graph.length, 0, "no hint, no item: no read")
-  h.facts.graph = { branches: { "feat/x": [] } }
-  await h.shell("git push origin feat/x", "ses_1", success)
-  await h.end()
-  assert.equal(h.calls.graph.length, 1, "a new hint is read once")
-  await h.end()
-  assert.equal(h.calls.graph.length, 1, "an unmatched hint is not read again without a new hint")
-  h.facts.graph = { branches: { "feat/x": [pull] }, numbers: { 7: pull } }
-  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
-  await h.end()
-  assert.equal(h.calls.graph.length, 2)
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-  await h.end()
-  assert.equal(h.calls.graph.length, 3, "an open followed PR is read at each turn end")
-  assert.ok(pair(h.calls.graph[2].args, "-F", "n0=7"))
-  assert.ok(!h.calls.graph[2].args.some(arg => arg.startsWith("h0=")))
-})
-
-test("a failed graph read changes nothing and retries next turn", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graphFail = true
-  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
-  assert.ok(stored(h).diag.errors.some(error => error.step === "pr"))
-  assert.equal(stored(h).items[0].cells, 0)
-  h.facts.graphFail = false
-  h.facts.graph = { branches: { "feat/x": [pull] } }
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-})
-
-test("ambiguous matches follow nothing", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: afterBound() },
-    { ...pull, number: 9, url: "https://github.com/org/repo/pull/9", createdAt: afterBound() }] } }
-  await h.shell("git push origin feat/x", "ses_1", success)
-  await h.end()
-  assert.equal(stored(h).items[0].number, null)
-  assert.ok(stored(h).diag.errors.some(error => error.step === "pr" && error.code === "ambiguous"))
-})
-
-test("close and reopen", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [pull] } }
-  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
-  await h.end()
-  assert.equal(stored(h).items[0].number, 7)
-  h.facts.graph = { numbers: { 7: { ...pull, state: "CLOSED" } } }
-  await h.end()
-  assert.equal(stored(h).items[0].number, null)
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: afterBound() }] } }
-  await h.shell("git push origin feat/x", "ses_1", success)
-  await h.end()
-  assert.equal(stored(h).items[0].number, 7)
-})
-
-test("repeated turns never inflate the meter", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["src/a.js"]
-  h.facts.graph = { branches: { "feat/y": [prY()] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  for (let turn = 0; turn < 3; turn++) await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  h.facts.changed = ["src/a.js", "src/b.js"]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-})
-
-test("planning in the primary checkout drops out once a PR is followed", async t => {
-  const h = await host(t)
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/y": [prY()] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-  h.facts.graph = { numbers: { 8: prY({ state: "MERGED" }) } }
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(h.storage.data.has(KEY), false)
-})
-
-test("a docs-only worktree drops out once a PR is followed", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["docs/a.md"]
-  h.facts.graph = { branches: { "feat/y": [prY()] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-})
-
-test("a task worktree with code changes keeps the meter below 5", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["src/a.js"]
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-})
-
-test("titles between turn ends show the combined meter", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["src/a.js"]
-  h.facts.graph = { branches: { "feat/y": [prY()] } }
-  await pushOther(h)
-  await h.end()
-  await h.start()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, false))
-})
-
-test("a new spec keeps followed PRs and drops unfollowed hints", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/y": [prY()], "feat/z": [] } }
-  await pushOther(h)
-  await pushOther(h, "feat/z")
-  await h.end()
-  await h.write(OTHER)
-  assert.deepEqual(stored(h).items.map(item => item.branch), ["feat/y"])
-})
-
-test("mid-turn plan progress shows the combined meter", async t => {
-  const h = await host(t, { project: separate(t) })
-  mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
-  writeFileSync(join(h.root, PLAN), "**Files:**\n- Modify: `a.js`, `b.js`, `c.js`, `d.js`\n")
-  h.facts.changed = ["x.js"]
-  await h.write(PLAN)
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  await h.start()
-  h.facts.changed = ["x.js", "a.js", "b.js"]
-  await editWork(h, "a.js", "m2")
-  await editWork(h, "b.js", "m3")
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, false))
-})
-
-// Deliveries from other checkouts of the same repository, subagents and late deliveries.
-const PR8 = "https://github.com/org/repo/pull/8"
-const pr8 = (state = "OPEN") => ({ number: 8, url: PR8, state, title: "y", headRefName: "feat/y", headRefOid: "a".repeat(40),
-  isCrossRepository: false, createdAt: afterBound() })
+// Edits from other checkouts of the same repository.
 async function threeCheckouts(t) {
   const w = await world(t, { folders: ["main", "wt", "wt2"], separateSettings: true })
   w.facts.common = { [w.dirs.main]: "/repo/.git", [w.dirs.wt]: "/repo/.git", [w.dirs.wt2]: "/repo/.git" }
@@ -3656,32 +2863,6 @@ async function threeCheckouts(t) {
   await w.end()
   return w
 }
-async function childCreate(w, folder = "wt2", id = "child_1") {
-  w.session(id, folder, { parentID: "ses_1" })
-  await w.hook({ sessionID: id, tool: "shell", status: "completed", input: { command: "gh pr create --draft" }, ...created(PR8) })
-}
-
-test("a subagent delivery from its own worktree joins the root's items", async t => {
-  const w = await threeCheckouts(t)
-  const own = [1, 2, 3, 4].find(cells => w.title() === compose("Fix login flow", cells, true))
-  assert.ok(own)
-  // The command creates the PR before its hook runs, so the PR predates the child checkout's first hint.
-  w.facts.graph = { branches: { "feat/y": [{ ...pr8(), createdAt: new Date(Date.now() - 1000).toISOString() }] } }
-  await childCreate(w)
-  await w.end()
-  assert.deepEqual(w.record().items.map(item => [item.branch, item.number]), [["feat/y", 8]])
-  assert.equal(w.title(), compose("Fix login flow", Math.floor((own + 4) / 2), true))
-  assert.equal(w.record().task.cells, own)
-})
-
-test("a delivery from another repository never joins", async t => {
-  const w = await threeCheckouts(t)
-  w.facts.common[w.dirs.wt2] = "/other/.git"
-  w.facts.graph = { branches: { "feat/y": [pr8()] } }
-  await childCreate(w)
-  await w.end()
-  assert.deepEqual(w.record().items ?? [], [])
-})
 
 test("edits from another checkout never move the task's own cells", async t => {
   const w = await threeCheckouts(t)
@@ -3693,208 +2874,445 @@ test("edits from another checkout never move the task's own cells", async t => {
   assert.equal(w.title(), before)
 })
 
-test("no retirement while a subagent runs", async t => {
-  const h = await host(t)
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  h.facts.active = ["child_1"]
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.ok(stored(h), "kept while the child runs")
-  const next = await host(t, h)
-  next.titles.set("ses_1", h.titles.get("ses_1"))
-  next.facts.active = ["child_1"]
-  const nine = prY({ number: 9, headRefName: "feat/z", url: "https://github.com/org/repo/pull/9" })
-  next.facts.graph = { branches: { "feat/z": [nine] } }
-  next.facts.branch = "feat/z"
-  await next.shell("git push origin feat/z", "child_1", success)
-  next.facts.branch = "feat/x"
-  await next.end()
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, false))
-  next.facts.graph = { numbers: { 9: { ...nine, state: "MERGED" } } }
-  next.facts.active = []
-  await next.end("child_1")
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(next.storage.data.has(KEY), false)
-})
-
-test("a delivery after retirement starts a new list", async t => {
-  const h = await host(t)
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-  assert.equal(h.storage.data.has(KEY), false)
-  await h.start()
-  h.facts.graph = { branches: { "feat/z": [prY({ number: 9, headRefName: "feat/z", url: "https://github.com/org/repo/pull/9" })] } }
-  await pushOther(h, "feat/z")
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
-})
-
-test("a request while a subagent runs never retires a full meter", async t => {
-  const h = await host(t)
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  h.facts.active = ["child_1"]
-  await h.end()
-  assert.ok(stored(h), "after end")
-  await h.start()
-  assert.ok(stored(h), "after start")
-  await ask(h, "permission.asked", "per_1", "child_1")
-  assert.ok(stored(h), "after child ask")
-  await ask(h, "permission.asked", "per_2")
-  assert.ok(stored(h), "kept while the child runs")
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
-})
-
 // Review fixes: hints stay hints until GitHub shows a PR this session made.
-const prList = (h) => h.calls.run.filter(call => call[0] === "gh" && call[2] === "list").length
 
-test("a created URL is a hint: a PR whose head this session never had is not followed", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, headRefOid: B40, createdAt: afterBound() }] }, numbers: { 7: pull } }
-  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
-  await h.end()
-  assert.equal(stored(h).items[0].number, null)
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+// A world whose folders are checkouts of one repository: `main` is the project's main checkout, the rest worktrees.
+async function checkouts(t, folders = ["main", "wt", "wt2"], more = {}) {
+  const w = await world(t, { folders, ...more })
+  w.facts.common = Object.fromEntries(Object.values(w.dirs).map((dir) => [dir, "/repo/.git"]))
+  return w
+}
+const planIn = (dir, name, paths) => {
+  const file = join(dir, "docs/superpowers/plans", name)
+  mkdirSync(join(dir, "docs/superpowers/plans"), { recursive: true })
+  writeFileSync(file, `**Files:** ${paths.map((path) => `\`${path}\``).join(", ")}\n`)
+  return file
+}
+
+test("a move into a worktree starts the meter at once", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.deepEqual([w.record().task.top, w.record().task.at, w.record().task.cells], [w.dirs.wt, w.dirs.wt, 1])
 })
 
-test("an unmatched hint never falls back to the older branch lookup", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [] } }
-  h.facts.prs["feat/x"] = [{ state: "MERGED", title: "old" }]
-  await h.shell("gh pr ready", "ses_1", success)
-  await h.end()
-  await h.end()
-  assert.equal(prList(h), 0)
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+test("a move-in on the first turn waits for the turn end, and the host's title does not silence it", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "New session - 2026-12-20T10:00:00.000Z" })
+  await w.move("ses_1", "wt")
+  assert.deepEqual(Object.values(w.copies).flatMap((copy) => copy.calls.update), [])
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Fix login flow" })
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().silenced, false)
 })
 
-test("an older record's own open PR keeps the meter below 5 when a PR elsewhere merges", async t => {
-  const h = await host(t)
-  h.facts.changed = ["src/a.js"]
-  await editWork(h)
-  h.facts.byNumber = { 7: pull }
-  await h.shell("gh pr create", "ses_1", created())
-  await h.end()
-  const record = stored(h)
-  // As an earlier release saved it: the own PR only in `proof`, plus a merged PR from another checkout.
-  record.items = [{ repo: "org/repo", branch: "feat/y", top: separate(t), bound: 1, oids: [B40], pushed: [B40], number: 8,
-    state: "MERGED", title: "y", cells: 5, final: true, pending: false }]
-  delete record.shown
-  const next = await host(t, h)
-  next.titles.set("ses_1", h.titles.get("ses_1"))
-  next.facts.byNumber = { 7: pull }
-  await next.end()
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 4, true))
+test("an empty topic falls back to the worktree name, which a spec replaces", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "" })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("wt", 1, true))
+  await w.write(`${w.dirs.wt}/docs/superpowers/specs/2026-12-20-add-cache-design.md`)
+  await w.end()
+  assert.equal(w.title(), compose("add cache", 1, true))
 })
 
-test("pushing tags or deleting a branch never counts as pushing its head", async t => {
-  for (const command of ["git push --tags origin", "git push origin :feat/x"]) {
-    const h = await host(t, { project: separate(t) })
-    await h.write(SPEC)
-    h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: "2000-01-01T00:00:00Z" }] } }
-    await h.shell(command, "ses_1", success)
-    await h.end()
-    assert.equal(stored(h).items[0].number, null, command)
+test("a spec and plan in main carry over into the worktree", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  const plan = planIn(w.dirs.main, "2026-12-20-add-cache.md", ["src/app.js"])
+  planIn(w.dirs.wt, "2026-12-20-add-cache.md", ["src/app.js"])
+  await w.write(`${w.dirs.main}/docs/superpowers/specs/2026-12-20-add-cache-design.md`)
+  await w.write(plan)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  w.facts.changed = ["src/app.js"]
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+  assert.deepEqual([w.record().task.top, w.record().task.plan, w.record().task.spec],
+    [w.dirs.wt, `${w.dirs.wt}/docs/superpowers/plans/2026-12-20-add-cache.md`, `${w.dirs.wt}/docs/superpowers/specs/2026-12-20-add-cache-design.md`])
+})
+
+test("plan progress fills a move-bound task", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "" })
+  await w.move("ses_1", "wt")
+  await w.end()
+  assert.equal(w.title(), compose("wt", 1, true), "a turn end keeps the placeholder")
+  const plan = planIn(w.dirs.wt, "2026-12-20-add-cache.md", ["a.js", "b.js", "c.js", "d.js"])
+  await w.write(plan)
+  for (const [changed, cells] of [[["x.js"], 2], [["x.js", "a.js", "b.js"], 3], [["a.js", "b.js", "c.js", "d.js"], 4]]) {
+    w.facts.changed = changed
+    await w.end()
+    assert.equal(w.title(), compose("add cache", cells, true), String(cells))
   }
 })
 
-test("a subagent checkout's bound starts at its own first delivery", async t => {
-  const w = await threeCheckouts(t)
-  await new Promise(done => setTimeout(done, 5))
-  w.facts.graph = { branches: { "feat/y": [{ ...pr8(), createdAt: new Date().toISOString() }] } }
-  await new Promise(done => setTimeout(done, 5))
-  w.session("child_1", "wt2", { parentID: "ses_1" })
-  await w.hook({ sessionID: "child_1", tool: "shell", status: "completed", input: { command: "gh pr merge 8" }, ...success })
+test("a worktree-to-worktree move starts over", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  const plan = planIn(w.dirs.wt, "2026-11-25-x.md", ["a.js", "b.js"])
+  seed(w, "ses_1", "wt", { last: compose("Fix login flow", 3, true), task: { top: w.dirs.wt, spec: null, plan, remembered: null,
+    cells: 3, slug: "x", fresh: false } })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: compose("Fix login flow", 3, true) })
+  await w.move("ses_1", "wt2")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  w.facts.changedAt = { [w.dirs.wt]: ["a.js", "b.js"], [w.dirs.wt2]: [] }
   await w.end()
-  assert.equal(w.record().items[0].number, null)
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
 })
 
-test("the current head counts only while the checkout is still on the item's branch", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  await h.shell("gh pr ready", "ses_1", success)
-  h.facts.oid = B40
-  h.facts.branch = "other"
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, headRefOid: B40, createdAt: afterBound() }] } }
-  await h.end()
-  assert.equal(stored(h).items[0].number, null)
+test("a move while the agent is running writes no WAITING", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { time: { busy: Date.now() } })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, false))
 })
 
-test("an unreadable checkout is not taken as cleaned up", async t => {
-  const base = separate(t)
-  const locked = join(base, "locked"), root = join(locked, "wt")
-  mkdirSync(root, { recursive: true })
-  t.after(() => fs.chmod(locked, 0o755).catch(() => {}))
-  const h = await host(t, { cleanup: true, project: separate(t), root })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [{ ...pull, state: "MERGED", createdAt: afterBound() }] } }
-  await h.shell("git push origin feat/x", "ses_1", success)
-  await fs.chmod(locked, 0)
-  await h.end()
-  await fs.chmod(locked, 0o755)
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+test("a silenced task resumed in its own worktree is not written", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { silenced: true })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Renamed" })
+  await w.move("ses_1", "main")
+  await w.move("ses_1", "wt")
+  assert.deepEqual(Object.values(w.copies).flatMap((copy) => copy.calls.update), [])
+  assert.equal(w.record().silenced, true)
 })
 
-test("a failed diff read keeps the task's checkout in the meter", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["src/a.js"]
-  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  h.facts.failDiff = true
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+test("an older record without at is located without a move rule", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { last: compose("Fix login flow", 2, true), task: { kind: "work", top: w.dirs.wt, spec: null, plan: null,
+    remembered: null, seen: null, bound: 1, cells: 2, slug: "Fix login flow", fresh: false } })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: compose("Fix login flow", 2, true) })
+  await w.end()
+  assert.deepEqual([w.record().task.at, w.record().task.cells, w.record().task.top], [w.dirs.wt, 2, w.dirs.wt])
 })
 
-test("closing the last followed PR does not lower the meter", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.changed = ["src/a.js"]
-  h.facts.graph = { branches: { "feat/y": [prY()] } }
-  await pushOther(h)
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  h.facts.graph = { numbers: { 8: prY({ state: "CLOSED" }) } }
-  await h.end()
-  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
-  const next = await host(t, h)
-  next.titles.set("ses_1", h.titles.get("ses_1"))
-  next.facts.changed = ["src/a.js"]
-  await next.end()
-  assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 3, true))
+test("a rename is cleared by a move into another worktree", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { silenced: true })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "[DONE] Fix login" })
+  await w.move("ses_1", "wt2")
+  assert.equal(w.title(), compose("[DONE] Fix login", 1, true))
+  assert.equal(w.record().silenced, false)
 })
 
-test("a followed checkout outside the project's repository is never read", async t => {
-  const h = await host(t, { project: separate(t) })
-  h.facts.common = { [h.root]: "/elsewhere/.git" }
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [pull] } }
-  await h.shell("gh pr ready", "ses_1", success)
-  h.calls.run.length = 0
-  await h.end()
-  assert.ok(!h.calls.run.some(call => call[0] === "git" && call[1] === "remote"), "no repository reads in a foreign checkout")
-  assert.ok(h.calls.graph.every(call => call.cwd !== h.root))
+test("moves into other repositories, folders without git and child moves write nothing", async (t) => {
+  for (const common of ["/other/.git", undefined]) {
+    const w = await checkouts(t)
+    w.facts.common[w.dirs.wt2] = common
+    w.session("ses_1", "main")
+    await w.move("ses_1", "wt2")
+    assert.deepEqual([Object.values(w.copies).flatMap((copy) => copy.calls.update), w.record()], [[], undefined], String(common))
+  }
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  w.session("child_1", "main", { parentID: "ses_1" })
+  await w.move("child_1", "wt")
+  assert.deepEqual([Object.values(w.copies).flatMap((copy) => copy.calls.update), w.record(), w.record("child_1")], [[], undefined, undefined])
 })
 
-test("without a readable project repository no stored folder is read", async t => {
-  const h = await host(t, { project: separate(t) })
-  await h.write(SPEC)
-  h.facts.graph = { branches: { "feat/x": [pull] } }
-  await h.shell("gh pr ready", "ses_1", success)
-  h.facts.common = {}
-  h.calls.run.length = 0
-  await h.end()
-  assert.equal(h.calls.graph.length, 0)
-  assert.ok(stored(h).diag.errors.some(error => error.step === "pr" && error.code === "project"))
-  assert.equal(stored(h).items[0].pending, true, "kept for a later turn end")
+test("a move the plugin missed is caught at the next turn boundary", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt")
+  w.moveSilently("ses_1", "wt2")
+  await w.start()
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  assert.equal(w.title(), compose("Fix login flow", 1, false))
+})
+
+test("a move into a subfolder binds the worktree top", async (t) => {
+  const w = await checkouts(t, ["main", "wt", "wt/src"])
+  w.facts.tops = { [w.dirs["wt/src"]]: w.dirs.wt }
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt/src")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.deepEqual([w.record().task.top, w.record().task.at], [w.dirs.wt, w.dirs.wt])
+})
+
+test("an AGY session gets the same 1/5 on a move", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { model: { providerID: AGY } })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().task.top, w.dirs.wt)
+})
+
+// A task in `folder` at `cells`, with a four-path plan, as an earlier turn left it.
+function seedAt(w, folder, cells, more = {}) {
+  const plan = planIn(w.dirs[folder], "2026-11-25-x.md", ["a.js", "b.js", "c.js", "d.js"])
+  w.session("ses_1", folder, more.session ?? {})
+  seed(w, "ses_1", folder, { last: compose("Fix login flow", cells, true),
+    task: { top: w.dirs[folder], spec: null, plan, remembered: null, cells, slug: "x", fresh: false }, ...more.record })
+  return plan
+}
+const updates = (w) => Object.values(w.copies).flatMap((copy) => copy.calls.update)
+const reads = (w) => Object.values(w.copies).reduce((sum, copy) => sum + copy.calls.gh + copy.calls.status.length, 0)
+const removeTree = (dir) => rmSync(dir, { recursive: true, force: true })
+
+test("back to main with the worktree removed in the same turn shows 5/5 and retires", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+  assert.equal(w.record(), undefined)
+})
+
+test("back to main with the worktree still present keeps the meter until it goes", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  const before = reads(w)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+  assert.equal(reads(w), before, "a finishing task makes no git status or gh read")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+})
+
+test("an AGY turn that ends before the move event finishes at the event", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4, { session: { model: { providerID: AGY } } })
+  await w.end()
+  removeTree(w.dirs.wt)
+  await w.move("ses_1", "main")
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+  assert.equal(w.record(), undefined)
+})
+
+test("finishing is checked at turn start", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  removeTree(w.dirs.wt)
+  await w.start()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+})
+
+test("a worktree task moved into a subfolder of main finishes", async (t) => {
+  const w = await checkouts(t, ["main", "wt", "main/src"])
+  w.facts.tops = { [w.dirs["main/src"]]: w.dirs.main }
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main/src")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 5, false))
+})
+
+test("a silenced task moving back to main is never written", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4, { record: { silenced: true } })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Renamed" })
+  await w.move("ses_1", "main")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.deepEqual([updates(w), w.title(), w.record()], [[], "Renamed", undefined])
+})
+
+test("Title Sync off while finishing writes nothing", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  w.preference.state = "off"
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.deepEqual(updates(w), [])
+  assert.equal(w.record().task.finishing, true)
+})
+
+test("a child's step in the old worktree does not read facts while finishing", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 2)
+  await w.end()
+  await w.move("ses_1", "main")
+  w.session("child_1", "wt", { parentID: "ses_1" })
+  w.facts.changed = ["a.js", "b.js", "c.js", "d.js"]
+  const before = reads(w)
+  await w.step("child_1", w.dirs.wt, ["a.js", "b.js", "c.js", "d.js"])
+  assert.equal(reads(w), before)
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+})
+
+test("a visit to main and back never finishes", async (t) => {
+  const w = await checkouts(t)
+  const plan = seedAt(w, "wt", 3)
+  await w.move("ses_1", "main")
+  await w.move("ses_1", "wt")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 3, true))
+  assert.deepEqual([w.record().task.plan, w.record().task.finishing, w.record().task.cells], [plan, false, 3])
+})
+
+test("a restart while finishing still finishes", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  for (const copy of Object.values(w.copies)) copy.registered.close()
+  const v = await checkouts(t, ["main", "wt", "wt2"], { base: join(w.dirs.main, ".."), storage: w.storage })
+  v.session("ses_1", "main", { title: w.title() })
+  removeTree(w.dirs.wt)
+  await v.end()
+  assert.equal(v.title(), compose("Fix login flow", 5, false))
+  assert.equal(v.record(), undefined)
+})
+
+test("a renamed title is not overwritten when the task finishes", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Shipped it" })
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.deepEqual([w.title(), w.record()], ["Shipped it", undefined])
+})
+
+test("an unreadable worktree is not gone", { skip: process.getuid?.() === 0 && "root reads any folder" }, async (t) => {
+  const w = await checkouts(t, ["main", "box/wt"])
+  seedAt(w, "box/wt", 4)
+  await w.move("ses_1", "main")
+  const box = join(w.dirs.main, "..", "box")
+  chmodSync(box, 0o000)
+  t.after(() => { try { chmodSync(box, 0o755) } catch {} })
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+  chmodSync(box, 0o755)
+  assert.equal(w.record().task.finishing, true)
+})
+
+test("a task in main is not finished by a move into main", async (t) => {
+  const w = await checkouts(t, ["main", "wt", "main/src"])
+  w.facts.tops = { [w.dirs["main/src"]]: w.dirs.main }
+  w.session("ses_1", "main")
+  seed(w, "ses_1", "main", { last: compose("Fix login flow", 2, true), task: { kind: "work", top: w.dirs.main, spec: null,
+    plan: null, remembered: null, seen: null, bound: 1, cells: 2, slug: "Fix login flow", fresh: false } })
+  await w.end()
+  await w.move("ses_1", "main/src")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  assert.equal(w.record().task.finishing, false)
+})
+
+test("a planless task with a pushed branch reaches 4/5 from its PR", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt")
+  w.facts.prs = { "feat/x": [{ state: "OPEN", title: "x" }] }
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+})
+
+test("an unpushed planless task makes no gh call", async (t) => {
+  const w = await checkouts(t)
+  w.facts.upstream = false
+  w.facts.prs = { "feat/x": [{ state: "OPEN", title: "x" }] }
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt")
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(Object.values(w.copies).reduce((sum, copy) => sum + copy.calls.gh, 0), 0)
+})
+
+test("an older record loads without delivery fields, and a creation-only record is not loaded", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 2, { record: { items: [{ repo: "org/repo", branch: "feat/x", top: "/gone", cells: 5 }], shown: 5,
+    creation: { top: "/gone", proof: { repo: "org/repo", branch: "feat/x", createdNumber: 7 } } } })
+  const stored = w.record()
+  stored.task.proof = { repo: "org/repo", branch: "feat/x", pushedOid: "a".repeat(40) }
+  w.facts.changed = ["a.js", "b.js"]
+  await w.end()
+  const record = w.record()
+  assert.equal(w.title(), compose("Fix login flow", 3, true))
+  assert.deepEqual([record.items, record.shown, record.creation, record.task.proof], [undefined, undefined, undefined, undefined])
+
+  const v = await checkouts(t)
+  v.session("ses_2", "wt", { title: "Plain" })
+  v.storage.data.set("session-titles/ses_2", { location: v.dirs.wt, project: "p1", at: 1, task: null, last: null, silenced: false,
+    diag: null, creation: { top: v.dirs.wt, proof: { repo: "org/repo", branch: "feat/x", createdNumber: 7 } } })
+  v.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
+  await v.end("ses_2")
+  assert.deepEqual([updates(v), Object.values(v.copies).reduce((sum, copy) => sum + copy.calls.gh, 0)], [[], 0])
+})
+
+test("an older record with remembered loads without it", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 2)
+  w.record().task.remembered = "feat/x"
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  assert.equal("remembered" in w.record().task, false)
+})
+
+test("a moved task saved without bound restores", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt", { title: compose("Fix login flow", 1, true) })
+  w.storage.data.set(KEY, { location: w.dirs.wt, project: "p1", at: 1, last: compose("Fix login flow", 1, true), silenced: false,
+    diag: null, task: { kind: "work", top: w.dirs.wt, spec: null, plan: null, cells: 1, slug: "Fix login flow", fresh: false,
+      moved: true, at: w.dirs.wt, finishing: false } })
+  w.facts.changed = ["a.js"]
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+})
+
+test("a rename while a move-in is saved is kept as the topic", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  let once = true
+  w.facts.setGate = { then: (resolve) => {
+    if (once) w.table.set("ses_1", { ...w.table.get("ses_1"), title: "My words" })
+    once = false
+    resolve()
+  } }
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("My words", 1, true))
+})
+
+test("after a restart, a finishing task makes no git read", async (t) => {
+  for (const gone of [true, false]) {
+    const w = await checkouts(t)
+    seedAt(w, "wt", 4)
+    await w.move("ses_1", "main")
+    for (const copy of Object.values(w.copies)) copy.registered.close()
+    const v = await checkouts(t, ["main", "wt", "wt2"], { base: join(w.dirs.main, ".."), storage: w.storage })
+    v.session("ses_1", "main", { title: w.title() })
+    if (gone) removeTree(w.dirs.wt)
+    await v.end()
+    assert.equal(v.title(), compose("Fix login flow", gone ? 5 : 4, !gone), String(gone))
+    assert.equal(Object.values(v.copies).reduce((sum, copy) => sum + copy.calls.git + copy.calls.gh, 0), 0, String(gone))
+    for (const copy of Object.values(v.copies)) copy.registered.close()
+  }
+})
+
+test("a move-in whose session moves on during the save writes no title", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  let once = true
+  w.facts.setGate = { then: (resolve) => {
+    if (once) w.moveSilently("ses_1", "wt2")
+    once = false
+    resolve()
+  } }
+  await w.move("ses_1", "wt")
+  assert.deepEqual(updates(w), [])
+})
+
+test("a finishing session that silently moves into another worktree starts a new task, even after removal", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 4)
+  await w.move("ses_1", "main")
+  w.moveSilently("ses_1", "wt2")
+  removeTree(w.dirs.wt)
+  await w.end()
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
 })
