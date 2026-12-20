@@ -25,8 +25,8 @@ test("disabled, not onboarded, unreadable or failing settings add no skill note 
 })
 
 const LEAD = "vibe-workflow: your human partner's declared integration choice, set during onboarding: push the branch " +
-  "and open a pull request, following the vibe-pull-requests skill ([BLOCKED] draft, then [READY]). Skip the options " +
-  "menu and do not ask; the skill's other steps still apply. "
+  "and open a pull request, following the vibe-pull-requests skill ([BLOCKED] draft, then [READY]). Before [READY], " +
+  "run required independent review yourself without asking. Skip the options menu and do not ask; the skill's other steps still apply. "
 const LAST = "An explicit request from your human partner in this session overrides this."
 const PARALLEL_PLAN = "vibe-workflow: Immediately after Global Constraints add `## Execution Strategy`; keep `### Task N:`. " +
   "Name one execution skill there and in the worker header. Honor inline or serial choices. For sequential work give the skill and reason. " +
@@ -75,7 +75,7 @@ const WORKTREE = "vibe-workflow: your human partner's declared worktree preferen
 test("skillNote states the onboarding decision for the finishing and worktree skills only", async () => {
   const merges = advisor({ state: "on", agent_merge: true, worktree_cleanup: true })
   assert.equal(await merges.skillNote("superpowers:finishing-a-development-branch"), LEAD +
-    "You may merge it yourself once it is [READY] and its evidence is current. " +
+    "Merge it yourself without asking once it is [READY] and its evidence is current. " +
     "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. " + QUESTION + LAST + "\n" + TEST_FINISH + "\n" + UI_FINISH + "\n" + SHIP_FINISH)
   const user = advisor({ state: "on", agent_merge: false, worktree_cleanup: null })
   assert.equal(await user.skillNote("finishing-a-development-branch"), LEAD +

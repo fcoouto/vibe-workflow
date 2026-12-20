@@ -3,7 +3,9 @@ import { test } from "node:test"
 import { mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { ENTRY_KEY, agyWorkflowNotes, bridgeNote, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
+import { ENTRY_KEY, SUBAGENT_GUARD, agyWorkflowNotes, bridgeNote, canEdit, createAgyNotes, routerNote } from "../../src/agy-notes.js"
+import { cliProvider } from "../../src/cli-providers.js"
+const AGY_CLI = cliProvider("agy-client")
 import { primaryCheckoutNote } from "../../src/primary-checkout-note.js"
 import { CREATIVE_TIM_FOUNDATION, CREATIVE_TIM_REVIEW, FRONTEND_CONTEXT } from "../../src/skill-advice.js"
 
@@ -50,7 +52,7 @@ test("puts one entry for an agy-client session", async () => {
   const h = harness()
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
   assert.deepEqual(h.calls, [["put", { sessionID: "ses_1", key: ENTRY_KEY, value: "<note1>\n\n<note2>" }]])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: true, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("notesFor receives topLevel true without parentID and false with one", async () => {
@@ -65,7 +67,7 @@ test("notesFor receives topLevel true without parentID and false with one", asyn
 test("a null session with an agy-client prompt model gives topLevel false", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("close stops later prompts from reaching the host", async () => {
@@ -84,10 +86,12 @@ test("close during a prompt stops its write", async () => {
   assert.deepEqual(h.calls, [])
 })
 
-test("routerNote names the launcher path", () => {
+test("routerNote names the launcher path, model authorization, and Council roster rule", () => {
   assert.equal(routerNote("/state/orchestrator/vibe-select"), "vibe-workflow: Smart Router is on. Before you delegate, " +
-    "load the smart-router skill and follow it. Launch subagents only with OpenCode's subagent tool, never your built-in " +
+    "load the smart-router skill and follow it. Your human partner asks you to set `subagent`'s `model` and variant; " +
+    "use the checked Council roster for Council seats. Launch subagents only with OpenCode's subagent tool, never your built-in " +
     "subagent. Smart Router command: /state/orchestrator/vibe-select")
+  assert.equal(SUBAGENT_GUARD, "vibe-workflow: Never use your built-in subagent.")
 })
 
 test("uses the prompt's model when the prompt sets one", async () => {
@@ -106,7 +110,7 @@ test("prompt model with no session info still puts the entry", async () => {
   const h = harness({ getSession: async () => null })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt: { text: "hi", model: AGY } })
   assert.deepEqual(names(h), ["put"])
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, directory: null, parentID: null }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: undefined, canEdit: true, topLevel: false, cli: AGY_CLI, directory: null, parentID: null }])
 })
 
 test("uses the session's model when the prompt has none", async () => {
@@ -307,7 +311,7 @@ test("a put that resolves after its deadline is not remembered, so the next prom
 test("notesFor receives the session's folder and parent", async () => {
   const h = harness({ info: { location: { directory: "/p" }, parentID: "ses_0" } })
   await h.agy.onPrompt({ sessionID: "ses_1", prompt })
-  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: false, directory: "/p", parentID: "ses_0" }])
+  assert.deepEqual(h.seen, [{ sessionID: "ses_1", agentID: "build", canEdit: true, topLevel: false, cli: AGY_CLI, directory: "/p", parentID: "ses_0" }])
 })
 
 test("a session in another location copy is left alone, on every model", async () => {
@@ -378,9 +382,16 @@ const CREATIVE_TIM_LOAD = "vibe-workflow: Load creative-tim-ui before designing 
   "install nothing and configure no registry.\n" + CREATIVE_TIM_FOUNDATION
 const FAMILY = /gemini|claude|gpt|opus|sonnet/i
 
-test("every AGY session gets the frontend context; Creative Tim and the test rule follow their settings", () => {
+test("every AGY session gets the frontend context; un-onboarded top-level gets its question tool; Creative Tim and the test rule follow their settings", () => {
   assert.deepEqual(agyWorkflowNotes(), [FRONTEND_CONTEXT])
-  assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, gitWorkflow: { state: "on" }, shipCheck: true }), [FRONTEND_CONTEXT])
+  assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, gitWorkflow: { state: "on" }, shipCheck: true }),
+    [FRONTEND_CONTEXT, "vibe-workflow: Ask with ask_question for choices and approvals."])
+  assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, questionTool: "prompt_user" }),
+    [FRONTEND_CONTEXT, "vibe-workflow: Ask with prompt_user for choices and approvals."])
+  for (const invalid of ["", "   ", null]) {
+    assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, questionTool: invalid }), [FRONTEND_CONTEXT], String(invalid))
+    assert.ok(!agyWorkflowNotes({ ...ALL, questionTool: invalid }).join("\n\n").includes("Ask with "), String(invalid))
+  }
   assert.deepEqual(agyWorkflowNotes({ creativeTim: true }), [FRONTEND_CONTEXT, CREATIVE_TIM_LOAD])
   const sized = agyWorkflowNotes({ onboarded: true })
   assert.equal(sized.length, 2)
@@ -399,16 +410,23 @@ test("a subagent gets the frontend context, Creative Tim and the test rule, neve
   }
 })
 
-test("a top-level session gets the project policy with its sized rules", () => {
-  const text = agyWorkflowNotes(ALL).join("\n\n")
-  for (const part of ["ask_question", "builder check", "up to five", "vibe-project-layout", "## Execution Strategy",
-    "pre-approved", "Approve the plan with one orchestrator", "UI polish", "impeccable", "ci <jobs>", "git bisect",
-    "[BLOCKED]", "vibe-security-review", CREATIVE_TIM_REVIEW, "overrides these defaults"]) {
+test("a top-level session gets the project policy separated by newlines with its sized rules", () => {
+  const notes = agyWorkflowNotes(ALL)
+  const policy = notes.at(-1)
+  assert.ok(policy.includes("\n"), "policy lines are newline-separated")
+  const text = notes.join("\n\n")
+  for (const part of ["ask_question", "builder check", "money/credentials/prod/data/irreversible", "up to five",
+    "vibe-project-layout", "fix without 2nd review", "## Execution Strategy", "Executing-plans:", "Subagent-driven:",
+    "pre-approved", "Approve the plan with one orchestrator", "UI polish", "impeccable", "hardens input/display/network first",
+    "ci <jobs>", "unmodified", "clean tree before/after", "git bisect", "touched-module tests", "load vibe-pull-requests", "gh pr ready --undo",
+    "[BLOCKED]", "vibe-security-review", "Require UI implementers to load creative-tim-ui", CREATIVE_TIM_REVIEW,
+    "overrides these defaults"]) {
     assert.ok(text.includes(part), part)
   }
+  assert.ok(agyWorkflowNotes({ ...ALL, questionTool: "prompt_user" }).join("\n\n").includes("Ask with prompt_user"))
 })
 
-test("the git workflow lines follow agent_merge and worktree_cleanup live", () => {
+test("the git workflow lines follow agent_merge and worktree_cleanup live and omit broken older-worktree sweep", () => {
   const merge = agyWorkflowNotes(ALL).join("\n\n")
   const hold = agyWorkflowNotes({ ...ALL, gitWorkflow: { state: "on", agent_merge: false, worktree_cleanup: false } }).join("\n\n")
   assert.ok(merge.includes("run required independent review yourself without asking"))
@@ -417,17 +435,19 @@ test("the git workflow lines follow agent_merge and worktree_cleanup live", () =
   assert.ok(!hold.includes("merge [READY] PRs whose evidence is current yourself"))
   assert.ok(hold.includes("Stop at [READY] and tell the user it awaits their merge"))
   assert.ok(!merge.includes("Stop at [READY]"))
-  assert.ok(merge.includes("sweeping older idle merged worktrees"))
+  assert.ok(!merge.includes("sweeping older idle merged worktrees"))
   assert.ok(!hold.includes("sweeping older idle merged worktrees"))
+  assert.ok(merge.includes("after a confirmed merge, remove this worktree (session_move out first)"))
   assert.ok(hold.includes("Keep the worktree after merge"))
   assert.ok(!merge.includes("Keep the worktree after merge"))
 })
 
-test("the workflow, ship and Creative Tim lines appear only while their settings are on", () => {
+test("the workflow, parallel, ship and Creative Tim lines appear only while their settings are on", () => {
   const off = agyWorkflowNotes({ ...ALL, gitWorkflow: { state: "off" }, shipCheck: false, creativeTim: false }).join("\n\n")
-  assert.ok(!off.includes("[BLOCKED]"))
-  assert.ok(!off.includes("vibe-security-review"))
-  assert.ok(!off.includes(CREATIVE_TIM_REVIEW))
+  for (const gated of ["[BLOCKED]", "## Execution Strategy", "Executing-plans:", "Subagent-driven:",
+    "vibe-security-review", "Require UI implementers to load creative-tim-ui", CREATIVE_TIM_REVIEW]) {
+    assert.ok(!off.includes(gated), `unexpected when off: ${gated}`)
+  }
   assert.ok(!agyWorkflowNotes({ ...ALL, gitWorkflow: null }).join("\n\n").includes("[BLOCKED]"))
   const on = agyWorkflowNotes(ALL).join("\n\n")
   assert.ok(on.includes("[BLOCKED]") && on.includes("vibe-security-review") && on.includes(CREATIVE_TIM_REVIEW))

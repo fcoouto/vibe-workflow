@@ -5,7 +5,7 @@ import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, rea
   unlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { isAbsolute, join } from "node:path"
-import { PROVIDER as AGY_PROVIDER } from "./agy-client.js"
+import { isCliProvider } from "./cli-providers.js"
 import { checkRequest } from "./request-check.js"
 
 export const LAUNCHER_DIR = "orchestrator"
@@ -114,7 +114,7 @@ function readBody(req, res) {
   })
 }
 
-export async function startEndpoint({ stateDir, directory, schemas, session, handlers, launcherSource }) {
+export async function startEndpoint({ stateDir, directory, schemas, session, handlers, launcherSource, providers }) {
   let server = null
   try {
     if (typeof directory !== "string" || !isAbsolute(directory)) return null
@@ -171,7 +171,8 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
         info = null
       }
       if (!info || info.directory !== directory) return send(res, 403, refusal("foreign_session"))
-      if (info.providerID !== AGY_PROVIDER) return send(res, 403, refusal("not_agy_session"))
+      // Wire reason stays `not_agy_session` for backwards compatibility with scripts/vibe-select.py.
+      if (!isCliProvider(info.providerID, providers)) return send(res, 403, refusal("not_agy_session"))
       if (controller.signal.aborted) return
 
       let answer

@@ -14,12 +14,13 @@ import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER, sessionModel, sessionProvider } from "./src/agy-client.js"
+import { hasCliPlugin } from "./src/cli-providers.js"
 import { createProjectSettings, createTitleSettings } from "./src/project.js"
 import { checkSecurityPartners } from "./src/security-partners.js"
 import { busyDirectories, createSweep } from "./src/merged-worktrees.js"
 import { registerSessionTitles, serverStart } from "./src/session-titles.js"
 import { createAgyLimitHandler } from "./src/agy-limit-events.js"
-import { agyWorkflowNotes, bridgeNote, createAgyNotes } from "./src/agy-notes.js"
+import { agyWorkflowNotes, bridgeNote, createAgyNotes, SUBAGENT_GUARD } from "./src/agy-notes.js"
 import { createAgySessionMove } from "./src/agy-session-move.js"
 import { startEndpoint } from "./src/orchestrator-endpoint.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
@@ -399,7 +400,7 @@ export default {
     // launcher is null until the endpoint has started, and when it cannot start at all.
     let endpoint = null
     let endpointStart = null
-    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel, directory: sessionDir, parentID }) => {
+    const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel, cli, directory: sessionDir, parentID }) => {
       const [editText, router, gitState, isOnboarded, hasShipCheck, hasCreativeTim, started] = await Promise.all([
         canEdit ? editNote.note(sessionID, { directory: sessionDir, parentID }).catch(() => null) : null,
         inspectRouter().catch(() => ({ state: "blocked" })),
@@ -411,9 +412,10 @@ export default {
       ])
       const notes = editText ? [editText] : []
       notes.push(...agyWorkflowNotes({ topLevel, onboarded: isOnboarded, gitWorkflow: gitState, shipCheck: hasShipCheck,
-        creativeTim: hasCreativeTim }))
-      // The launcher line is for top-level sessions only; the Smart Router command appears only while Smart Router is on.
+        creativeTim: hasCreativeTim, questionTool: cli?.questionTool }))
+      // Top-level sessions get the bridge/launcher line; child sessions get only the negative guard against built-in subagents.
       if (topLevel) notes.push(bridgeNote(started?.launcher ?? null, { routerOn: router.state === "on" && !closed, onboarded: isOnboarded }))
+      else notes.push(SUBAGENT_GUARD)
       return notes
     } })
     // A deleted session's picks stay rateable but lose `local`, so a subagent call still outstanding at deletion cannot
@@ -1033,11 +1035,16 @@ export default {
       })
       return endpointStart
     }
-    // Only an installed opencode-agy-client starts it, at any version or sign-in state. The launcher comes from this
-    // plugin's own copy.
+    // Any installed registered CLI provider plugin starts the endpoint, at any version or sign-in state.
+    async function anyCliPlugin() {
+      try {
+        const raw = await ctx.plugin.list()
+        return hasCliPlugin(Array.isArray(raw) ? raw : raw?.data)
+      } catch { return false }
+    }
     async function startOnce() {
       try {
-        if (!(await agy.installed())) return null
+        if (!(await anyCliPlugin())) return null
         const launcherSource = await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")
         if (closed) return null
         return await startEndpoint({ stateDir: state, directory, launcherSource, schemas: endpointSchemas,

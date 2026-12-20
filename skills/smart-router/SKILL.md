@@ -1,6 +1,6 @@
 ---
 name: smart-router
-description: Use in Antigravity sessions whose vibe-workflow notes say Smart Router is on, before each delegation to an OpenCode subagent and when rating its finished work.
+description: Use in CLI-provider sessions (such as Antigravity sessions whose vibe-workflow notes say Smart Router is on), before each delegation to an OpenCode subagent and when rating its finished work.
 ---
 
 # Smart Router
@@ -40,7 +40,7 @@ Example request:
 
 ## Rate
 
-Each select answer lists `pending_ratings`: `[{pick_id, model_refs, work_kind}]`, the session's earlier picks that await a rating. Rate an entry only after its child has finished. Rate with the one `model_ref` you launched, taken from that entry's `model_refs`.
+Keep each `select` call's `pick_id` and rate it as soon as that subagent finishes, even if you will not call `select` again. Each select answer also lists `pending_ratings`: `[{pick_id, model_refs, work_kind}]`, any earlier picks still awaiting a rating for catch-up. Rate an entry only after its child has finished. Rate with the one `model_ref` you launched, taken from that entry's `model_refs`.
 
 Run `<command from your notes> rate '<json>'`. Example:
 `<command from your notes> rate '{"pick_id":"<pick_id>","model_ref":"<model_ref you launched>","rating":3,"comment":"checks passed after one fix"}'`
@@ -52,4 +52,4 @@ Run `<command from your notes> rate '<json>'`. Example:
 
 ## Never
 
-Never use AGY's built-in subagent. Launch every child through OpenCode's `subagent` tool, on the pick.
+Never use AGY's or your CLI's built-in subagent. Launch every child through OpenCode's `subagent` tool, on the pick.

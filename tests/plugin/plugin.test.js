@@ -323,7 +323,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -4290,7 +4290,8 @@ test("an agent's deny in its OpenCode 2.6.3 envelope refuses the onboard apply",
 test("changing the project settings updates the AGY notes on the next prompt", async (t) => {
   withoutAgyEnv(t)
   const entries = []
-  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries) } }))
+  const f = await fixture(echo, listed(info()), (root) => orchestrated(root, { session: { instructions: noteEntries(entries),
+    get: async (input) => agySession(root, input.sessionID === "ses_child" ? { parentID: "ses_parent" } : {})(input) } }))
   try {
     gitInit(f.root)
     await preference(f.root, JSON.stringify({ version: 1, features: [{ smart_router: { enabled: true } },
@@ -4311,6 +4312,12 @@ test("changing the project settings updates the AGY notes on the next prompt", a
     assert.ok(off.includes("Cleanup off. Keep the worktree after merge."), off)
     assert.ok(!off.includes("Security: run vibe-security-review's ship check"), off)
     assert.ok(!off.includes("vibe-workflow: Load creative-tim-ui before designing"), off)
+    // A child CLI subagent gets the negative-only built-in-subagent guard, never LAUNCH_ONLY or coordinator policy.
+    await f.h.hooks.get("prompt")({ sessionID: "ses_child", prompt: { text: "hi" } })
+    const child = putsOf(entries).at(-1)[1].value
+    assert.ok(child.includes("vibe-workflow: Never use your built-in subagent."), child)
+    assert.ok(!child.includes("Launch subagents only"), child)
+    assert.ok(!child.includes("Project policy"), child)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
