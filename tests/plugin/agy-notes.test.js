@@ -388,6 +388,10 @@ test("every AGY session gets the frontend context; un-onboarded top-level gets i
     [FRONTEND_CONTEXT, "vibe-workflow: Ask with ask_question for choices and approvals."])
   assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, questionTool: "prompt_user" }),
     [FRONTEND_CONTEXT, "vibe-workflow: Ask with prompt_user for choices and approvals."])
+  for (const invalid of ["", "   ", null]) {
+    assert.deepEqual(agyWorkflowNotes({ topLevel: true, onboarded: false, questionTool: invalid }), [FRONTEND_CONTEXT], String(invalid))
+    assert.ok(!agyWorkflowNotes({ ...ALL, questionTool: invalid }).join("\n\n").includes("Ask with "), String(invalid))
+  }
   assert.deepEqual(agyWorkflowNotes({ creativeTim: true }), [FRONTEND_CONTEXT, CREATIVE_TIM_LOAD])
   const sized = agyWorkflowNotes({ onboarded: true })
   assert.equal(sized.length, 2)
@@ -414,7 +418,7 @@ test("a top-level session gets the project policy separated by newlines with its
   for (const part of ["ask_question", "builder check", "money/credentials/prod/data/irreversible", "up to five",
     "vibe-project-layout", "fix without 2nd review", "## Execution Strategy", "Executing-plans:", "Subagent-driven:",
     "pre-approved", "Approve the plan with one orchestrator", "UI polish", "impeccable", "hardens input/display/network first",
-    "ci <jobs>", "git bisect", "touched-module tests", "load vibe-pull-requests", "gh pr ready --undo",
+    "ci <jobs>", "unmodified", "clean tree before/after", "git bisect", "touched-module tests", "load vibe-pull-requests", "gh pr ready --undo",
     "[BLOCKED]", "vibe-security-review", "Require UI implementers to load creative-tim-ui", CREATIVE_TIM_REVIEW,
     "overrides these defaults"]) {
     assert.ok(text.includes(part), part)
@@ -433,7 +437,7 @@ test("the git workflow lines follow agent_merge and worktree_cleanup live and om
   assert.ok(!merge.includes("Stop at [READY]"))
   assert.ok(!merge.includes("sweeping older idle merged worktrees"))
   assert.ok(!hold.includes("sweeping older idle merged worktrees"))
-  assert.ok(merge.includes("remove this worktree (session_move out first)"))
+  assert.ok(merge.includes("after a confirmed merge, remove this worktree (session_move out first)"))
   assert.ok(hold.includes("Keep the worktree after merge"))
   assert.ok(!merge.includes("Keep the worktree after merge"))
 })

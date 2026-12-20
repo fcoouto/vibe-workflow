@@ -61,18 +61,22 @@ const CREATIVE_TIM_LOAD = "vibe-workflow: Load creative-tim-ui before designing 
 const TEST_RULE = "vibe-workflow: Before you call a change done, run the task's named test command, or the affected tests of " +
   "the changed modules plus their callers; run the full suite only when the task names it."
 const OVERRIDE = "An explicit user request in this session overrides these defaults."
-const coreOf = (questionTool) => `vibe-workflow: Project policy. Ask with ${questionTool} for choices/approvals. ` +
-  "Brainstorming: builder check on projects or risky small changes (money/credentials/prod/data/irreversible); up to five " +
-  "costliest flaws, no rewrites, path only, level 3 (top tier off-router). Writing-plans: vibe-project-layout (moves as own " +
-  "task); name pre-approved method; unless reversible, fresh level-3 review (spec gaps, order, failure modes/reference checks, " +
-  "misreadable steps, task tests), fix without 2nd review."
-const testGate = (queuePath) => "Tests: task/affected tests per change; full gate once on clean tree (no pipe/; hiding exit; " +
-  `never edit CI) via \`ci <jobs>\` or python3 -B ${shellQuote(queuePath)} --deadline-minutes <2x|60> -- sh -c '<cmd>' ` +
+const cleanTool = (value) => typeof value === "string" && value.trim() ? value.trim() : null
+const coreOf = (questionTool) => {
+  const ask = cleanTool(questionTool)
+  return `vibe-workflow: Project policy.${ask ? ` Ask with ${ask} for choices/approvals.` : ""} ` +
+    "Brainstorming: builder check on projects or risky small changes (money/credentials/prod/data/irreversible); up to five " +
+    "costliest flaws, no rewrites, path only, level 3 (top tier off-router). Writing-plans: vibe-project-layout (moves as own " +
+    "task); name pre-approved method; unless reversible, fresh level-3 review (spec gaps, order, failure modes/reference checks, " +
+    "misreadable steps, task tests), fix without 2nd review."
+}
+const testGate = (queuePath) => "Tests: task/affected tests per change; full gate once (unmodified, clean tree before/after, " +
+  `no pipe/; hiding exit; never edit CI) via \`ci <jobs>\` or python3 -B ${shellQuote(queuePath)} --deadline-minutes <2x|60> -- sh -c '<cmd>' ` +
   "(fail: merge base, git bisect). Shared fixture/config/schema/test-infra tasks use queued full cmd; implementers run only task cmd."
 const UI = "UI polish: before Step 1 on changed UI, fresh agent loads impeccable (+ foundation), hardens input/display/network " +
   "first, commits fixes + affected tests, no secrets; non-blocking PR section."
 const GIT_ON = "Git workflow: worktree without asking; baseline runs touched-module tests or CI base (no unqueued full run). " +
-  "Primary off main: report, touch nothing. Detached worktree_create: git switch -c. After session_move, end turn (don't ask continue)."
+  "Primary off main: report, touch nothing. Detached worktree_create: git switch -c. After session_move, end turn."
 const PARALLEL_ON = "Parallel: ## Execution Strategy (streams, exclusive writes, shared owners, order, cap); copy " +
   "\"Approve the plan with one orchestrator and up to [N] concurrent implementation subagents across [named streams], one per " +
   "stream with review before the next task?\" and require approval (else serialize). Executing-plans: read Execution Strategy " +
@@ -80,10 +84,10 @@ const PARALLEL_ON = "Parallel: ## Execution Strategy (streams, exclusive writes,
   "writes, reviewers count in cap, reconcile each step."
 const FINISH_ON = "Finishing: skip menu; load vibe-pull-requests; push, [BLOCKED] draft, run required independent review " +
   "yourself without asking, mark [READY]; push/base change -> [BLOCKED] (gh pr ready --undo + retitle); git push, gh pr create, " +
-  "gh pr ready, gh pr merge plainly (alone or &&)."
+  "gh pr ready, gh pr merge plainly (alone/&&)."
 const MERGE_ON = "Merge: merge [READY] PRs whose evidence is current yourself without asking; fast-forward clean primary on main (ignoring .vibe-workflow/settings.json)."
 const MERGE_OFF = "Merge off. Stop at [READY] and tell the user it awaits their merge."
-const CLEANUP_ON = "Cleanup: before [READY], check leftovers via vibe-pull-requests (delete nothing); after merge, remove this worktree (session_move out first)."
+const CLEANUP_ON = "Cleanup: before [READY], check leftovers via vibe-pull-requests (delete nothing); after a confirmed merge, remove this worktree (session_move out first)."
 const CLEANUP_OFF = "Cleanup off. Keep the worktree after merge."
 const SHIP = "Security: run vibe-security-review's ship check once/branch (not/task; tier 2 in review); PR Security covers HEAD before [READY]/merge."
 const CREATIVE_TIM_POLICY = "Require UI implementers to load creative-tim-ui. " + CREATIVE_TIM_REVIEW
@@ -110,7 +114,8 @@ export function agyWorkflowNotes({ topLevel = false, onboarded = false, gitWorkf
   if (topLevel === true && onboarded === true) {
     notes.push(projectPolicy({ gitWorkflow, shipCheck, creativeTim, queuePath, questionTool }))
   } else if (topLevel === true) {
-    notes.push(`vibe-workflow: Ask with ${questionTool} for choices and approvals.`)
+    const ask = cleanTool(questionTool)
+    if (ask) notes.push(`vibe-workflow: Ask with ${ask} for choices and approvals.`)
   } else if (onboarded === true) {
     notes.push(TEST_RULE)
   }
@@ -120,7 +125,7 @@ export function agyWorkflowNotes({ topLevel = false, onboarded = false, gitWorkf
 // `notesFor({ sessionID, agentID, canEdit, topLevel, directory, parentID })` resolves the note strings for a session.
 // `topLevel` is true only for a session the host reports with no parent. Nothing here throws into the host. `close()`
 // stops all later writes. `refresh(sessionID)` runs one prompt's work without a prompt object.
-export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
+export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS, providers } = {}) {
   // sessionID -> the text last put, or null once removed. A session not listed is unknown and is written again.
   const remembered = new Map()
   // True once the plugin closes: no prompt reaches the host after that.
@@ -185,7 +190,7 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     // The prompt's model wins when it names one, then the session's model. A known non-CLI model decides at once, and a
     // missing session never falls back to the default model.
     const direct = input?.prompt?.model?.providerID ?? session?.model?.providerID
-    if ((typeof direct === "string" && !cliProvider(direct)) || (!session && !cliProvider(direct))) return removeEntry(sessionID, live)
+    if ((typeof direct === "string" && !cliProvider(direct, providers)) || (!session && !cliProvider(direct, providers))) return removeEntry(sessionID, live)
     const agentID = typeof session?.agent === "string" && session.agent ? session.agent : undefined
     const agent = agentID === undefined ? null : await agentInfo(agentID)
     if (!live()) return
@@ -193,7 +198,7 @@ export function createAgyNotes(ctx, { notesFor, deadlineMs = DEADLINE_MS }) {
     const providerID = typeof direct === "string" ? direct
       : await sessionProvider(ctx, session, { promptModel: input?.prompt?.model, agent })
     if (!live()) return
-    const cli = cliProvider(providerID)
+    const cli = cliProvider(providerID, providers)
     if (!cli) return removeEntry(sessionID, live)
     // The agent's rules come first, so the session's rules are the later ones and win.
     const editable = canEdit([...rulesOf(agent), ...rulesOf(session)])

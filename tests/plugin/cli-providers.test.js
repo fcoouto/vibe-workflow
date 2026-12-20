@@ -19,7 +19,8 @@ const FAKE_DESCRIPTOR = Object.freeze({
   noCreativeTimBudget: 4500,
 })
 
-test("CLI_PROVIDERS ships agy-client and lookup helpers fail closed on unknown values", () => {
+test("CLI_PROVIDERS is immutable at runtime and lookup helpers fail closed on unknown values", () => {
+  assert.equal(Object.isFrozen(CLI_PROVIDERS), true)
   const agy = cliProvider("agy-client")
   assert.equal(agy?.providerID, "agy-client")
   assert.equal(agy?.pluginID, "opencode-agy-client")
@@ -35,10 +36,11 @@ test("CLI_PROVIDERS ships agy-client and lookup helpers fail closed on unknown v
   assert.equal(hasCliPlugin(null), false)
 })
 
-test("registering a second CLI provider automatically enables notes, move resume, Title Sync, and endpoint auth", async (t) => {
-  CLI_PROVIDERS.set(FAKE_ID, FAKE_DESCRIPTOR)
-  t.after(() => CLI_PROVIDERS.delete(FAKE_ID))
-  assert.equal(hasCliPlugin([{ id: "opencode-future-cli" }]), true)
+test("a custom CLI provider registry enables notes, move resume, Title Sync (turn-end and live), and endpoint auth", async (t) => {
+  const providers = Object.freeze(Object.assign(Object.create(null), { [FAKE_ID]: FAKE_DESCRIPTOR }))
+  assert.equal(isCliProvider(FAKE_ID), false)
+  assert.equal(isCliProvider(FAKE_ID, providers), true)
+  assert.equal(hasCliPlugin([{ id: "opencode-future-cli" }], providers), true)
 
   // 1. Notes delivery uses the registered provider's questionTool.
   const puts = []
@@ -49,6 +51,7 @@ test("registering a second CLI provider automatically enables notes, move resume
       instructions: { entry: { put: async (arg) => { puts.push(arg) }, remove: async () => {} } },
     },
   }, {
+    providers,
     notesFor: async ({ cli }) => [`tool=${cli.questionTool}`],
   })
   await notes.onPrompt({ sessionID: "ses_1" })
@@ -74,7 +77,7 @@ test("registering a second CLI provider automatically enables notes, move resume
       ],
       synthetic: async (arg) => { synthetic.push(arg) },
     },
-  }, { settleMs: 1, retryMs: 1, started: 100 })
+  }, { providers, settleMs: 1, retryMs: 1, started: 100 })
   t.after(() => move.close())
   move.onEvent({ type: "session.moved", data: { sessionID: "ses_move", location: { directory: dest } } })
   move.onEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_move" } })
@@ -90,6 +93,7 @@ test("registering a second CLI provider automatically enables notes, move resume
     schemas: { select: { type: "object", additionalProperties: false, properties: {} } },
     session: async () => ({ directory: root, providerID: FAKE_ID }),
     handlers: { select: async () => JSON.stringify({ state: "ok" }) },
+    providers,
   })
   assert.ok(ep)
   t.after(() => ep.close())
@@ -104,7 +108,7 @@ test("registering a second CLI provider automatically enables notes, move resume
   assert.equal(res.status, 200)
   assert.deepEqual(await res.json(), { state: "ok" })
 
-  // 4. Title Sync ingests executed=true tools for the registered provider.
+  // 4. Title Sync ingests executed=true tools (turn-end and live shell delivery) for the registered provider.
   const repo = join(root, "repo")
   mkdirSync(join(repo, "docs/superpowers/specs"), { recursive: true })
   const spec = join(repo, "docs/superpowers/specs/2026-12-20-future-cli-design.md")
@@ -119,6 +123,7 @@ test("registering a second CLI provider automatically enables notes, move resume
     },
   }
   const updates = []
+  const stored = new Map()
   const titles = await registerSessionTitles({
     location: { directory: repo, project: { id: "proj_1" } },
     tool: { hook: async () => {} },
@@ -134,8 +139,14 @@ test("registering a second CLI provider automatically enables notes, move resume
       update: async ({ title }) => { updates.push(title) },
       list: async () => [],
     },
-    storage: { get: async () => undefined, set: async () => {}, remove: async () => {}, scan: async () => ({ entries: [] }) },
+    storage: {
+      get: async (k) => stored.get(k),
+      set: async (k, v) => { stored.set(k, v) },
+      remove: async (k) => { stored.delete(k) },
+      scan: async () => ({ entries: [] }),
+    },
   }, {
+    providers,
     settings: { inspect: async () => ({ state: "on", root: repo, source: repo }) },
     gitWorkflow: { inspect: async () => ({ state: "off" }) },
     run: async (_cmd, args) => args.includes("--porcelain=v2") ? "# branch.head feat/x\n" : "",
@@ -144,4 +155,9 @@ test("registering a second CLI provider automatically enables notes, move resume
   pushEvent({ type: "session.execution.succeeded", data: { sessionID: "ses_t" } })
   await new Promise((r) => setTimeout(r, 80))
   assert.equal(updates.at(-1), "⚫︎⚪︎⚪︎⚪︎⚪︎ WAITING · future cli")
+  pushEvent({ type: "session.tool.input.started", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", name: "shell" } })
+  pushEvent({ type: "session.tool.called", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", input: { command: "git push -u origin feat/x" }, executed: true } })
+  pushEvent({ type: "session.tool.success", data: { sessionID: "ses_t", assistantMessageID: "msg_2", id: "call_push", content: [{ type: "text", text: "Command exited with code 0.\n" }], executed: true } })
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(stored.get("session-titles/ses_t")?.task?.remembered, "feat/x")
 })

@@ -125,7 +125,7 @@ function shellResult(part) {
   return text
 }
 
-export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = defaultRun, deadline = 3000, started = serverStart() }) {
+export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = defaultRun, deadline = 3000, started = serverStart(), providers: cliProviders }) {
   const sessions = new Map(), chains = new Map(), checked = new Set(), saved = new Map(), controller = new AbortController()
   const generations = new Map(), parents = new Map(), reals = new Map(), pending = new Map(), shells = new Map()
   const exited = new Set(), deleted = new Set(), endedShellOwners = new WeakMap()
@@ -718,9 +718,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     try {
       if (here === null || typeof ctx.session?.context !== "function" || !await on() || !current(sessionID, admitted)) return
       const cached = providers.get(sessionID)
-      if (cached === null || (typeof cached === "string" && !isCliProvider(cached))) return
+      if (cached === null || (typeof cached === "string" && !isCliProvider(cached, cliProviders))) return
       const info = await read(sessionID)
-      if (!isCliProvider(providers.get(sessionID)) || await owns(info) !== true || !current(sessionID, admitted)) return
+      if (!isCliProvider(providers.get(sessionID), cliProviders) || await owns(info) !== true || !current(sessionID, admitted)) return
       let timer
       const raw = await Promise.race([ctx.session.context({ sessionID }),
         new Promise((done) => { timer = setTimeout(done, deadline) })]).finally(() => clearTimeout(timer))
@@ -738,7 +738,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       }
       for (let i = 0; i < turn.length; i++) {
         const row = turn[i]
-        if (row?.type !== "assistant" || typeof row.id !== "string" || !isCliProvider(row.model?.providerID) ||
+        if (row?.type !== "assistant" || typeof row.id !== "string" || !isCliProvider(row.model?.providerID, cliProviders) ||
             nativeMessages.has(row.id) || seenAgyMessages.has(row.id)) continue
         addBounded(seenAgyMessages, row.id)
         // OpenCode 2.6.3 keeps an assistant row's tool calls in `content`; older rows used `parts`.
@@ -809,9 +809,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const key = `${sessionID}\0${id}`
       if (seenAgyTools.has(key)) return
       const cached = providers.get(sessionID)
-      if (cached === null || (typeof cached === "string" && !isCliProvider(cached))) return
+      if (cached === null || (typeof cached === "string" && !isCliProvider(cached, cliProviders))) return
       const info = await read(sessionID)
-      if (!isCliProvider(providers.get(sessionID)) || await owns(info) !== true || !current(sessionID, admitted)) return
+      if (!isCliProvider(providers.get(sessionID), cliProviders) || await owns(info) !== true || !current(sessionID, admitted)) return
       addBounded(seenAgyTools, key, MAX_TOOLS)
       await recordShell(sessionID, admitted, parsed, ok, created, here)
     } catch {}

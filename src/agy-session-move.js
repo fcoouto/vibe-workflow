@@ -76,7 +76,7 @@ function movePartOf(entries, here, moveTool) {
 
 // One copy's resume logic. A move's resume runs on the destination copy only, once per turn (claimed in `shared`).
 export function createAgySessionMove(ctx, { refreshNotes = async () => {}, started = serverStart(), settleMs = SETTLE_MS,
-  retryMs = RETRY_MS, lookupMs = 2000, ttlMs = 10000, now = Date.now } = {}) {
+  retryMs = RETRY_MS, lookupMs = 2000, ttlMs = 10000, now = Date.now, providers } = {}) {
   const here = canonical(ctx.location?.directory)
   const generations = new Map()
   const timers = new Set()
@@ -128,8 +128,9 @@ export function createAgySessionMove(ctx, { refreshNotes = async () => {}, start
     const [info, raw, providerID] = await read()
     if (!live()) return
     const list = rowsOf(raw)
-    const cli = cliProvider(providerID)
-    if (typeof info?.parentID === "string" || !cli || canonical(info?.location?.directory) !== here
+    const cli = cliProvider(providerID, providers)
+    if (typeof info?.parentID === "string" || !cli || typeof cli.moveTool !== "string" || !cli.moveTool
+      || canonical(info?.location?.directory) !== here
       || info?.outcome === "failed" || info?.outcome === "interrupted" || isRunning(info?.time, started) || !list) return
     const entries = turnOf(list, here, cli.providerID)
     const lastAssistant = entries?.at(-1)?.row
