@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { realpath } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
 import { classify, titleActions } from "./pr-advice.js"
-import { artifact, branchOf, commonDir, defaultRun, deliveryHead, matchesWork, readFacts, readPlanPaths, validProof } from "./session-facts.js"
+import { artifact, branchOf, choosePR, commonDir, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, readFacts, readPlanPaths, validProof } from "./session-facts.js"
+import { addHint, applyPR, combine, needsRead, restoreItems } from "./session-prs.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
 import { sessionProvider } from "./agy-client.js"
@@ -271,7 +272,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   }
   function restore(task) {
     const work = task?.kind === "work"
-    if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 4 ||
+    if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 5 ||
       typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan, task.remembered].every(text) ||
       (!work && !(task.spec || task.plan)) || !(task.seen === undefined || short(task.seen)) ||
       (work && (!isAbsolute(task.top) || !finite(task.bound) || task.cells < 2 ||
@@ -299,7 +300,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     try {
       if (!record || (typeof record.project === "string" ? record.project !== project : record.location !== where)) return
       const entry = { task: restore(record.task), last: typeof record.last === "string" ? record.last : null,
-        silenced: record.silenced === true, diag: diagOf(record.diag) }
+        silenced: record.silenced === true, diag: diagOf(record.diag), items: restoreItems(record.items),
+        shown: Number.isInteger(record.shown) && record.shown >= 1 && record.shown <= 5 ? record.shown : null }
       if (!entry.task && record.task === null && typeof record.creation?.top === "string" && isAbsolute(record.creation.top) &&
           validProof(record.creation.proof) && record.creation.proof.createdNumber)
         entry.creation = { top: record.creation.top, proof: record.creation.proof }
@@ -326,7 +328,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         return
       }
       await storage.set(KEY + sessionID, { location: where, project, at: Date.now(), task: entry.task, last: entry.last,
-        silenced: entry.silenced, diag: entry.diag ?? null, ...(entry.creation && { creation: entry.creation }) })
+        silenced: entry.silenced, diag: entry.diag ?? null, ...(entry.creation && { creation: entry.creation }),
+        ...(entry.items?.length && { items: entry.items, shown: entry.shown ?? null }) })
       if (!live()) return
       saved.set(sessionID, snapshot)
       if (known) return
@@ -433,7 +436,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const task = { kind: "work", top, spec: null, plan: null, cells: 2, fresh: true,
       slug: topic.trim() && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
       bound: Date.now(), ...(stable && { resetFrom: title }) }
-    return { task, last: null, silenced: false, diag: null }
+    return { task, last: null, silenced: false, diag: null, items: [], shown: null }
   }
 
   async function acceptWork(id, top, paths, admitted, final = false) {
@@ -455,6 +458,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!matchesWork(facts, paths) || !current(id, admitted) || attempts.get(id) !== attempt) return
     const branch = facts.branch === facts.base.replace(/^origin\//, "") ? null : facts.branch
     const entry = workEntry(top, info, branch)
+    entry.items = sessions.get(id)?.items ?? []
     const carried = sessions.get(id)?.creation
     const proof = attempt.proof ?? (carried?.top === top ? carried.proof : null)
     if (proof?.branch === branch) entry.task.proof = proof
@@ -495,7 +499,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const task = { top, spec: found.kind === "spec" ? file : null, plan: found.kind === "plan" ? file : null,
         remembered: null, cells: 1, slug: found.slug, fresh: true, seen: null, bound: Date.now(),
         ...(reused && { resetFrom: title }) }
-      entry = { task, last: null, silenced: false, diag: null }
+      // Followed PRs outlive the task that delivered them; hints that never matched a PR leave with it.
+      entry = { task, last: null, silenced: false, diag: null, items: (entry?.items ?? []).filter(item => item.cells > 0), shown: null }
       if (held) taskRevisions.set(entry, ++taskRevision)
       // The old title is still this plugin's meter, so OpenCode's own first-turn title cannot race an early write.
       // Without a known previous task, only a finished meter qualifies: a live one may be a task whose record was lost.
@@ -518,7 +523,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === task
     if (await owns(info) !== true || !live() || !task.fresh || sentTitles.has(task) ||
         (info.title ?? "") !== task.resetFrom) return
-    const next = compose(task.slug, task.cells, pending.get(sessionID)?.size > 0)
+    const next = compose(task.slug, shownCells(entry), pending.get(sessionID)?.size > 0)
     if (next !== info.title && !await updateTitle(sessionID, entry, next, task.cells, admitted)) return
     if (!live()) return
     sentTitles.delete(task)
@@ -625,7 +630,8 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (info.parentID || await owns(info) !== true || !current(root, admitted)) return
       await load(root, admitted, info)
       const task = sessions.get(root)?.task
-      if (!evidence.path && (task?.top && task.top !== top || task && task.kind !== "work")) return
+      if (!evidence.path && !evidence.action && (task?.top && task.top !== top || task && task.kind !== "work")) return
+      if (evidence.action && task?.top && task.top !== top) return
       if (evidence.paths && task) return
       if (top !== here && !await sameRepository(here, top)) return
       if (origin !== here && origin !== top && !await sameRepository(here, origin)) return
@@ -680,16 +686,73 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (action.kind === "pr_merge" && action.number) proof.mergedNumber = action.number
     if (action.created?.repo === repo) proof.createdNumber = action.created.number
     if (!validProof(proof)) return
+    const hinted = entry ? withHint(entry, { repo, branch, top, oid, bound: target?.bound, action }) : null
     if (!task) {
       if (batch) batch.proof = proof
-      if (!proof.createdNumber) return
-      const pending = { creation: { top, proof }, task: null, silenced: false, last: null, diag: null }
+      if (!proof.createdNumber) {
+        if (entry?.creation && hinted) { entry.items = hinted; await save(id, entry, admitted) }
+        return
+      }
+      const pending = { creation: { top, proof }, task: null, silenced: false, last: null, diag: null, items: entry?.items ?? [], shown: null }
       keep(id, pending)
       return save(id, pending, admitted)
     }
-    Object.assign(task, { remembered: branch, proof })
+    if (task.kind === "work") Object.assign(task, { remembered: branch, proof })
+    if (hinted) entry.items = hinted
     await save(id, entry, admitted)
   }
+
+  // A delivery that succeeded marks its branch for the next turn-end read. A PR URL this session's `gh pr create`
+  // printed for the same repository pins the item at once. Null when the list is full of open PRs.
+  function withHint(entry, { repo, branch, top, oid, bound, action }) {
+    const pushed = action.kind === "push" && !action.remote && (!action.dest || action.dest === branch)
+    const result = addHint(entry.items ?? [], { repo, branch, top, oid, at: Date.now(), bound: finite(bound) ? bound : null, pushed })
+    if (result.refused) { entry.diag = withError(entry.diag, "cap"); return null }
+    const created = action.created?.repo === repo ? action.created.number : null
+    return created ? result.items.map(item => item.repo === repo && item.branch === branch && item.number === null
+      ? { ...item, number: created } : item) : result.items
+  }
+
+  const withError = (diag, code) => diag ? { ...diag, errors: [...diag.errors, { step: "pr", code }].slice(-5) } : diag
+
+  // One GitHub read per repository for the items that need one. A failed read changes nothing; the next turn end retries.
+  async function refreshItems(items, { project = null, state, worktree_cleanup }, fallback) {
+    const cleanupOn = state === "on" && worktree_cleanup === true
+    const exists = new Map()
+    for (const item of items) {
+      if (!exists.has(item.top)) exists.set(item.top, await stat(item.top).then(info => info.isDirectory(), () => false))
+    }
+    const next = [...items], errors = []
+    let joined = false
+    for (const repo of new Set(items.filter(needsRead).map(item => item.repo))) {
+      const due = next.map((item, index) => [item, index]).filter(([item]) => item.repo === repo && needsRead(item)).slice(0, 8)
+      const cwd = due.map(([item]) => item.top).find(top => exists.get(top)) ?? project ?? fallback
+      let found
+      try {
+        found = await lookupPRs({ repo, run, cwd, branches: due.filter(([item]) => item.number === null).map(([item]) => item.branch),
+          numbers: due.filter(([item]) => item.number !== null).map(([item]) => item.number) })
+      } catch { errors.push("lookup"); continue }
+      for (const [item, index] of due) {
+        let pr
+        if (item.number !== null) pr = pinnedPR(found.byNumber.get(item.number), item)
+        else {
+          const head = exists.get(item.top)
+            ? await run("git", ["rev-parse", "HEAD"], { cwd: item.top, timeout: 2000 }).then(out => out.trim(), () => null) : null
+          const oids = head && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? [...item.oids, head] : item.oids
+          const chosen = choosePR(found.byBranch.get(item.branch), { ...item, oids })
+          pr = chosen.pr
+          if (chosen.reason) errors.push(chosen.reason)
+        }
+        const updated = applyPR(item, pr, { gone: !exists.get(item.top), primary: item.top === project, cleanupOn })
+        if (item.cells === 0 && updated.cells > 0) joined = true
+        next[index] = updated
+      }
+    }
+    return { items: next, joined, errors }
+  }
+
+  // The meter the title shows: the combined value while PRs are followed, otherwise the task's own.
+  const shownCells = (entry) => (entry.items ?? []).some(item => item.cells > 0) && entry.shown ? entry.shown : entry.task?.cells ?? 1
 
   // At a push, PR create or PR merge the checkout still has its branch; after cleanup only this record can find the PR.
   async function record(sessionID, admitted, action, legacy) {
@@ -700,11 +763,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     await load(sessionID, admitted, info)
     const entry = sessions.get(sessionID), task = entry?.task
     if (!current(sessionID, admitted) || entry?.silenced) return
-    if (!task || task.kind === "work") {
-      if (action) return forward(sessionID, action.cwd, { action }, admitted)
-      return
-    }
-    if (!legacy) return
+    // Every delivery is a hint for the followed PRs, whatever the task kind.
+    if (action) await forward(sessionID, action.cwd, { action }, admitted)
+    if (!task || task.kind === "work" || !legacy) return
     const branch = await branchOf({ top: task.top, run })
     if (!branch || task.remembered === branch || !current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     task.remembered = branch
@@ -924,10 +985,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
         (whileRunning && !running(info.time)) || !still()) return
     const title = info.title ?? ""
     reconcileTitle(entry, title)
-    if (task.cells === 5) { await retire(sessionID, entry, admitted); return }
+    if (shownCells(entry) === 5) { await retire(sessionID, entry, admitted); return }
     if (task.fresh) return
     if (!PREFIX.test(title)) { entry.silenced = true; await save(sessionID, entry, admitted); return }
-    const next = compose(strip(title) || task.slug, task.cells, waiting)
+    const next = compose(strip(title) || task.slug, shownCells(entry), waiting)
     if (next !== title && !await updateTitle(sessionID, entry, next, task.cells, admitted)) return
     if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     sentTitles.delete(task)
@@ -1157,11 +1218,15 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const declared = planVersion(task) === version && state.declared ? [...state.declared] : []
       const cells = cellsFor({ ...facts, declared })
       if (cells <= task.cells) return
-      const next = compose(strip(title) || task.slug, cells, prefix.endsWith("WAITING · "))
+      const followed = (entry.items ?? []).some(item => item.cells > 0)
+      const shown = followed ? Math.max(shownCells(entry), combine({ cells, branch: task.remembered ?? task.seen ?? null,
+        counted: entry.counted ?? true }, entry.items)) : cells
+      const next = compose(strip(title) || task.slug, shown, prefix.endsWith("WAITING · "))
       if (next !== title && !await updateTitle(sessionID, entry, next, cells, admitted)) return
       if (!live()) return
       sentTitles.delete(task)
       task.cells = cells
+      if (followed) entry.shown = shown
       entry.last = next
       await save(sessionID, entry, admitted)
     }, admitted).then(() => {
@@ -1243,13 +1308,18 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       if (now.children || now.self) return
     }
     const state = progress.get(task), version = planVersion(task)
-    let diag = entry.diag, facts, proof
+    let diag = entry.diag, facts, proof, workflow = null, joined = false
     const updates = {}
-    if (ended && (task?.kind !== "work" || task.plan || task.proof)) {
-      const { state, project = null, worktree_cleanup } = await gitWorkflow.inspect()
+    const items = () => entry.items ?? []
+    if (ended && (task?.kind !== "work" || task.plan || task.proof || items().some(needsRead))) {
+      workflow = await gitWorkflow.inspect()
+      const { state, project = null, worktree_cleanup } = workflow
       const target = task ?? entry.creation
+      // A followed PR on this checkout is read through the items below, so the older lookup would only repeat it.
+      const local = Boolean(task) && items().some(item => item.top === target.top && (item.number !== null || item.pending))
       facts = await readFacts({ top: target.top, plan: target.plan, remembered: target.remembered, seen: target.seen,
-        bound: target.bound, fallback: project ?? target.top, proof: task && task.kind !== "work" ? undefined : target.proof ?? null, run })
+        bound: target.bound, fallback: project ?? target.top, proof: task && task.kind !== "work" ? undefined : target.proof ?? null,
+        localOnly: local, run })
       if (!task) {
         if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry) return
         if (!facts.pr) {
@@ -1281,6 +1351,14 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const pr = facts.pr && { state: facts.pr.state, title: typeof facts.pr.title === "string" ? facts.pr.title : "" }
       proof = { ...facts, pr, cleanupOn: state === "on" && worktree_cleanup === true, primary: task.top === project }
     }
+    if (ended && items().some(needsRead)) {
+      workflow ??= await gitWorkflow.inspect()
+      const result = await refreshItems(items(), workflow, (task ?? entry.creation)?.top ?? null)
+      if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry) return
+      entry.items = result.items
+      joined = result.joined
+      for (const code of result.errors) diag = withError(diag, code)
+    }
     const busy = ended ? await activity(sessionID, { ended: fromChild, withSelf: Boolean(fromChild) }) : null
     const info = await read(sessionID)
     if ((fromChild && busy.self) || await owns(info) !== true || !current(sessionID, admitted) ||
@@ -1289,7 +1367,15 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     reconcileTitle(entry, title)
     if (!ended && task.fresh) return
     const samePlan = planVersion(task) === version
-    const cells = proof ? Math.max(task.cells, cellsFor({ ...proof, declared: samePlan ? proof.declared : [] })) : task.cells
+    const own = proof ? Math.max(task.cells, cellsFor({ ...proof, declared: samePlan ? proof.declared : [] })) : task.cells
+    // One meter for every PR this session follows. The task's own checkout stops counting once a PR is followed
+    // elsewhere and the checkout holds no code of its own (planning in the primary checkout, or docs only).
+    const branch = facts?.branch ?? task.remembered ?? task.seen ?? task.proof?.branch ?? null
+    const followed = items().filter(item => item.cells > 0)
+    if (facts) entry.counted = !(followed.length && !followed.some(item => item.branch === branch) &&
+      (task.top === (workflow?.project ?? null) || !facts.changed.some(path => !path.startsWith("docs/"))))
+    const combined = combine({ cells: own, branch, counted: entry.counted ?? true }, items())
+    const cells = followed.length ? (joined ? combined : Math.max(entry.shown ?? own, combined)) : own
     const reset = task.fresh && typeof task.resetFrom === "string"
     const renamed = reset && title !== task.resetFrom && !firstMeterOf(task, title)
     if (renamed || (entry.last !== null && !PREFIX.test(title))) {
@@ -1313,15 +1399,16 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const waiting = pending.get(sessionID)?.size > 0 ||
       (ended && !busy.children && !hasShell(sessionID) && !activeShellGrace(sessionID))
     const next = compose(topic, cells, cells < 5 && waiting)
-    if (next !== title && !await updateTitle(sessionID, entry, next, cells, admitted)) return
+    if (next !== title && !await updateTitle(sessionID, entry, next, own, admitted)) return
     if (!current(sessionID, admitted) || sessions.get(sessionID) !== entry || entry.task !== task) return
     sentTitles.delete(task)
     if (cells === 5) { await retire(sessionID, entry, admitted); return }
-    Object.assign(task, updates, { cells, fresh: false })
+    Object.assign(task, updates, { cells: own, fresh: false })
+    entry.shown = followed.length ? cells : null
     entry.diag = diag
     delete task.resetFrom
     entry.last = next
-    if (facts && cells < 4 && progress.get(task) === state && samePlan && planVersion(task) === version) {
+    if (facts && own < 4 && progress.get(task) === state && samePlan && planVersion(task) === version) {
       const nextState = state ?? progressState(task)
       rememberLocal(nextState, facts)
       progress.set(task, nextState)

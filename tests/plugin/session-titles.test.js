@@ -54,6 +54,26 @@ const gitStatus = (facts, args) => {
   return [`# branch.oid ${facts.oid ?? "a".repeat(40)}`, `# branch.head ${facts.branch ?? "(detached)"}`, ...(facts.upstream ? [`# branch.upstream origin/${facts.branch}`] : []), ""].join(sep)
 }
 
+// `gh api graphql` as Title Sync sends it: branches as `-f hN=<branch>`, pinned numbers as `-F nN=<number>`. Answers
+// come from `facts.graph` ({ branches, numbers }) or, without it, from the older `facts.prs` and `facts.byNumber`.
+function graphAnswer(facts, args, options, calls) {
+  calls.graph.push({ args, cwd: options?.cwd })
+  if (facts.graphFail) throw Error("graph")
+  const repository = {}
+  const synthesized = (branch) => (facts.prs[branch] ?? []).map((pr, i) => ({ number: i + 1, url: `https://github.com/org/repo/pull/${i + 1}`,
+    headRefName: branch, headRefOid: facts.oid ?? "a".repeat(40), isCrossRepository: false, createdAt: new Date().toISOString(), ...pr,
+    title: pr.title ?? "" }))
+  for (let i = 0; i < args.length; i++) {
+    const match = /^([hn])(\d+)=(.*)$/s.exec(args[i + 1] ?? "")
+    if (!["-f", "-F"].includes(args[i]) || !match) continue
+    const [, kind, index, value] = match
+    if (kind === "h") repository[`b${index}`] = { nodes: facts.graph ? facts.graph.branches?.[value] ?? [] : synthesized(value) }
+    else repository[`p${index}`] = facts.graph?.numbers?.[value] ?? facts.byNumber?.[value] ?? null
+    i++
+  }
+  return JSON.stringify({ data: { repository } })
+}
+
 function pushable(signal) {
   const queue = [], waiters = []
   signal.addEventListener("abort", () => { for (const wake of waiters.splice(0)) wake({ done: true }) })
@@ -89,7 +109,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     t.after(() => rmSync(made, { recursive: true, force: true }))
   }
   directory ??= root
-  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], list: 0, context: [] }
+  const titles = new Map(), calls = { get: [], update: [], run: [], hook: [], status: [], gh: [], graph: [], list: 0, context: [] }
   const facts = { branch: "feat/x", upstream: true, changed: [], prs: {}, fail: false, gate: null,
     active: [], finished: [], stale: [], silent: [], busyOnly: [], busyAgo: {}, longBusy: [], busyAt: {}, many: 0, parents: {}, listFail: false, listArray: false, listRaw: undefined, listHang: false, models: {}, rows: {} }
   const preference = { state }
@@ -161,6 +181,7 @@ async function host(t, { state = "on", cleanup = false, events = true, directory
     if (facts.fail) throw Error("run")
     if (command === "gh") {
       await facts.gate
+      if (args[0] === "api") return graphAnswer(facts, args, options, calls)
       if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
       return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
     }
@@ -210,7 +231,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
   const sessionOf = (id) => table.get(id) ?? { location: dirs[folders[0]] }
   const copies = {}
   for (const name of folders) {
-    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0 }, hooks = []
+    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0, graph: [] }, hooks = []
     let stream
     const ctx = {
       location: { directory: dirs[name], project: { id: projects[name] ?? project } },
@@ -253,6 +274,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       if (command === "gh") {
         calls.gh++
         await facts.gate
+        if (args[0] === "api") return graphAnswer(facts, args, { cwd }, calls)
         if (args[1] === "view") return JSON.stringify(facts.byNumber?.[args[2]])
         return JSON.stringify(facts.prs[args[args.indexOf("--head") + 1]] ?? [])
       }
@@ -2498,7 +2520,8 @@ test("work pin survives upgrade and restart; manual removal wins over delivery",
   await editWork(h)
   await h.shell("git push origin HEAD", "ses_1", success)
   await h.write(PLAN)
-  h.facts.prs["feat/x"] = [{ ...pull, state: "MERGED" }]
+  // An older merged PR on the branch whose head this session never saw is not this work's PR.
+  h.facts.prs["feat/x"] = [{ ...pull, state: "MERGED", headRefOid: "c".repeat(40) }]
   await h.end()
   assert.equal(h.storage.data.get(KEY).task.cells, 2)
   h.facts.prs["feat/x"] = [pull]
@@ -3419,4 +3442,199 @@ test("a malformed live tool command that throws in parsing does not kill the eve
   await emitAgyTool(h.push, { id: "call_ok", messageID: "msg_2", name: "shell", input: { command: CREATE },
     content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
   assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
+})
+
+// Outcome-verified PRs: hints at delivery, one GitHub read per repository at turn end, one combined meter.
+const B40 = "b".repeat(40)
+const afterBound = () => new Date(Date.now() + 60 * 1000).toISOString()
+const prY = (extra = {}) => ({ ...pull, number: 8, headRefName: "feat/y", url: "https://github.com/org/repo/pull/8", createdAt: afterBound(), ...extra })
+const stored = (h) => h.storage.data.get(KEY)
+const pair = (args, flag, value) => args.some((arg, i) => arg === flag && args[i + 1] === value)
+const separate = (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "session-titles-primary-")))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+async function pushOther(h, branch = "feat/y") {
+  h.facts.branch = branch
+  await h.shell(`git push origin ${branch}`, "ses_1", success)
+  h.facts.branch = "feat/x"
+}
+
+test("the #517 sequence reaches five cells with one item", async t => {
+  const primary = separate(t)
+  const h = await host(t, { cleanup: true, project: primary })
+  await h.write(SPEC)
+  await h.shell("gh pr create --repo org/repo --draft", "ses_1", created(pull.url))
+  h.facts.oid = B40
+  await h.shell(`git push --force-with-lease=feat/x:${"a".repeat(40)} origin feat/x`, "ses_1", success)
+  await h.shell("gh pr merge 7 --repo org/repo --merge", "ses_1", success)
+  assert.equal(stored(h).items.length, 1)
+  h.facts.graph = { numbers: { 7: { ...pull, state: "MERGED", headRefOid: B40 } } }
+  rmSync(h.root, { recursive: true, force: true })
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(h.calls.graph.length, 1)
+  assert.equal(h.calls.graph[0].cwd, primary)
+})
+
+test("a delivery from a non-GitHub checkout saves no hint", async t => {
+  const h = await host(t)
+  h.facts.remote = "https://gitlab.com/org/repo.git\n"
+  await h.write(SPEC)
+  await h.shell("git push origin feat/x", "ses_1", success)
+  await h.end()
+  assert.equal(h.calls.graph.length, 0)
+  assert.deepEqual(stored(h).items ?? [], [])
+})
+
+test("reads happen only when needed", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  await h.end()
+  assert.equal(h.calls.graph.length, 0, "no hint, no item: no read")
+  h.facts.graph = { branches: { "feat/x": [] } }
+  await h.shell("git push origin feat/x", "ses_1", success)
+  await h.end()
+  assert.equal(h.calls.graph.length, 1, "a new hint is read once")
+  await h.end()
+  assert.equal(h.calls.graph.length, 1, "an unmatched hint is not read again without a new hint")
+  h.facts.graph.numbers = { 7: pull }
+  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
+  await h.end()
+  assert.equal(h.calls.graph.length, 2)
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+  await h.end()
+  assert.equal(h.calls.graph.length, 3, "an open followed PR is read at each turn end")
+  assert.ok(pair(h.calls.graph[2].args, "-F", "n0=7"))
+  assert.ok(!h.calls.graph[2].args.some(arg => arg.startsWith("h0=")))
+})
+
+test("a failed graph read changes nothing and retries next turn", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graphFail = true
+  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.ok(stored(h).diag.errors.some(error => error.step === "pr"))
+  assert.equal(stored(h).items[0].cells, 0)
+  h.facts.graphFail = false
+  h.facts.graph = { numbers: { 7: pull } }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("ambiguous matches follow nothing", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: afterBound() },
+    { ...pull, number: 9, url: "https://github.com/org/repo/pull/9", createdAt: afterBound() }] } }
+  await h.shell("git push origin feat/x", "ses_1", success)
+  await h.end()
+  assert.equal(stored(h).items[0].number, null)
+  assert.ok(stored(h).diag.errors.some(error => error.step === "pr" && error.code === "ambiguous"))
+})
+
+test("close and reopen", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { numbers: { 7: pull } }
+  await h.shell("gh pr create --draft", "ses_1", created(pull.url))
+  await h.end()
+  assert.equal(stored(h).items[0].number, 7)
+  h.facts.graph = { numbers: { 7: { ...pull, state: "CLOSED" } } }
+  await h.end()
+  assert.equal(stored(h).items[0].number, null)
+  h.facts.graph = { branches: { "feat/x": [{ ...pull, createdAt: afterBound() }] } }
+  await h.shell("git push origin feat/x", "ses_1", success)
+  await h.end()
+  assert.equal(stored(h).items[0].number, 7)
+})
+
+test("repeated turns never inflate the meter", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["src/a.js"]
+  h.facts.graph = { branches: { "feat/y": [prY()] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  for (let turn = 0; turn < 3; turn++) await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  h.facts.changed = ["src/a.js", "src/b.js"]
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+})
+
+test("planning in the primary checkout drops out once a PR is followed", async t => {
+  const h = await host(t)
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/y": [prY()] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+  h.facts.graph = { numbers: { 8: prY({ state: "MERGED" }) } }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 5, false))
+  assert.equal(h.storage.data.has(KEY), false)
+})
+
+test("a docs-only worktree drops out once a PR is followed", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["docs/a.md"]
+  h.facts.graph = { branches: { "feat/y": [prY()] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+})
+
+test("a task worktree with code changes keeps the meter below 5", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["src/a.js"]
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+})
+
+test("titles between turn ends show the combined meter", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.changed = ["src/a.js"]
+  h.facts.graph = { branches: { "feat/y": [prY()] } }
+  await pushOther(h)
+  await h.end()
+  await h.start()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, false))
+})
+
+test("a new spec keeps followed PRs and drops unfollowed hints", async t => {
+  const h = await host(t, { project: separate(t) })
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/y": [prY()], "feat/z": [] } }
+  await pushOther(h)
+  await pushOther(h, "feat/z")
+  await h.end()
+  await h.write(OTHER)
+  assert.deepEqual(stored(h).items.map(item => item.branch), ["feat/y"])
+})
+
+test("mid-turn plan progress shows the combined meter", async t => {
+  const h = await host(t, { project: separate(t) })
+  mkdirSync(join(h.root, "docs/superpowers/plans"), { recursive: true })
+  writeFileSync(join(h.root, PLAN), "**Files:**\n- Modify: `a.js`, `b.js`, `c.js`, `d.js`\n")
+  h.facts.changed = ["x.js"]
+  await h.write(PLAN)
+  h.facts.graph = { branches: { "feat/y": [prY({ state: "MERGED" })] } }
+  await pushOther(h)
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 3, true))
+  await h.start()
+  h.facts.changed = ["x.js", "a.js", "b.js"]
+  await editWork(h, "a.js", "m2")
+  await editWork(h, "b.js", "m3")
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, false))
 })
