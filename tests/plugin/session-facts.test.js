@@ -406,6 +406,8 @@ test("choosePR prefers the PR this work made", () => {
   assert.deepEqual(choosePR([fresh, node()], opts), { pr: null, reason: "ambiguous" })
   const misses = Array.from({ length: 10 }, (_, i) => node({ number: 20 + i, url: `https://github.com/org/repo/pull/${20 + i}`, headRefOid: B }))
   assert.deepEqual(choosePR(misses, opts), { pr: null, reason: "ambiguous" })
+  assert.deepEqual(choosePR([fresh, ...misses.slice(0, 9)], opts), { pr: null, reason: "ambiguous" }, "a full page may hide a second match")
+  assert.equal(choosePR([fresh, ...misses.slice(0, 8)], opts).pr.number, 8)
   assert.deepEqual(choosePR(undefined, opts), { pr: null, reason: "none" })
 })
 

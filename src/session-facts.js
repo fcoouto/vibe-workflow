@@ -161,7 +161,7 @@ export function choosePR(prs, { repo, branch, oids = [], pushed = [], bound = nu
   const matches = list.filter(pr => sameRepoPR(pr, repo, branch) && OID.test(pr.headRefOid ?? "") &&
     (oids.includes(pr.headRefOid) || pushed.includes(pr.headRefOid)) &&
     (pushed.includes(pr.headRefOid) || (typeof bound === "number" && Date.parse(pr.createdAt) >= bound)))
-  if (matches.length === 1) return { pr: summary(matches[0]), reason: null }
+  if (matches.length === 1 && list.length < BRANCH_LIMIT) return { pr: summary(matches[0]), reason: null }
   return { pr: null, reason: matches.length > 1 || list.length >= BRANCH_LIMIT ? "ambiguous" : "none" }
 }
 

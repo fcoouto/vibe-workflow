@@ -3872,3 +3872,15 @@ test("closing the last followed PR does not lower the meter", async t => {
   await next.end()
   assert.equal(next.titles.get("ses_1"), compose("Fix login flow", 3, true))
 })
+
+test("a followed checkout outside the project's repository is never read", async t => {
+  const h = await host(t, { project: separate(t) })
+  h.facts.common = { [h.root]: "/elsewhere/.git" }
+  await h.write(SPEC)
+  h.facts.graph = { branches: { "feat/x": [pull] } }
+  await h.shell("gh pr ready", "ses_1", success)
+  h.calls.run.length = 0
+  await h.end()
+  assert.ok(!h.calls.run.some(call => call[0] === "git" && call[1] === "remote"), "no repository reads in a foreign checkout")
+  assert.ok(h.calls.graph.every(call => call.cwd !== h.root))
+})

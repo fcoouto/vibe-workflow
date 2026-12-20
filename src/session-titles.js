@@ -738,20 +738,24 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   // One GitHub read per repository for the items that need one. A failed read changes nothing; the next turn end retries.
   async function refreshItems(items, { project = null, state, worktree_cleanup }, fallback) {
     const cleanupOn = state === "on" && worktree_cleanup === true
-    // Only a missing folder counts as cleaned up; any other failure is unknown and never finishes an item.
+    // Only a missing folder counts as cleaned up; any other failure is unknown and never finishes an item. A stored
+    // folder is used as a working directory only while it is a checkout of the project's own repository, so a record
+    // can never point git or gh at another repository's configuration.
     const exists = new Map(), gone = new Map()
+    const home = project ?? fallback, homeDir = home ? await commonDir({ top: home, run }) : null
     for (const item of items) {
       if (exists.has(item.top)) continue
       const where = await stat(item.top).then(info => ({ exists: info.isDirectory(), gone: false }),
         error => ({ exists: false, gone: error?.code === "ENOENT" }))
-      exists.set(item.top, where.exists)
+      const dir = where.exists && item.top !== home ? await commonDir({ top: item.top, run }) : homeDir
+      exists.set(item.top, where.exists && dir === homeDir)
       gone.set(item.top, where.gone)
     }
     const next = [...items], errors = []
     let joined = false
     for (const repo of new Set(items.filter(needsRead).map(item => item.repo))) {
       const due = next.map((item, index) => [item, index]).filter(([item]) => item.repo === repo && needsRead(item)).slice(0, 8)
-      const cwd = due.map(([item]) => item.top).find(top => exists.get(top)) ?? project ?? fallback
+      const cwd = home ?? due.map(([item]) => item.top).find(top => exists.get(top))
       let found
       try {
         found = await lookupPRs({ repo, run, cwd, branches: due.filter(([item]) => item.number === null).map(([item]) => item.branch),

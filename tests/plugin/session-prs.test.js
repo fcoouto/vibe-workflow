@@ -19,6 +19,14 @@ test("restoreItems keeps only valid items", () => {
   assert.deepEqual(restoreItems([item({ title: "first" }), item({ title: "second" })]), [item({ title: "first" })])
   const ten = Array.from({ length: 10 }, (_, i) => item({ branch: `b${i}` }))
   assert.equal(restoreItems(ten).length, 8)
+  assert.deepEqual(restoreItems([item({ top: "/" + "x".repeat(4096) }), item({ repo: `o/${"r".repeat(200)}` })]), [])
+  let reads = 0
+  const huge = new Proxy(Array.from({ length: 10000 }, (_, i) => item({ branch: `b${i}` })), { get(target, key) {
+    if (/^\d+$/.test(String(key))) reads++
+    return Reflect.get(target, key)
+  } })
+  assert.equal(restoreItems(huge).length, 8)
+  assert.ok(reads <= 64, `read ${reads} entries`)
   assert.deepEqual(restoreItems("nope"), [])
   assert.deepEqual(restoreItems(undefined), [])
 })

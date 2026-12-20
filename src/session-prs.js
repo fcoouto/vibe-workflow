@@ -18,8 +18,8 @@ const newest = (list, oid) => [...list.filter(each => each !== oid), oid].slice(
 function valid(item) {
   if (!item || typeof item !== "object") return false
   const { repo, branch, top, bound, number, state, title, cells, final, pending } = item
-  return typeof repo === "string" && REPO.test(repo) && typeof branch === "string" && BRANCH.test(branch) &&
-    typeof top === "string" && isAbsolute(top) && (bound === null || finite(bound)) && oids(item.oids) && oids(item.pushed) &&
+  return typeof repo === "string" && repo.length <= 200 && REPO.test(repo) && typeof branch === "string" && BRANCH.test(branch) &&
+    typeof top === "string" && top.length <= 4096 && isAbsolute(top) && (bound === null || finite(bound)) && oids(item.oids) && oids(item.pushed) &&
     (number === null || positive(number)) && STATES.includes(state) && typeof title === "string" && title.length <= 200 &&
     typeof final === "boolean" && typeof pending === "boolean" && final === (cells === 5) &&
     (cells === 0 ? number === null && (state === null || state === "CLOSED")
@@ -31,7 +31,8 @@ function valid(item) {
 export function restoreItems(value) {
   if (!Array.isArray(value)) return []
   const seen = new Set(), items = []
-  for (const raw of value) {
+  // A stored list is never read past a small multiple of the cap, whatever its length.
+  for (const raw of value.slice(0, MAX_ITEMS * 8)) {
     if (items.length >= MAX_ITEMS || !valid(raw) || seen.has(keyOf(raw))) continue
     seen.add(keyOf(raw))
     const { repo, branch, top, bound, number, state, title, cells, final, pending } = raw
