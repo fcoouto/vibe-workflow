@@ -3320,20 +3320,68 @@ test("live AGY tool events ignore native executed=false calls, failed calls, and
     content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), executed: false })
   await emitAgyTool(h.push, { id: "call_fail", messageID: "msg_2", name: "shell", input: { command: CREATE },
     content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), failed: true })
+  await emitAgyTool(h.push, { id: "x".repeat(129), messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
   assert.equal(h.storage.data.get(KEY).task.proof, undefined)
-  // Non-AGY session ignores even executed: true tool events.
+  // Non-AGY session ignores executed: false without reading the session, and ignores executed: true shell deliveries.
   const other = await host(t)
   other.facts.models = { ses_1: "claude-agent" }
-  await emitAgyTool(other.push, { id: "call_x", messageID: "msg_1", name: "write", input: { path: SPEC } })
+  let gets = 0
+  const rawGet = other.ctx.session.get
+  other.ctx.session.get = async (input) => { gets++; return rawGet(input) }
+  await emitAgyTool(other.push, { id: "call_n", messageID: "msg_1", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`), executed: false })
+  assert.equal(gets, 0)
+  await emitAgyTool(other.push, { id: "call_x", messageID: "msg_1", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
   assert.equal(other.storage.data.has(KEY), false)
-  // Live AGY spec write binds before turn end and is skipped when turn-end context repeats the same call id.
-  const live = await host(t)
-  live.facts.models = { ses_1: AGY }
-  await emitAgyTool(live.push, { id: "call_spec", messageID: "msg_1", name: "write", input: { path: SPEC } })
-  assert.equal(live.storage.data.get(KEY).task.spec, join(live.root, SPEC))
-  const writesBefore = live.storage.calls.set
-  live.facts.rows = { ses_1: [user, agyRow("msg_1", [{ id: "call_spec", ...agyTool("write", { path: SPEC }) }])] }
-  await live.end()
-  assert.equal(live.titles.get("ses_1"), compose("Fix login flow", 1, true))
-  assert.equal(live.storage.calls.set, writesBefore + 1)
+  // Live AGY shell delivery records proof before turn end and is skipped when turn-end context repeats the same call id.
+  h.facts.byNumber = { 42: pr42("OPEN") }
+  await emitAgyTool(h.push, { id: "call_create", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
+  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
+  const writesBefore = h.storage.calls.set
+  h.facts.rows.ses_1 = [...h.facts.rows.ses_1, user, agyRow("msg_2", [
+    { id: "call_create", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
+  ])]
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 4, true))
+  assert.equal(h.storage.calls.set, writesBefore + 1)
+})
+
+test("live AGY write and edit events preserve spec-first binding and turn-end edit batching", async (t) => {
+  // Edit fires before spec write in the same turn: spec-first semantics must still bind a 1-cell spec task.
+  const specFirst = await host(t)
+  specFirst.facts.models = { ses_1: AGY }
+  mkdirSync(join(specFirst.root, "src"))
+  writeFileSync(join(specFirst.root, "src/a.js"), "")
+  specFirst.facts.changed = ["src/a.js"]
+  await specFirst.start()
+  await emitAgyTool(specFirst.push, { id: "call_e", messageID: "msg_1", name: "edit", input: { path: "src/a.js" } })
+  await emitAgyTool(specFirst.push, { id: "call_s", messageID: "msg_1", name: "write", input: { path: SPEC } })
+  specFirst.facts.rows = { ses_1: [user, agyRow("msg_1", [
+    { id: "call_e", ...agyTool("edit", { path: "src/a.js" }) },
+    { id: "call_s", ...agyTool("write", { path: SPEC }) },
+  ])] }
+  await specFirst.end()
+  assert.equal(specFirst.storage.data.get(KEY).task.spec, join(specFirst.root, SPEC))
+  assert.equal(specFirst.storage.data.get(KEY).task.kind, undefined)
+  assert.equal(specFirst.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  // First edit is not yet visible in Git when its event fires, then becomes visible before turn end.
+  const delayed = await host(t)
+  delayed.facts.models = { ses_1: AGY }
+  mkdirSync(join(delayed.root, "src"))
+  writeFileSync(join(delayed.root, "src/a.js"), "")
+  writeFileSync(join(delayed.root, "src/b.js"), "")
+  await delayed.start()
+  await emitAgyTool(delayed.push, { id: "call_e1", messageID: "msg_1", name: "edit", input: { path: "src/a.js" } })
+  delayed.facts.changed = ["src/a.js"]
+  await emitAgyTool(delayed.push, { id: "call_e2", messageID: "msg_1", name: "edit", input: { path: "src/b.js" } })
+  delayed.facts.rows = { ses_1: [user, agyRow("msg_1", [
+    { id: "call_e1", ...agyTool("edit", { path: "src/a.js" }) },
+    { id: "call_e2", ...agyTool("edit", { path: "src/b.js" }) },
+  ])] }
+  await delayed.end()
+  assert.equal(delayed.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(delayed.storage.data.get(KEY).task.kind, "work")
 })
