@@ -1068,6 +1068,14 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const task = entry?.task ?? null
     if (!task && !event) return
     const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && (entry?.task ?? null) === task
+    // A finishing task makes no git read: removal is checked first, and a session still in the folder it finished in
+    // needs no checkout lookup.
+    if (task?.finishing && !event) {
+      if (await finish(sessionID, entry, admitted) || !live()) return
+      const dir = info.location?.directory
+      if (typeof dir === "string" && await realpath(dir).catch(() => null) === task.at) return
+      if (!live()) return
+    }
     const place = await placeFor(info.location?.directory)
     if (!live() || place.kind === "other") return
     let previous = task?.at ?? null
@@ -1094,7 +1102,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       // The title is read again after the checkout and storage waits, so a rename made meanwhile is kept as the topic.
       const now = fresh() ? await read(sessionID) : null
       const shown = now?.title ?? ""
-      if (!fresh() || !now || DEFAULT_TITLE.test(shown)) return
+      if (!fresh() || !now || DEFAULT_TITLE.test(shown) || await owns(now) !== true || !fresh()) return
       const text = compose(strip(shown) || next.slug, 1, pending.get(sessionID)?.size > 0 || !running(now.time))
       if ((text !== shown && !await updateTitle(sessionID, entry, text, 1, admitted)) || !fresh()) return
       sentTitles.delete(next)

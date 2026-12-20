@@ -208,7 +208,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
   const sessionOf = (id) => table.get(id) ?? { location: dirs[folders[0]] }
   const copies = {}
   for (const name of folders) {
-    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0 }, hooks = []
+    const calls = { get: 0, gh: 0, set: 0, update: [], status: [], context: 0, git: 0 }, hooks = []
     let stream
     const ctx = {
       location: { directory: dirs[name], project: { id: projects[name] ?? project } },
@@ -245,6 +245,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
       event: { subscribe: ({ signal }) => (stream = pushable(signal)) },
     }
     const run = async (command, args, { cwd } = {}) => {
+      if (command === "git") calls.git++
       if (args[0] === "remote") return "https://github.com/org/repo.git"
       if (args[0] === "rev-parse" && args[1] === "HEAD") return "a".repeat(40)
       if (args.includes("--show-toplevel")) return facts.tops?.[cwd] ?? cwd
@@ -3274,4 +3275,33 @@ test("a rename while a move-in is saved is kept as the topic", async (t) => {
   } }
   await w.move("ses_1", "wt")
   assert.equal(w.title(), compose("My words", 1, true))
+})
+
+test("after a restart, a finishing task makes no git read", async (t) => {
+  for (const gone of [true, false]) {
+    const w = await checkouts(t)
+    seedAt(w, "wt", 4)
+    await w.move("ses_1", "main")
+    for (const copy of Object.values(w.copies)) copy.registered.close()
+    const v = await checkouts(t, ["main", "wt", "wt2"], { base: join(w.dirs.main, ".."), storage: w.storage })
+    v.session("ses_1", "main", { title: w.title() })
+    if (gone) removeTree(w.dirs.wt)
+    await v.end()
+    assert.equal(v.title(), compose("Fix login flow", gone ? 5 : 4, !gone), String(gone))
+    assert.equal(Object.values(v.copies).reduce((sum, copy) => sum + copy.calls.git + copy.calls.gh, 0), 0, String(gone))
+    for (const copy of Object.values(v.copies)) copy.registered.close()
+  }
+})
+
+test("a move-in whose session moves on during the save writes no title", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  let once = true
+  w.facts.setGate = { then: (resolve) => {
+    if (once) w.moveSilently("ses_1", "wt2")
+    once = false
+    resolve()
+  } }
+  await w.move("ses_1", "wt")
+  assert.deepEqual(updates(w), [])
 })
