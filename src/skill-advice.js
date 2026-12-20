@@ -109,8 +109,8 @@ const SKILL_NOTES = {
     "approve, never as a silent move. " + PLAN_REVIEW + " " + QUESTION_GUIDANCE + " " + OVERRIDE },
   "finishing-a-development-branch": { gate: "git_workflow", note: (state) => "vibe-workflow: your human partner's declared integration choice, set " +
     "during onboarding: push the branch and open a pull request, following the vibe-pull-requests skill ([BLOCKED] " +
-    "draft, then [READY]). Skip the options menu and do not ask; the skill's other steps still apply. " +
-    (state.agent_merge === true ? "You may merge it yourself once it is [READY] and its evidence is current. "
+    "draft, then [READY]). Before [READY], run required independent review yourself without asking. Skip the options menu and do not ask; the skill's other steps still apply. " +
+    (state.agent_merge === true ? "Merge it yourself without asking once it is [READY] and its evidence is current. "
       : "Stop at [READY] and tell your human partner it awaits their merge. ") +
     (state.worktree_cleanup === true ? "After a confirmed merge, follow the worktree cleanup steps in vibe-pull-requests. "
       : "Keep the worktree after the merge. ") + QUESTION_GUIDANCE + " " + OVERRIDE },

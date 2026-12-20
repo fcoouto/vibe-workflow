@@ -42,7 +42,8 @@ test("the request fields, levels and rules are all named", () => {
     "1-2", "3+", "cross-system", "exact", "prose", "open", "reversible", "shared", "critical",
     "show its `notice`", "ask which model", "keeping the included models", "A failed launch is not a review",
     "one `model_ref` you launched", "`model_refs`", "0 to 5", "the brief was at fault or the provider failed",
-    "Never use AGY's built-in subagent",
+    "Keep each `select` call's `pick_id` and rate it as soon as that subagent finishes",
+    "Never use AGY's or your CLI's built-in subagent",
   ])
   assert.ok(flat.includes("Pass `route.model_ref` to OpenCode's `subagent` tool unchanged"))
   assert.ok(flat.includes("`<command from your notes> '<json>'`"))
