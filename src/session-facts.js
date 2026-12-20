@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { readFile, stat } from "node:fs/promises"
+import { readFile, realpath, stat } from "node:fs/promises"
 import { resolve } from "node:path"
 import { promisify } from "node:util"
 
@@ -86,6 +86,25 @@ export async function commonDir({ top, run = defaultRun }) {
     const out = (await run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: top, timeout: 2000 })).trim()
     return out || null
   } catch { return null }
+}
+
+const OTHER = Object.freeze({ kind: "other", top: null })
+const real = (path) => realpath(path).catch(() => null)
+
+// Where a folder sits: the main checkout (`main`, or any folder inside it), a linked worktree of the same repository
+// (`top` is its checkout top), or anything else. Paths are compared after realpath. Never throws.
+export async function placeOf({ dir, main, run = defaultRun }) {
+  if (typeof dir !== "string" || typeof main !== "string") return OTHER
+  try {
+    const shown = (await run("git", ["rev-parse", "--show-toplevel"], { cwd: dir, timeout: 2000 })).trim()
+    const [top, home] = await Promise.all([shown ? real(shown) : null, real(main)])
+    if (!top || !home) return OTHER
+    if (top === home) return { kind: "main", top }
+    const [mine, theirs] = await Promise.all([commonDir({ top, run }), commonDir({ top: home, run })])
+    if (!mine || !theirs) return OTHER
+    const [a, b] = await Promise.all([real(mine), real(theirs)])
+    return a && a === b ? { kind: "worktree", top } : OTHER
+  } catch { return OTHER }
 }
 
 const number = n => Number.isSafeInteger(n) && n > 0

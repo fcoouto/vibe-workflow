@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { artifact, branchOf, choosePR, commonDir, declaredPaths, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, readFacts } from "../../src/session-facts.js"
+import { artifact, branchOf, choosePR, commonDir, declaredPaths, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, placeOf, readFacts } from "../../src/session-facts.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" })
 const tmp = (t) => {
@@ -416,4 +416,28 @@ test("pinnedPR keeps the pin through a new head but not across branches or forks
   for (const bad of [{ headRefName: "feat/y" }, { isCrossRepository: true }, { url: "https://github.com/other/repo/pull/7" }])
     assert.equal(pinnedPR(node(bad), { repo: "org/repo", branch: "feat/x" }), null)
   assert.equal(pinnedPR(undefined, { repo: "org/repo", branch: "feat/x" }), null)
+})
+
+test("placeOf tells main, worktree and other apart", async (t) => {
+  const { root, main, top } = setup(t)
+  mkdirSync(join(main, "src")); mkdirSync(join(top, "src"))
+  const other = join(root, "other"), plain = join(root, "plain")
+  git(root, "init", "-q", "-b", "main", other)
+  mkdirSync(plain)
+  assert.deepEqual(await placeOf({ dir: main, main }), { kind: "main", top: main })
+  assert.deepEqual(await placeOf({ dir: join(main, "src"), main }), { kind: "main", top: main })
+  assert.deepEqual(await placeOf({ dir: top, main }), { kind: "worktree", top })
+  assert.deepEqual(await placeOf({ dir: join(top, "src"), main }), { kind: "worktree", top })
+  for (const dir of [other, plain, join(root, "missing")])
+    assert.deepEqual(await placeOf({ dir, main }), { kind: "other", top: null }, dir)
+  assert.deepEqual(await placeOf({ dir: top, main: null }), { kind: "other", top: null })
+  assert.deepEqual(await placeOf({ dir: null, main }), { kind: "other", top: null })
+})
+
+test("placeOf compares real paths", async (t) => {
+  const { root, main, top } = setup(t)
+  symlinkSync(top, join(root, "work-link")); symlinkSync(main, join(root, "main-link"))
+  assert.deepEqual(await placeOf({ dir: join(root, "work-link"), main }), { kind: "worktree", top })
+  assert.deepEqual(await placeOf({ dir: join(root, "main-link"), main }), { kind: "main", top: main })
+  assert.deepEqual(await placeOf({ dir: top, main: join(root, "main-link") }), { kind: "worktree", top })
 })
