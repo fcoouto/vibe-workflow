@@ -1407,15 +1407,11 @@ class BalanceTest(unittest.TestCase):
         result = self.select(Hinted({CLAUDE_ROUTE: scoped, SONNET_56: CLAUDE_PLAIN}), models=models, raw=alias_body())
         self.assertEqual(result["route"]["route"], SONNET_56)  # 6.5 < 6 x 1.25 = 7.5; kimi costs 7
 
-    def ag_pick(self, gemini=(4, 20, 61.4), ag_hints=None):
-        """Sonnet on Claude (price 6, the cheapest qualifier) against gemini-4-neon on Antigravity."""
-        hints = dict({CLAUDE_ROUTE: CLAUDE_PLAIN}, **({AG_NEON: ag_hints} if ag_hints else {}))
-        result = self.select(Hinted(hints), models=AG_BALANCE, raw=balance_body(gemini=gemini))
-        self.assertEqual(result["state"], "selected")
-        return result
-
     def test_an_antigravity_copy_gets_no_quota_discount(self):
-        self.assertEqual(self.ag_pick()["route"]["route"], CLAUDE_ROUTE)
+        # Sonnet on Claude (price 6, the cheapest qualifier) against gemini-4-neon on Antigravity (price 8).
+        result = self.select(Hinted({CLAUDE_ROUTE: CLAUDE_PLAIN}), models=AG_BALANCE,
+                             raw=balance_body(gemini=(4, 20, 61.4)))
+        self.assertEqual((result["state"], result["route"]["route"]), ("selected", CLAUDE_ROUTE))
 
     def test_an_invalid_price_keeps_the_raw_order(self):
         with mock.patch.object(usage_balance, "_price_units", side_effect=OverflowError):
@@ -2687,7 +2683,7 @@ class ReviewPriceBandTest(unittest.TestCase):
     def test_review_settle_other_fails_falls_to_peers(self):
         models = [model("google-ai-plan", "gemini-4-neon"), *ag_models("gemini-4-carbon-high"),
                   model("openai", "gpt-6-2-astra")]
-        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * (16/3), so astra is in `other`
+        raw = self.catalog(astra=(5, 25, 64))  # price 10 <= 15/8 * 8 = 15, so astra is in `other`
         source = Hinted(drift={"opencode-chatgpt-subscription"})
         result = self.run_select(models, source=source, raw=raw)
         self.assertEqual((result["state"], result["route"]["route"], result["reviewer_independent"],
