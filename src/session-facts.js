@@ -114,6 +114,62 @@ async function verifiedPR(proof, run, cwd) {
   return { number: pr.number, state: pr.state, title: pr.title }
 }
 
+const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const FIELDS = "number url state title headRefName headRefOid isCrossRepository createdAt"
+const BRANCH_LIMIT = 10
+const MAX_LOOKUPS = 8
+
+// One GitHub read for a repository's followed branches and pinned numbers. Branch names and numbers travel only as
+// GraphQL variables (`-f` keeps a branch such as `123` a string), so no value can change the query.
+export async function lookupPRs({ repo, branches, numbers, run = defaultRun, cwd }) {
+  if (typeof repo !== "string" || !/^[\w-]+\/[\w.-]+$/.test(repo) || !Array.isArray(branches) || !Array.isArray(numbers) ||
+      branches.length + numbers.length > MAX_LOOKUPS || !branches.every(b => typeof b === "string" && b) || !numbers.every(number))
+    throw Error("invalid lookup")
+  const [owner, name] = repo.split("/")
+  const vars = ["$owner: String!", "$name: String!"], fields = [], args = []
+  branches.forEach((branch, i) => {
+    vars.push(`$h${i}: String!`)
+    fields.push(`b${i}: pullRequests(headRefName: $h${i}, first: ${BRANCH_LIMIT}, states: [OPEN, MERGED, CLOSED], ` +
+      `orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${FIELDS} } }`)
+    args.push("-f", `h${i}=${branch}`)
+  })
+  numbers.forEach((n, i) => {
+    vars.push(`$n${i}: Int!`)
+    fields.push(`p${i}: pullRequest(number: $n${i}) { ${FIELDS} }`)
+    args.push("-F", `n${i}=${n}`)
+  })
+  const query = `query(${vars.join(", ")}) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`
+  const out = await run("gh", ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...args],
+    { cwd, timeout: 5000 })
+  const data = JSON.parse(out)?.data?.repository
+  if (!data || typeof data !== "object") throw Error("unreadable lookup")
+  const byBranch = new Map(), byNumber = new Map()
+  branches.forEach((branch, i) => { byBranch.set(branch, Array.isArray(data[`b${i}`]?.nodes) ? data[`b${i}`].nodes : []) })
+  numbers.forEach((n, i) => { if (data[`p${i}`] && typeof data[`p${i}`] === "object") byNumber.set(n, data[`p${i}`]) })
+  return { byBranch, byNumber }
+}
+
+const sameRepoPR = (pr, repo, branch) => pr && typeof pr === "object" && number(pr.number) && pr.isCrossRepository === false &&
+  pr.headRefName === branch && typeof pr.url === "string" && pr.url.toLowerCase() === `https://github.com/${repo}/pull/${pr.number}` &&
+  ["OPEN", "MERGED", "CLOSED"].includes(pr.state)
+const summary = (pr) => ({ number: pr.number, state: pr.state, title: typeof pr.title === "string" ? pr.title.slice(0, 200) : "" })
+
+// A new PR counts only when this work made it: its head is a commit this session saw, and it was opened after the work
+// began, unless the session pushed that head itself. A full page with no single match may hide one: ambiguous.
+export function choosePR(prs, { repo, branch, oids = [], pushed = [], bound = null }) {
+  const list = Array.isArray(prs) ? prs : []
+  const matches = list.filter(pr => sameRepoPR(pr, repo, branch) && OID.test(pr.headRefOid ?? "") &&
+    (oids.includes(pr.headRefOid) || pushed.includes(pr.headRefOid)) &&
+    (pushed.includes(pr.headRefOid) || (typeof bound === "number" && Date.parse(pr.createdAt) >= bound)))
+  if (matches.length === 1) return { pr: summary(matches[0]), reason: null }
+  return { pr: null, reason: matches.length > 1 || list.length >= BRANCH_LIMIT ? "ambiguous" : "none" }
+}
+
+// A pinned PR keeps its pin through rebases, but never across branches, repositories or forks.
+export function pinnedPR(pr, { repo, branch }) {
+  return sameRepoPR(pr, repo, branch) ? summary(pr) : null
+}
+
 // `seen` (a branch seen at an earlier turn end) is used only on positive evidence that the checkout no longer shows a
 // branch: the folder is gone (ENOENT) or a successful status read shows a detached head. A PR found through it counts
 // only when it was created at or after `bound`, so a reused branch name cannot credit a PR opened before the task.

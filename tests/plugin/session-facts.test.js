@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { artifact, branchOf, commonDir, declaredPaths, defaultRun, deliveryHead, matchesWork, readFacts } from "../../src/session-facts.js"
+import { artifact, branchOf, choosePR, commonDir, declaredPaths, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, readFacts } from "../../src/session-facts.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" })
 const tmp = (t) => {
@@ -348,4 +348,70 @@ test("readFacts resolves without rejecting outside a usable repository", async (
   got = await readFacts({ top: lone, fallback: root, run })
   assert.deepEqual([got.changed, got.pr], [[], null])
   assert.equal(calls.length, 0)
+})
+
+const A = "a".repeat(40), B = "b".repeat(40)
+const node = (extra = {}) => ({ number: 7, url: "https://github.com/org/repo/pull/7", state: "MERGED", title: "Add x",
+  headRefName: "feat/x", headRefOid: A, isCrossRepository: false, createdAt: "2026-12-20T10:00:00Z", ...extra })
+
+test("lookupPRs passes branches as raw variables", async () => {
+  const calls = []
+  const run = async (command, args, options) => {
+    calls.push({ command, args, cwd: options.cwd })
+    return JSON.stringify({ data: { repository: { b0: { nodes: [node({ headRefName: 'feat/a"b' })] },
+      b1: { nodes: [node({ headRefName: "123" })] }, p0: node() } } })
+  }
+  const found = await lookupPRs({ repo: "org/repo", branches: ['feat/a"b', "123"], numbers: [7], run, cwd: "/w" })
+  assert.equal(calls.length, 1)
+  const { command, args, cwd } = calls[0]
+  assert.equal(command, "gh")
+  assert.equal(cwd, "/w")
+  assert.deepEqual(args.slice(0, 2), ["api", "graphql"])
+  for (const pair of [["-f", 'h0=feat/a"b'], ["-f", "h1=123"], ["-F", "n0=7"], ["-f", "owner=org"], ["-f", "name=repo"]])
+    assert.ok(args.some((arg, i) => arg === pair[0] && args[i + 1] === pair[1]), pair.join(" "))
+  const query = args[args.indexOf("-f") + 1]
+  assert.ok(query.startsWith("query="))
+  assert.ok(!query.includes("feat/a") && !query.includes("123"))
+  assert.equal(found.byBranch.get('feat/a"b')[0].headRefName, 'feat/a"b')
+  assert.equal(found.byBranch.get("123")[0].headRefName, "123")
+  assert.equal(found.byNumber.get(7).number, 7)
+})
+
+test("lookupPRs throws on failure, bad output and more than 8 lookups", async () => {
+  const ok = async () => JSON.stringify({ data: { repository: {} } })
+  await assert.rejects(lookupPRs({ repo: "org/repo", branches: ["a"], numbers: [], run: async () => { throw Error("x") }, cwd: "/w" }))
+  await assert.rejects(lookupPRs({ repo: "org/repo", branches: ["a"], numbers: [], run: async () => "nope", cwd: "/w" }))
+  await assert.rejects(lookupPRs({ repo: "org/repo", branches: ["a", "b", "c", "d", "e"], numbers: [1, 2, 3, 4], run: ok, cwd: "/w" }))
+  await assert.rejects(lookupPRs({ repo: "org repo", branches: ["a"], numbers: [], run: ok, cwd: "/w" }))
+})
+
+test("choosePR follows only a PR this work made", () => {
+  const bound = Date.parse("2026-12-20T09:00:00Z")
+  const ask = (pr, extra = {}) => choosePR([pr], { repo: "org/repo", branch: "feat/x", oids: [A], pushed: [], bound, ...extra })
+  assert.deepEqual(ask(node()), { pr: { number: 7, state: "MERGED", title: "Add x" }, reason: null })
+  for (const bad of [{ isCrossRepository: true }, { headRefName: "feat/y" }, { url: "https://github.com/other/repo/pull/7" },
+    { headRefOid: B }, { createdAt: "2026-12-20T08:00:00Z" }])
+    assert.deepEqual(ask(node(bad)), { pr: null, reason: "none" }, JSON.stringify(bad))
+  assert.equal(ask(node({ createdAt: "2026-12-20T08:00:00Z" }), { pushed: [A] }).pr.number, 7)
+  assert.deepEqual(ask(node(), { bound: null }), { pr: null, reason: "none" })
+  assert.equal(ask(node(), { bound: null, pushed: [A] }).pr.number, 7)
+})
+
+test("choosePR prefers the PR this work made", () => {
+  const bound = Date.parse("2026-12-20T09:00:00Z")
+  const opts = { repo: "org/repo", branch: "feat/x", oids: [A], pushed: [], bound }
+  const old = node({ number: 3, url: "https://github.com/org/repo/pull/3", headRefOid: B, createdAt: "2026-12-01T00:00:00Z" })
+  const fresh = node({ number: 8, url: "https://github.com/org/repo/pull/8", state: "OPEN" })
+  assert.equal(choosePR([fresh, old], opts).pr.number, 8)
+  assert.deepEqual(choosePR([fresh, node()], opts), { pr: null, reason: "ambiguous" })
+  const misses = Array.from({ length: 10 }, (_, i) => node({ number: 20 + i, url: `https://github.com/org/repo/pull/${20 + i}`, headRefOid: B }))
+  assert.deepEqual(choosePR(misses, opts), { pr: null, reason: "ambiguous" })
+  assert.deepEqual(choosePR(undefined, opts), { pr: null, reason: "none" })
+})
+
+test("pinnedPR keeps the pin through a new head but not across branches or forks", () => {
+  assert.deepEqual(pinnedPR(node({ headRefOid: B }), { repo: "org/repo", branch: "feat/x" }), { number: 7, state: "MERGED", title: "Add x" })
+  for (const bad of [{ headRefName: "feat/y" }, { isCrossRepository: true }, { url: "https://github.com/other/repo/pull/7" }])
+    assert.equal(pinnedPR(node(bad), { repo: "org/repo", branch: "feat/x" }), null)
+  assert.equal(pinnedPR(undefined, { repo: "org/repo", branch: "feat/x" }), null)
 })
