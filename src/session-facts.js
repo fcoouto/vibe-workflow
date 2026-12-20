@@ -94,15 +94,13 @@ export async function placeOf({ dir, main, run = defaultRun }) {
   } catch { return OTHER }
 }
 
-// `seen` (a branch seen at an earlier turn end) is used only on positive evidence that the checkout no longer shows a
-// branch: the folder is gone (ENOENT) or a successful status read shows a detached head. A PR found through it counts
-// only when it was created at or after `bound`, so a reused branch name cannot credit a PR opened before the task.
-export async function readFacts({ top, plan, remembered = null, seen = null, bound = null, fallback, run = defaultRun, localOnly = false }) {
+// The checkout's state for the meter. A pull request is looked up only for a checkout that exists and has a pushed
+// branch other than the base: one `gh pr list` read, any state.
+export async function readFacts({ top, plan, run = defaultRun, localOnly = false }) {
   const git = (cwd, ...args) => run("git", args, { cwd, timeout: 2000 })
-  const where = await stat(top).then((info) => ({ exists: info.isDirectory(), gone: false }),
-    (error) => ({ exists: false, gone: error?.code === "ENOENT" }))
-  const facts = { exists: where.exists, gone: where.gone, detached: false, branch: null, upstream: false, base: "origin/main",
-    head: null, via: null, oid: null, dirty: [], changed: [], declared: [], pr: null, errors: [] }
+  const exists = await stat(top).then((info) => info.isDirectory(), () => false)
+  const facts = { exists, branch: null, upstream: false, base: "origin/main", head: null, oid: null, dirty: [], changed: [],
+    declared: [], pr: null, errors: [] }
   const failed = (step) => (error) => { facts.errors.push({ step, code: codeOf(error) }) }
   if (facts.exists) {
     // A failed read yields no branch header, so it never reads as detached.
@@ -129,7 +127,6 @@ export async function readFacts({ top, plan, remembered = null, seen = null, bou
       else if (record.startsWith("? ")) untracked.push(record.slice(2))
     }
     facts.dirty.push(...untracked)
-    facts.detached = branch === "(detached)"
     facts.branch = branch === "(detached)" ? null : branch
     facts.base = (await git(top, "rev-parse", "--abbrev-ref", "origin/HEAD").catch(() => "")).trim() || "origin/main"
     try {
@@ -137,17 +134,14 @@ export async function readFacts({ top, plan, remembered = null, seen = null, bou
       facts.changed = [...new Set([...diff, ...untracked])]
     } catch (error) { failed("diff")(error) }
     if (plan) facts.declared = await readPlanPaths(resolve(top, plan)).catch((error) => { failed("plan")(error); return [] })
-    if (facts.branch && facts.upstream && facts.branch !== facts.base.replace(/^origin\//, "")) Object.assign(facts, { head: facts.branch, via: "branch" })
+    if (facts.branch && facts.upstream && facts.branch !== facts.base.replace(/^origin\//, "")) facts.head = facts.branch
   }
-  if (!facts.head && remembered) Object.assign(facts, { head: remembered, via: "remembered" })
-  else if (!facts.head && seen && typeof bound === "number" && (facts.gone || facts.detached)) Object.assign(facts, { head: seen, via: "seen" })
   if (localOnly || !facts.head) return facts
   try {
-    const out = await run("gh", ["pr", "list", "--head", facts.head, "--state", "all", "--json", "state,title,createdAt", "--limit", "1"],
-      { cwd: facts.exists ? top : fallback, timeout: 5000 })
+    const out = await run("gh", ["pr", "list", "--head", facts.head, "--state", "all", "--json", "state,title", "--limit", "1"],
+      { cwd: top, timeout: 5000 })
     const [first] = JSON.parse(out)
-    const dated = facts.via !== "seen" || Date.parse(first?.createdAt) >= bound
-    if (first && dated) facts.pr = { state: first.state, title: first.title }
+    if (first) facts.pr = { state: first.state, title: first.title }
   } catch (error) { failed("pr")(error) }
   return facts
 }

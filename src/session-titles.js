@@ -225,7 +225,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
   function restore(task) {
     const work = task?.kind === "work"
     if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 5 ||
-      typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan, task.remembered].every(text) ||
+      typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan].every(text) ||
       (!work && !(task.spec || task.plan)) || !(task.seen === undefined || short(task.seen)) ||
       (work && (!isAbsolute(task.top) || !finite(task.bound) || (task.cells < 2 && task.moved !== true) ||
         (!task.plan && task.cells === 3))) ||
@@ -234,8 +234,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       !(task.placeholder === undefined || task.placeholder === true || (typeof task.placeholder === "string" && task.placeholder.length <= 200)) ||
       !(task.bound === undefined || task.bound === null || finite(task.bound)) ||
       !(task.resetFrom === undefined || text(task.resetFrom))) return null
-    const { top, spec, plan, remembered, cells, slug, fresh } = task
-    return { top, spec, plan, remembered, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
+    // An older record's `remembered` branch is not kept.
+    const { top, spec, plan, cells, slug, fresh } = task
+    return { top, spec, plan, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
       ...(work && task.placeholder !== undefined && { placeholder: task.placeholder === true ? "Development" : task.placeholder }),
       at: task.at ?? null, finishing: task.finishing === true, moved: task.moved === true,
       ...(task.resetFrom != null && { resetFrom: task.resetFrom }) }
@@ -385,7 +386,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const title = info.title ?? "", topic = strip(title)
     const stable = topic.trim() && !DEFAULT_TITLE.test(topic) && (finite(info.time?.idle) || finished(title))
     const task = { kind: "work", top, spec: null, plan: null, cells: 2, fresh: true,
-      slug: topic.trim() && !DEFAULT_TITLE.test(topic) ? topic : "Development", remembered: null, seen: branch,
+      slug: topic.trim() && !DEFAULT_TITLE.test(topic) ? topic : "Development", seen: branch,
       bound: Date.now(), ...(stable && { resetFrom: title }) }
     return { task, last: null, silenced: false, diag: null }
   }
@@ -445,7 +446,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const meter = ours(title)
       const reused = held || finite(known.time?.idle) || meter
       const task = { top, spec: found.kind === "spec" ? file : null, plan: found.kind === "plan" ? file : null,
-        remembered: null, cells: 1, slug: found.slug, fresh: true, seen: null, bound: Date.now(),
+        cells: 1, slug: found.slug, fresh: true, seen: null, bound: Date.now(),
         ...(reused && { resetFrom: title }) }
       entry = { task, last: null, silenced: false, diag: null }
       if (held) taskRevisions.set(entry, ++taskRevision)
@@ -453,7 +454,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       // Without a known previous task, only a finished meter qualifies: a live one may be a task whose record was lost.
       early = meter && (Boolean(held) || finished(title))
     } else if (found.kind === "plan" && entry.task.top === top) entry.task.plan = file
-    else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, remembered: null, seen: null }
+    else if (adopt && entry.task === held) entry.task = { ...held, top, plan: file, seen: null }
     if (plan && entry.task.top === top) entry.task.plan = canonical(resolve(directory, plan))
     keep(sessionID, entry)
     await save(sessionID, entry, admitted)
@@ -1077,8 +1078,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
       const title = info.title ?? ""
       const rebase = (path) => typeof path === "string" && path.startsWith(`${task.top}/`) ? place.top + path.slice(task.top.length) : null
       const carry = task && task.top === place.home && (task.spec || task.plan)
-      const common = { top: place.top, cells: 1, fresh: true, moved: true, at: place.top, finishing: false, remembered: null,
-        seen: null, bound: Date.now() }
+      const common = { top: place.top, cells: 1, fresh: true, moved: true, at: place.top, finishing: false, seen: null, bound: Date.now() }
       const next = carry
         ? { ...(task.kind === "work" && { kind: "work" }), spec: rebase(task.spec), plan: rebase(task.plan), slug: task.slug, ...common }
         : { kind: "work", spec: null, plan: null, ...moveTopic(title, place.top), ...common }
@@ -1154,13 +1154,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     const updates = {}
     // A finishing task only waits for its worktree to go: no git or gh read.
     if (ended && !task.finishing) {
-      const { project = null } = await gitWorkflow.inspect()
-      facts = await readFacts({ top: task.top, plan: task.plan, remembered: task.remembered, seen: task.seen,
-        bound: task.bound, fallback: project ?? task.top, run })
+      facts = await readFacts({ top: task.top, plan: task.plan, run })
       const clip = (value) => typeof value === "string" ? value.slice(0, 200) : null
-      if (facts.head && facts.head === facts.branch) updates.remembered = facts.head
-      // The branch seen here lets the PR be found once the checkout is removed or detached, even if it was never pushed
-      // from this session; it is looked up only then, so an unpushed checkout still makes no gh call.
+      // The branch a planless task's edits were bound on: a spec or plan written later upgrades it only on that branch.
       if (facts.branch && facts.branch !== facts.base.replace(/^origin\//, "")) updates.seen = clip(facts.branch)
       diag = { instance, exists: facts.exists, branch: clip(facts.branch), upstream: facts.upstream, head: clip(facts.head),
         pr: PR_STATES.includes(facts.pr?.state) ? facts.pr.state : null, declared: facts.declared.length,

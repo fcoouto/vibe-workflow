@@ -94,7 +94,7 @@ test("declaredPaths also reads paths on the Files line itself", () => {
 test("readFacts follows the checkout through detached, branch, pushed and default states", async (t) => {
   const { top, main } = setup(t)
   const { calls, run } = recorder()
-  const facts = (extra = {}) => readFacts({ top, fallback: main, run, ...extra })
+  const facts = (extra = {}) => readFacts({ top, run, ...extra })
 
   let got = await facts()
   assert.deepEqual([got.exists, got.branch, got.upstream, got.head, got.pr], [true, null, false, null, null])
@@ -116,13 +116,14 @@ test("readFacts follows the checkout through detached, branch, pushed and defaul
   git(top, "push", "-q", "-u", "origin", "feat/x")
   got = await facts()
   assert.deepEqual([got.branch, got.upstream, got.head, got.pr], ["feat/x", true, "feat/x", pr])
-  assert.deepEqual(calls.at(-1).args, ["pr", "list", "--head", "feat/x", "--state", "all", "--json", "state,title,createdAt", "--limit", "1"])
+  assert.deepEqual(calls.at(-1).args, ["pr", "list", "--head", "feat/x", "--state", "all", "--json", "state,title", "--limit", "1"])
   assert.equal(calls.at(-1).cwd, top)
 
   git(top, "switch", "-q", "--detach")
-  assert.equal((await facts()).head, null)
-  got = await facts({ remembered: "feat/x" })
-  assert.deepEqual([got.branch, got.head, got.pr], [null, "feat/x", pr])
+  const pushed = calls.length
+  got = await facts()
+  assert.deepEqual([got.branch, got.head, got.pr], [null, null, null])
+  assert.equal(calls.length, pushed, "a detached checkout makes no gh call")
 
   git(top, "stash", "-u", "-q")
   git(top, "switch", "-q", "main")
@@ -130,10 +131,7 @@ test("readFacts follows the checkout through detached, branch, pushed and defaul
   const before = calls.length
   got = await facts()
   assert.deepEqual([got.branch, got.upstream, got.head], ["main", true, null])
-  assert.equal(calls.length, before)
-  got = await facts({ remembered: "feat/x" })
-  assert.deepEqual([got.branch, got.head, got.pr], ["main", "feat/x", pr])
-  assert.deepEqual(calls.at(-1).args.slice(0, 4), ["pr", "list", "--head", "feat/x"])
+  assert.equal(calls.length, before, "the base branch makes no gh call")
 })
 
 test("local-only facts read a pushed checkout, declared paths and untracked files without gh", async (t) => {
@@ -144,7 +142,7 @@ test("local-only facts read a pushed checkout, declared paths and untracked file
   git(top, "push", "-qu", "origin", "feat/x")
   writeFileSync(join(top, "src/new.js"), "untracked\n")
   writeFileSync(join(top, "README.md"), "**Files:** `src/app.js`, `src/new.js`\n")
-  const facts = await readFacts({ top, fallback: main, plan: "README.md", localOnly: true, run })
+  const facts = await readFacts({ top, plan: "README.md", localOnly: true, run })
   assert.equal(facts.pr, null)
   assert.deepEqual(facts.declared, ["src/app.js", "src/new.js"])
   assert.ok(facts.changed.includes("src/app.js"))
@@ -156,71 +154,31 @@ test("Git facts keep non-ASCII and newline filenames under docs", async (t) => {
   const { top, main } = setup(t)
   commit(top, "docs/café.md")
   writeFileSync(join(top, "docs/first\nsecond.md"), "untracked\n")
-  const got = await readFacts({ top, fallback: main, localOnly: true })
+  const got = await readFacts({ top, localOnly: true })
   assert.deepEqual(got.changed.sort(), ["docs/café.md", "docs/first\nsecond.md"])
-})
-
-const dated = { state: "MERGED", title: "Add x", createdAt: "2026-11-25T10:00:00Z" }
-const at = Date.parse(dated.createdAt)
-
-test("seen is used only when the checkout is gone or detached", async (t) => {
-  const { top, main } = setup(t)
-  const { calls, run } = recorder({ "feat/x": [dated] })
-  const facts = () => readFacts({ top, fallback: main, run, seen: "feat/x", bound: at })
-  git(top, "switch", "-q", "-c", "feat/x")
-  let got = await facts()
-  assert.deepEqual([got.branch, got.via, got.head, got.detached, got.gone], ["feat/x", null, null, false, false])
-  assert.equal(calls.length, 0, "an existing checkout on its unpushed branch makes no gh call")
-  git(top, "switch", "-q", "--detach")
-  got = await facts()
-  assert.deepEqual([got.detached, got.via, got.head, got.pr], [true, "seen", "feat/x", { state: "MERGED", title: "Add x" }])
-  rmSync(top, { recursive: true, force: true })
-  got = await facts()
-  assert.deepEqual([got.exists, got.gone, got.via, got.pr?.state], [false, true, "seen", "MERGED"])
-  assert.equal(calls.at(-1).cwd, main)
 })
 
 test("a failed read holds the cells", async (t) => {
   const { top, main, root } = setup(t)
-  const { calls, run } = recorder({ "feat/x": [dated] })
+  const { calls, run } = recorder()
   const failing = async (command, args, options) => {
     if (command === "git" && args[0] === "status") throw Object.assign(Error("x"), { code: 128 })
     return run(command, args, options)
   }
-  let got = await readFacts({ top, fallback: main, run: failing, seen: "feat/x", bound: at })
-  assert.deepEqual([got.exists, got.detached, got.via, got.pr], [true, false, null, null])
+  let got = await readFacts({ top, run: failing })
+  assert.deepEqual([got.exists, got.head, got.pr], [true, null, null])
   const file = join(root, "not-a-folder")
   writeFileSync(file, "x\n")
-  got = await readFacts({ top: file, fallback: main, run, seen: "feat/x", bound: at })
-  assert.deepEqual([got.exists, got.gone, got.via, got.pr], [false, false, null, null])
+  got = await readFacts({ top: file, run })
+  assert.deepEqual([got.exists, got.head, got.pr], [false, null, null])
   const locked = join(root, "locked")
   mkdirSync(join(locked, "child"), { recursive: true })
   chmodSync(locked, 0o000)
   try {
-    got = await readFacts({ top: join(locked, "child"), fallback: main, run, seen: "feat/x", bound: at })
+    got = await readFacts({ top: join(locked, "child"), run })
   } finally { chmodSync(locked, 0o755) }
-  assert.deepEqual([got.exists, got.gone, got.via, got.pr], [false, false, null, null], "a stat error other than ENOENT is not removal")
+  assert.deepEqual([got.exists, got.head, got.pr], [false, null, null])
   assert.equal(calls.length, 0)
-})
-
-test("a PR created before the bind does not count through seen", async (t) => {
-  const { top, main } = setup(t)
-  const { run } = recorder({ "feat/x": [dated] })
-  git(top, "switch", "-q", "--detach")
-  const pr = async (bound) => (await readFacts({ top, fallback: main, run, seen: "feat/x", bound })).pr
-  assert.equal(await pr(at + 30000), null)
-  assert.equal((await pr(at))?.state, "MERGED")
-  const unbound = await readFacts({ top, fallback: main, run, seen: "feat/x" })
-  assert.deepEqual([unbound.via, unbound.pr], [null, null])
-})
-
-test("remembered still wins over seen and needs no date", async (t) => {
-  const { top, main } = setup(t)
-  const { calls, run } = recorder({ "feat/r": [{ state: "OPEN", title: "r" }], "feat/x": [dated] })
-  git(top, "switch", "-q", "--detach")
-  const got = await readFacts({ top, fallback: main, run, remembered: "feat/r", seen: "feat/x", bound: at + 99999 })
-  assert.deepEqual([got.via, got.head, got.pr], ["remembered", "feat/r", { state: "OPEN", title: "r" }])
-  assert.equal(calls.length, 1)
 })
 
 test("commonDir is equal for a checkout and its linked worktree and null on failure", async (t) => {
@@ -239,20 +197,8 @@ test("artifact finds the docs folder last when the checkout path contains one", 
 test("readFacts reads declared paths from the plan under top", async (t) => {
   const { top, main } = setup(t)
   commit(top, "docs/superpowers/plans/p.md", "**Files:**\n- Create: `a.js`\n")
-  const got = await readFacts({ top, plan: "docs/superpowers/plans/p.md", fallback: main, run: recorder().run })
+  const got = await readFacts({ top, plan: "docs/superpowers/plans/p.md", run: recorder().run })
   assert.deepEqual(got.declared, ["a.js"])
-})
-
-test("readFacts uses the remembered branch and fallback when top is gone", async (t) => {
-  const { top, main } = setup(t)
-  rmSync(top, { recursive: true, force: true })
-  const { calls, run } = recorder()
-  let got = await readFacts({ top, remembered: "feat/x", fallback: main, run })
-  assert.deepEqual([got.exists, got.head, got.pr, got.changed], [false, "feat/x", pr, []])
-  assert.equal(calls[0].cwd, main)
-  got = await readFacts({ top, remembered: null, fallback: main, run })
-  assert.equal(got.head, null)
-  assert.equal(calls.length, 1)
 })
 
 test("branchOf is the checked-out branch, never the default branch, a detached head or a failed read", async (t) => {
@@ -268,24 +214,24 @@ test("branchOf is the checked-out branch, never the default branch, a detached h
 })
 
 test("readFacts reports which read failed, as codes without messages", async (t) => {
-  const { top, main } = setup(t)
-  const failing = (status, gh) => async (command, args, options) => {
-    if (command === "gh") throw gh
-    if (args[0] === "status") throw status
+  const { top } = setup(t)
+  const failing = (step, error) => async (command, args, options) => {
+    if ((step === "pr" && command === "gh") || (step === "status" && args[0] === "status")) throw error
     return defaultRun(command, args, options)
   }
   const missing = Object.assign(new Error("spawn git ENOENT /secret/path"), { code: "ENOENT" })
   const slow = Object.assign(new Error("Command failed: gh https://token@example.invalid"), { killed: true })
-  let got = await readFacts({ top, remembered: "feat/x", fallback: main, run: failing(missing, slow) })
-  assert.deepEqual(got.errors, [{ step: "status", code: "ENOENT" }, { step: "pr", code: "timeout" }])
-  assert.doesNotMatch(JSON.stringify(got.errors), /secret|token|spawn/)
-  got = await readFacts({ top, remembered: "feat/x", fallback: main,
-    run: failing(Object.assign(new Error("x"), { code: 128 }), new SyntaxError("Unexpected token")) })
-  assert.deepEqual(got.errors, [{ step: "status", code: "exit:128" }, { step: "pr", code: "error" }])
-  got = await readFacts({ top, remembered: "feat/x", fallback: main,
-    run: failing(Object.assign(new Error("x"), { code: "has space /secret" }), Object.assign(new Error("y"), { code: "ERR_X", killed: true })) })
-  assert.deepEqual(got.errors, [{ step: "status", code: "error" }, { step: "pr", code: "timeout" }])
-  assert.deepEqual((await readFacts({ top, fallback: main, run: recorder().run })).errors, [])
+  const codes = async (step, error) => (await readFacts({ top, run: failing(step, error) })).errors
+  assert.deepEqual(await codes("status", missing), [{ step: "status", code: "ENOENT" }])
+  assert.deepEqual(await codes("status", Object.assign(new Error("x"), { code: 128 })), [{ step: "status", code: "exit:128" }])
+  assert.deepEqual(await codes("status", Object.assign(new Error("x"), { code: "has space /secret" })), [{ step: "status", code: "error" }])
+  git(top, "switch", "-qc", "feat/x")
+  git(top, "push", "-qu", "origin", "feat/x")
+  assert.deepEqual(await codes("pr", slow), [{ step: "pr", code: "timeout" }])
+  assert.deepEqual(await codes("pr", new SyntaxError("Unexpected token")), [{ step: "pr", code: "error" }])
+  assert.deepEqual(await codes("pr", Object.assign(new Error("y"), { code: "ERR_X", killed: true })), [{ step: "pr", code: "timeout" }])
+  assert.doesNotMatch(JSON.stringify(await codes("pr", slow)), /secret|token|spawn/)
+  assert.deepEqual((await readFacts({ top, run: recorder().run })).errors, [])
 })
 
 test("readFacts reports a failed diff and a missing plan by step and code", async (t) => {
@@ -294,7 +240,7 @@ test("readFacts reports a failed diff and a missing plan by step and code", asyn
     if (args[0] === "diff") throw Object.assign(new Error("fatal: bad revision /secret/path"), { code: 129 })
     return defaultRun(command, args, options)
   }
-  const got = await readFacts({ top, plan: "docs/superpowers/plans/missing.md", fallback: main, run })
+  const got = await readFacts({ top, plan: "docs/superpowers/plans/missing.md", run })
   assert.deepEqual(got.errors, [{ step: "diff", code: "exit:129" }, { step: "plan", code: "ENOENT" }])
   assert.doesNotMatch(JSON.stringify(got.errors), /secret|revision/)
 })
@@ -310,14 +256,14 @@ test("readFacts resolves without rejecting outside a usable repository", async (
   const { calls, run } = recorder()
   const plain = join(root, "plain")
   mkdirSync(plain)
-  let got = await readFacts({ top: plain, fallback: root, run })
+  let got = await readFacts({ top: plain, run })
   assert.deepEqual([got.changed, got.pr, got.branch, got.head], [[], null, null, null])
 
   const lone = join(root, "lone")
   git(root, "init", "-q", "-b", "main", lone)
   commit(lone, "a.txt")
   writeFileSync(join(lone, "b.txt"), "b\n")
-  got = await readFacts({ top: lone, fallback: root, run })
+  got = await readFacts({ top: lone, run })
   assert.deepEqual([got.changed, got.pr], [[], null])
   assert.equal(calls.length, 0)
 })
@@ -344,4 +290,16 @@ test("placeOf compares real paths", async (t) => {
   assert.deepEqual(await placeOf({ dir: join(root, "work-link"), main }), { kind: "worktree", top })
   assert.deepEqual(await placeOf({ dir: join(root, "main-link"), main }), { kind: "main", top: main })
   assert.deepEqual(await placeOf({ dir: top, main: join(root, "main-link") }), { kind: "worktree", top })
+})
+
+test("readFacts looks up a PR only for a pushed branch", async (t) => {
+  const { top, main } = setup(t)
+  const { calls, run } = recorder()
+  // A detached checkout, then a gone one: a branch name from elsewhere starts no lookup.
+  let got = await readFacts({ top, run, remembered: "feat/x", seen: "feat/x", bound: 0 })
+  assert.deepEqual([got.head, got.pr], [null, null])
+  rmSync(top, { recursive: true, force: true })
+  got = await readFacts({ top, run, remembered: "feat/x", seen: "feat/x", bound: 0 })
+  assert.deepEqual([got.exists, got.head, got.pr], [false, null, null])
+  assert.equal(calls.length, 0)
 })

@@ -2100,24 +2100,23 @@ test("a shell started while an earlier shell's exit check runs keeps WAITING off
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, false))
 })
 
-const ago = (ms) => new Date(Date.now() - ms).toISOString()
-const later = () => new Date(Date.now() + 60000).toISOString()
 
-test("a PR opened before the bind is not credited through the seen branch", async (t) => {
+test("an unpushed checkout that is later removed starts no PR lookup", async (t) => {
   const h = await host(t)
   await h.write(SPEC)
-  Object.assign(h.facts, { branch: "feat/x", upstream: false, prs: { "feat/x": [{ state: "MERGED", title: "old", createdAt: ago(60000) }] } })
+  Object.assign(h.facts, { branch: "feat/x", upstream: false, prs: { "feat/x": [{ state: "MERGED", title: "old" }] } })
   await h.end()
   rmSync(h.root, { recursive: true, force: true })
   await h.end()
   assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 1, true))
+  assert.equal(h.calls.gh.length, 0)
 })
 
 
 test("the default branch is never remembered as the seen branch", async (t) => {
   const h = await host(t)
   await h.write(SPEC)
-  Object.assign(h.facts, { branch: "main", upstream: true, prs: { main: [{ state: "MERGED", title: "x", createdAt: later() }] } })
+  Object.assign(h.facts, { branch: "main", upstream: true, prs: { main: [{ state: "MERGED", title: "x" }] } })
   await h.end()
   assert.equal(h.storage.data.get(KEY).task.seen, null)
   rmSync(h.root, { recursive: true, force: true })
@@ -2142,7 +2141,7 @@ test("only the first same-topic plan in a checkout of the same repository adopts
     return h.storage.data.get(KEY).task
   }
   let task = await scenario(async (h) => { h.facts.branch = "feat/switched"; await h.write(plan(dirs.wt)) })
-  assert.deepEqual([task.top, task.plan, task.remembered, task.seen], [dirs.wt, plan(dirs.wt), null, null])
+  assert.deepEqual([task.top, task.plan, task.seen], [dirs.wt, plan(dirs.wt), null])
   task = await scenario(async (h) => { await h.write(plan(dirs.wt)); await h.write(plan(dirs.third)) })
   assert.equal(task.top, dirs.wt, "a second plan does not move the task again")
   task = await scenario((h) => h.write(plan(dirs.wt, "2026-11-20-other-thing")))
@@ -2614,7 +2613,7 @@ test("a saved record says what the last read saw and which read failed", async (
   await h.end()
   const { diag } = h.storage.data.get(KEY)
   assert.ok(diag.errors.length > 0)
-  assert.deepEqual([diag.branch, diag.head], [null, "feat/x"])
+  assert.deepEqual([diag.branch, diag.head], [null, null], "a failed read names no branch")
   assert.doesNotMatch(JSON.stringify(diag), /run/)
 })
 
@@ -3242,4 +3241,13 @@ test("an older record loads without delivery fields, and a creation-only record 
   v.facts.prs = { "feat/x": [{ state: "MERGED", title: "x" }] }
   await v.end("ses_2")
   assert.deepEqual([updates(v), Object.values(v.copies).reduce((sum, copy) => sum + copy.calls.gh, 0)], [[], 0])
+})
+
+test("an older record with remembered loads without it", async (t) => {
+  const w = await checkouts(t)
+  seedAt(w, "wt", 2)
+  w.record().task.remembered = "feat/x"
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 2, true))
+  assert.equal("remembered" in w.record().task, false)
 })
