@@ -3385,3 +3385,38 @@ test("live AGY write and edit events preserve spec-first binding and turn-end ed
   assert.equal(delayed.titles.get("ses_1"), compose("Fix login flow", 2, true))
   assert.equal(delayed.storage.data.get(KEY).task.kind, "work")
 })
+
+test("live AGY PR create before deferred turn-end edit still binds the work task when the PR lookup fails", async (t) => {
+  const h = await host(t)
+  h.facts.models = { ses_1: AGY }
+  mkdirSync(join(h.root, "src"))
+  writeFileSync(join(h.root, "src/a.js"), "")
+  h.facts.changed = ["src/a.js"]
+  h.facts.ghFail = true
+  await h.start()
+  // Live PR create runs during the turn (storing a creation-only entry) while the edit waits for turn end.
+  await emitAgyTool(h.push, { id: "call_create", messageID: "msg_1", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
+  assert.equal(h.storage.data.get(KEY).task, null)
+  assert.equal(h.storage.data.get(KEY).creation.proof.createdNumber, 42)
+  h.facts.rows = { ses_1: [user, agyRow("msg_1", [
+    { id: "call_e", ...agyTool("edit", { path: "src/a.js" }) },
+    { id: "call_create", ...shellTool(CREATE, { content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) }) },
+  ])] }
+  await h.end()
+  assert.equal(h.titles.get("ses_1"), compose("Fix login flow", 2, true))
+  assert.equal(h.storage.data.get(KEY).task.kind, "work")
+  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
+})
+
+test("a malformed live tool command that throws in parsing does not kill the event stream", async (t) => {
+  const h = await workTask(t)
+  // Deeply nested `"$(` overflows simpleCommands's recursion; the stream must stay alive for later events.
+  const nested = '"$('.repeat(10000) + "git push"
+  await emitAgyTool(h.push, { id: "call_bad", messageID: "msg_2", name: "shell", input: { command: nested },
+    content: blocks("Command exited with code 0.\n") })
+  h.facts.byNumber = { 42: pr42("OPEN") }
+  await emitAgyTool(h.push, { id: "call_ok", messageID: "msg_2", name: "shell", input: { command: CREATE },
+    content: blocks(`Command exited with code 0.\n\nCommand output:\n${PR}\n`) })
+  assert.equal(h.storage.data.get(KEY).task.proof.createdNumber, 42)
+})
