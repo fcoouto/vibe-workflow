@@ -449,7 +449,7 @@ Design and plan reviews are sized to the stakes. The specs are
 
 Reviews never pick the author model when another model qualifies for the level. The author is matched
 by version key, or by its exact route. Among the other qualifying models, a reviewer from another lab
-is preferred while its effective price (list price ÷ quota multiplier × subagent-only preference) is at
+is preferred while its effective price (list price ÷ quota multiplier) is at
 most 15/8 times the cheapest qualifying non-author's. Otherwise the pick is the ranked pick among
 non-author models. A same-lab pick carries `reviewer_basis`: `"price"` when an other-lab reviewer was
 out of band, `"level"` when none qualified. `index.js` shows the same-lab notice once per session,
@@ -1188,13 +1188,6 @@ the cheapest qualified independent route. The multiplier is 4/5 when any fresh a
 Balancing never excludes a
 route, starts or clears a pause, admits, reserves or permits spending, and the ordinary answer still reports
 `admission`, `reservation` and `spend_permit` as false.
-
-Subagent-only plans. No shipped route in `config/routes.json` sets `"subagent_only": true` now (Antigravity dropped
-the flag when it moved to `agy-client`). The preference mechanism in `usage_balance.with_preference` stays in the
-runtime, unused by the shipped config: if a route sets the flag, it multiplies its usage multiplier by 3/2 (except
-the 4/5 penalty), needs no reading, never changes qualification or the 15/8 band, and decides exact ties ahead of
-the home rule. Design:
-`docs/superpowers/specs/2026-12-17-subagent-only-plan-preference-design.md`.
 
 Hints. Claude and Go hints come from the reads those accounts already make. ChatGPT hints come from one bounded
 Codex `account/rateLimits/read` (`runtime/plans/chatgpt/codex.py` `read_windows`, the same 5-second exchange, allowed environment and

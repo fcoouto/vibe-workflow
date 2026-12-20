@@ -43,8 +43,8 @@ def split(peers, labs, author_lab, prices):
 
 
 def paused_price(item):
-    """Effective price of a paused route: list price divided by 1 times subagent-only preference, never its meter."""
-    return effective(item['price'], usage_balance.with_preference(Fraction(1), item.get('subagent_only')))
+    """Effective price of a paused route: list price divided by 1, never its meter."""
+    return effective(item['price'], Fraction(1))
 
 
 def held_preferred(non_author, labs, author_lab, peer_prices):
