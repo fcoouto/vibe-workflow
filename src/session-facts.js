@@ -102,8 +102,9 @@ export async function placeOf({ dir, main, run = defaultRun }) {
     if (top === home) return { kind: "main", top }
     const [mine, theirs] = await Promise.all([commonDir({ top, run }), commonDir({ top: home, run })])
     if (!mine || !theirs) return OTHER
-    const [a, b] = await Promise.all([real(mine), real(theirs)])
-    return a && a === b ? { kind: "worktree", top } : OTHER
+    // A git folder that cannot be resolved is compared as git printed it.
+    const [a, b] = await Promise.all([mine, theirs].map((dir) => realpath(dir).catch(() => dir)))
+    return a === b ? { kind: "worktree", top } : OTHER
   } catch { return OTHER }
 }
 

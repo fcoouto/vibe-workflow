@@ -273,7 +273,7 @@ async function world(t, { folders = ["main", "wt"], project = "p1", projects = {
     const run = async (command, args, { cwd } = {}) => {
       if (args[0] === "remote") return "https://github.com/org/repo.git"
       if (args[0] === "rev-parse" && args[1] === "HEAD") return "a".repeat(40)
-      if (args.includes("--show-toplevel")) return cwd
+      if (args.includes("--show-toplevel")) return facts.tops?.[cwd] ?? cwd
       if (command === "gh") {
         calls.gh++
         await facts.gate
@@ -2349,8 +2349,9 @@ test("child work and delivery belong to one root across checkouts and moves", as
     assert.equal(w.copies.wt.calls.update.length, 0)
     await w.move("ses_1", "wt")
     await w.start()
-    assert.equal(w.title(), compose("Fix login flow", 2, false))
-    assert.equal(w.record().task.top, w.dirs[folder])
+    // A move into the task's own worktree resumes it; a move out of the main checkout starts a new task there.
+    assert.equal(w.title(), compose("Fix login flow", folder === "wt" ? 2 : 1, false))
+    assert.equal(w.record().task.top, w.dirs.wt)
   }
 })
 
@@ -2365,7 +2366,9 @@ test("child edits fail closed across projects, disabled copies, missing owners a
     if (mode === "move") w.facts.getGate = new Promise(done => { release = done })
     await childEdit(w)
     if (release) { await w.move("ses_1", "wt"); release(); await settle() }
-    assert.equal(w.storage.data.size, 0, mode)
+    // The move binds its own task in the worktree; the child's edit adds nothing to it.
+    if (mode === "move") assert.deepEqual([w.storage.data.size, w.record().task.moved, w.record().task.cells], [1, true, 1], mode)
+    else assert.equal(w.storage.data.size, 0, mode)
   }
 })
 
@@ -3897,4 +3900,174 @@ test("without a readable project repository no stored folder is read", async t =
   assert.equal(h.calls.graph.length, 0)
   assert.ok(stored(h).diag.errors.some(error => error.step === "pr" && error.code === "project"))
   assert.equal(stored(h).items[0].pending, true, "kept for a later turn end")
+})
+
+// A world whose folders are checkouts of one repository: `main` is the project's main checkout, the rest worktrees.
+async function checkouts(t, folders = ["main", "wt", "wt2"]) {
+  const w = await world(t, { folders })
+  w.facts.common = Object.fromEntries(Object.values(w.dirs).map((dir) => [dir, "/repo/.git"]))
+  return w
+}
+const planIn = (dir, name, paths) => {
+  const file = join(dir, "docs/superpowers/plans", name)
+  mkdirSync(join(dir, "docs/superpowers/plans"), { recursive: true })
+  writeFileSync(file, `**Files:** ${paths.map((path) => `\`${path}\``).join(", ")}\n`)
+  return file
+}
+
+test("a move into a worktree starts the meter at once", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "Fix login flow" })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.deepEqual([w.record().task.top, w.record().task.at, w.record().task.cells], [w.dirs.wt, w.dirs.wt, 1])
+})
+
+test("a move-in on the first turn waits for the turn end, and the host's title does not silence it", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "New session - 2026-12-20T10:00:00.000Z" })
+  await w.move("ses_1", "wt")
+  assert.deepEqual(Object.values(w.copies).flatMap((copy) => copy.calls.update), [])
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Fix login flow" })
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().silenced, false)
+})
+
+test("an empty topic falls back to the worktree name, which a spec replaces", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "" })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("wt", 1, true))
+  await w.write(`${w.dirs.wt}/docs/superpowers/specs/2026-12-20-add-cache-design.md`)
+  await w.end()
+  assert.equal(w.title(), compose("add cache", 1, true))
+})
+
+test("a spec and plan in main carry over into the worktree", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  const plan = planIn(w.dirs.main, "2026-12-20-add-cache.md", ["src/app.js"])
+  planIn(w.dirs.wt, "2026-12-20-add-cache.md", ["src/app.js"])
+  await w.write(`${w.dirs.main}/docs/superpowers/specs/2026-12-20-add-cache-design.md`)
+  await w.write(plan)
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  w.facts.changed = ["src/app.js"]
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 4, true))
+  assert.deepEqual([w.record().task.top, w.record().task.plan, w.record().task.spec],
+    [w.dirs.wt, `${w.dirs.wt}/docs/superpowers/plans/2026-12-20-add-cache.md`, `${w.dirs.wt}/docs/superpowers/specs/2026-12-20-add-cache-design.md`])
+})
+
+test("plan progress fills a move-bound task", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { title: "" })
+  await w.move("ses_1", "wt")
+  await w.end()
+  assert.equal(w.title(), compose("wt", 1, true), "a turn end keeps the placeholder")
+  const plan = planIn(w.dirs.wt, "2026-12-20-add-cache.md", ["a.js", "b.js", "c.js", "d.js"])
+  await w.write(plan)
+  for (const [changed, cells] of [[["x.js"], 2], [["x.js", "a.js", "b.js"], 3], [["a.js", "b.js", "c.js", "d.js"], 4]]) {
+    w.facts.changed = changed
+    await w.end()
+    assert.equal(w.title(), compose("add cache", cells, true), String(cells))
+  }
+})
+
+test("a worktree-to-worktree move starts over", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  const plan = planIn(w.dirs.wt, "2026-11-25-x.md", ["a.js", "b.js"])
+  seed(w, "ses_1", "wt", { last: compose("Fix login flow", 3, true), task: { top: w.dirs.wt, spec: null, plan, remembered: null,
+    cells: 3, slug: "x", fresh: false } })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: compose("Fix login flow", 3, true) })
+  await w.move("ses_1", "wt2")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  w.facts.changedAt = { [w.dirs.wt]: ["a.js", "b.js"], [w.dirs.wt2]: [] }
+  await w.end()
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+})
+
+test("a move while the agent is running writes no WAITING", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { time: { busy: Date.now() } })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, false))
+})
+
+test("a silenced task resumed in its own worktree is not written", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { silenced: true })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "Renamed" })
+  await w.move("ses_1", "main")
+  await w.move("ses_1", "wt")
+  assert.deepEqual(Object.values(w.copies).flatMap((copy) => copy.calls.update), [])
+  assert.equal(w.record().silenced, true)
+})
+
+test("an older record without at is located without a move rule", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { last: compose("Fix login flow", 2, true), task: { kind: "work", top: w.dirs.wt, spec: null, plan: null,
+    remembered: null, seen: null, bound: 1, cells: 2, slug: "Fix login flow", fresh: false } })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: compose("Fix login flow", 2, true) })
+  await w.end()
+  assert.deepEqual([w.record().task.at, w.record().task.cells, w.record().task.top], [w.dirs.wt, 2, w.dirs.wt])
+})
+
+test("a rename is cleared by a move into another worktree", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "wt")
+  seed(w, "ses_1", "wt", { silenced: true })
+  w.table.set("ses_1", { ...w.table.get("ses_1"), title: "[DONE] Fix login" })
+  await w.move("ses_1", "wt2")
+  assert.equal(w.title(), compose("[DONE] Fix login", 1, true))
+  assert.equal(w.record().silenced, false)
+})
+
+test("moves into other repositories, folders without git and child moves write nothing", async (t) => {
+  for (const common of ["/other/.git", undefined]) {
+    const w = await checkouts(t)
+    w.facts.common[w.dirs.wt2] = common
+    w.session("ses_1", "main")
+    await w.move("ses_1", "wt2")
+    assert.deepEqual([Object.values(w.copies).flatMap((copy) => copy.calls.update), w.record()], [[], undefined], String(common))
+  }
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  w.session("child_1", "main", { parentID: "ses_1" })
+  await w.move("child_1", "wt")
+  assert.deepEqual([Object.values(w.copies).flatMap((copy) => copy.calls.update), w.record(), w.record("child_1")], [[], undefined, undefined])
+})
+
+test("a move the plugin missed is caught at the next turn boundary", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt")
+  w.moveSilently("ses_1", "wt2")
+  await w.start()
+  assert.equal(w.record().task.top, w.dirs.wt2)
+  assert.equal(w.title(), compose("Fix login flow", 1, false))
+})
+
+test("a move into a subfolder binds the worktree top", async (t) => {
+  const w = await checkouts(t, ["main", "wt", "wt/src"])
+  w.facts.tops = { [w.dirs["wt/src"]]: w.dirs.wt }
+  w.session("ses_1", "main")
+  await w.move("ses_1", "wt/src")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.deepEqual([w.record().task.top, w.record().task.at], [w.dirs.wt, w.dirs.wt])
+})
+
+test("an AGY session gets the same 1/5 on a move", async (t) => {
+  const w = await checkouts(t)
+  w.session("ses_1", "main", { model: { providerID: AGY } })
+  await w.move("ses_1", "wt")
+  assert.equal(w.title(), compose("Fix login flow", 1, true))
+  assert.equal(w.record().task.top, w.dirs.wt)
 })

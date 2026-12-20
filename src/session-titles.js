@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { realpath, stat } from "node:fs/promises"
-import { isAbsolute, relative, resolve } from "node:path"
+import { basename, isAbsolute, relative, resolve } from "node:path"
 import { classify, titleActions } from "./pr-advice.js"
-import { artifact, branchOf, choosePR, commonDir, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, readFacts, readPlanPaths, validProof } from "./session-facts.js"
+import { artifact, branchOf, choosePR, commonDir, defaultRun, deliveryHead, lookupPRs, matchesWork, pinnedPR, placeOf, readFacts, readPlanPaths, validProof } from "./session-facts.js"
 import { addHint, applyPR, combine, needsRead, restoreItems } from "./session-prs.js"
 import { createEvidence, workPaths } from "./session-evidence.js"
 import { createTitleSettings } from "./project.js"
@@ -275,14 +275,18 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!task || typeof task.top !== "string" || !Number.isInteger(task.cells) || task.cells < 1 || task.cells > 5 ||
       typeof task.slug !== "string" || typeof task.fresh !== "boolean" || ![task.spec, task.plan, task.remembered].every(text) ||
       (!work && !(task.spec || task.plan)) || !(task.seen === undefined || short(task.seen)) ||
-      (work && (!isAbsolute(task.top) || !finite(task.bound) || task.cells < 2 ||
+      (work && (!isAbsolute(task.top) || !finite(task.bound) || (task.cells < 2 && task.moved !== true) ||
         (!task.plan && task.cells === 3))) ||
+      !(task.at === undefined || task.at === null || (typeof task.at === "string" && isAbsolute(task.at) && task.at.length <= MAX_PATH)) ||
+      ![task.finishing, task.moved].every((flag) => flag === undefined || typeof flag === "boolean") ||
+      !(task.placeholder === undefined || task.placeholder === true || (typeof task.placeholder === "string" && task.placeholder.length <= 200)) ||
       !(task.bound === undefined || task.bound === null || finite(task.bound)) ||
       !(task.resetFrom === undefined || text(task.resetFrom))) return null
     const { top, spec, plan, remembered, cells, slug, fresh } = task
     return { top, spec, plan, remembered, cells, slug, fresh, ...(work && { kind: "work" }), seen: task.seen ?? null, bound: task.bound ?? null,
       ...(work && validProof(task.proof) && { proof: task.proof }),
-      ...(work && task.placeholder === true && { placeholder: true }),
+      ...(work && task.placeholder !== undefined && { placeholder: task.placeholder === true ? "Development" : task.placeholder }),
+      at: task.at ?? null, finishing: task.finishing === true, moved: task.moved === true,
       ...(task.resetFrom != null && { resetFrom: task.resetFrom }) }
   }
 
@@ -484,8 +488,9 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (!current(sessionID, admitted)) return
     let entry = sessions.get(sessionID), early = false
     const bare = held?.kind === "work" && !held.spec && !held.plan
-    const upgrade = bare && !entry.silenced && held.top === top && (held.seen
-      ? held.seen === await branchOf({ top, run }) : attempts.get(sessionID)?.task === held)
+    // A task a move bound to this worktree takes its spec or plan without the edit-evidence checks.
+    const upgrade = bare && !entry.silenced && held.top === top && (held.moved || (held.seen
+      ? held.seen === await branchOf({ top, run }) : attempts.get(sessionID)?.task === held))
     if (!current(sessionID, admitted)) return
     if (upgrade) {
       held[found.kind] = file
@@ -1332,6 +1337,88 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     if (state) progress.set(task, progressState(task, state.declared, state.confirmed))
   }
 
+  // Where a folder sits, for the main checkout `gitWorkflow` names. Only checkouts of that repository are cached.
+  const places = new Map()
+  async function placeFor(dir) {
+    if (typeof dir !== "string") return { kind: "other", top: null, home: null }
+    let main = null
+    try { main = (await gitWorkflow.inspect())?.project ?? null } catch {}
+    if (typeof main !== "string") return { kind: "other", top: null, home: null }
+    const key = JSON.stringify([main, dir])
+    if (places.has(key)) return places.get(key)
+    const [place, home] = await Promise.all([placeOf({ dir, main, run }), realpath(main).catch(() => null)])
+    const found = { ...place, home }
+    if (place.kind !== "other") {
+      places.set(key, found)
+      if (places.size > 256) places.delete(places.keys().next().value)
+    }
+    return found
+  }
+
+  // The topic a move-bound task starts with: the title's own text, or the worktree folder's name as a placeholder a
+  // later spec or plan slug replaces.
+  function moveTopic(title, top) {
+    const kept = strip(title)
+    if (kept.trim() && !DEFAULT_TITLE.test(kept)) return { slug: kept }
+    const name = basename(top).slice(0, 200) || "Development"
+    return { slug: name, placeholder: name }
+  }
+
+  // Compares the root session's checkout with the one its task last saw (`task.at`) and applies the move rules. A move
+  // event passes `event` (and the folder it left, for a task saved before `at` existed); turn boundaries call it only
+  // for a session with a task, so a session that merely starts in a worktree is not bound.
+  async function locate(sessionID, admitted, { from = null, event = false } = {}) {
+    if (!event && (sessions.has(sessionID) ? !sessions.get(sessionID).task : checked.has(sessionID))) return
+    if (!await on() || !current(sessionID, admitted)) return
+    const info = await read(sessionID)
+    if (!current(sessionID, admitted)) return
+    // On a move every copy reads once; only the owner loads, so the others keep no cached answer that would hide a
+    // later move into their folder. A turn boundary loads either way, as `evaluate` would.
+    if (event && await owns(info) !== true) return
+    await load(sessionID, admitted, info)
+    if (!current(sessionID, admitted) || typeof info?.parentID === "string" || await owns(info) !== true) return
+    let entry = sessions.get(sessionID)
+    const task = entry?.task ?? null
+    if (!task && !event) return
+    const live = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && (entry?.task ?? null) === task
+    const place = await placeFor(info.location?.directory)
+    if (!live() || place.kind === "other") return
+    let previous = task?.at ?? null
+    if (task && previous === null && typeof from === "string") previous = (await placeFor(from)).top
+    if (!live()) return
+    const moved = event ? previous !== place.top : previous !== null && previous !== place.top
+    if (place.kind === "worktree" && moved && task?.top !== place.top) {
+      const title = info.title ?? ""
+      const rebase = (path) => typeof path === "string" && path.startsWith(`${task.top}/`) ? place.top + path.slice(task.top.length) : null
+      const carry = task && task.top === place.home && (task.spec || task.plan)
+      const common = { top: place.top, cells: 1, fresh: true, moved: true, at: place.top, finishing: false, remembered: null,
+        seen: null, bound: Date.now() }
+      const next = carry
+        ? { ...(task.kind === "work" && { kind: "work" }), spec: rebase(task.spec), plan: rebase(task.plan), slug: task.slug, ...common }
+        : { kind: "work", spec: null, plan: null, ...moveTopic(title, place.top), ...common }
+      cancelShellGrace(sessionID)
+      retired.delete(sessionID)
+      attempts.delete(sessionID)
+      const replaced = entry
+      entry = { task: next, last: null, silenced: false, diag: null, items: [], shown: null }
+      if (replaced) taskRevisions.set(entry, ++taskRevision)
+      keep(sessionID, entry)
+      await save(sessionID, entry, admitted)
+      if (DEFAULT_TITLE.test(title)) return
+      const fresh = () => current(sessionID, admitted) && sessions.get(sessionID) === entry && entry.task === next
+      const text = compose(strip(title) || next.slug, 1, pending.get(sessionID)?.size > 0 || !running(info.time))
+      if (!fresh() || (text !== title && !await updateTitle(sessionID, entry, text, 1, admitted)) || !fresh()) return
+      sentTitles.delete(next)
+      next.fresh = false
+      entry.last = text
+      return save(sessionID, entry, admitted)
+    }
+    if (!task || task.at === place.top) return
+    task.at = place.top
+    // At a turn boundary the evaluation that follows saves it; a move event has no such save.
+    if (event) await save(sessionID, entry, admitted)
+  }
+
   async function evaluate(sessionID, ended, fromChild, admitted) {
     if (!sessions.has(sessionID)) {
       if (checked.has(sessionID) || !await on()) return
@@ -1439,10 +1526,10 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
     }
     const kept = strip(title)
     const fallback = !kept.trim() || DEFAULT_TITLE.test(kept)
-    const placeholder = task.placeholder && kept === "Development"
+    const placeholder = typeof task.placeholder === "string" && kept === task.placeholder
     const topic = fallback || placeholder || (reset && task.kind !== "work") ? task.slug : kept
     if (task.kind === "work") {
-      if ((fallback || placeholder) && !task.spec && !task.plan) task.placeholder = true
+      if ((fallback || placeholder) && !task.spec && !task.plan) task.placeholder = topic
       else delete task.placeholder
     }
     const waiting = pending.get(sessionID)?.size > 0 ||
@@ -1536,7 +1623,11 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
             evidence.take(event, (paths, admitted) => enqueue(sessionID, () => forward(sessionID, here, { paths }, admitted), admitted))
           }
           else if (TOOL_EVENTS.has(event.type)) liveToolEvent(event, sessionID)
-          else if (event.type === "session.moved") forget(sessionID)
+          else if (event.type === "session.moved") {
+            forget(sessionID)
+            const from = event.location?.directory
+            enqueue(sessionID, (admitted) => locate(sessionID, admitted, { from: typeof from === "string" ? from : null, event: true }))
+          }
           else if (TURNS.includes(event.type)) {
             if (event.type === TURNS[0]) {
               boundary(sessionID)
@@ -1557,6 +1648,7 @@ export async function registerSessionTitles(ctx, { settings, gitWorkflow, run = 
               if (ended && batch?.paths.size && !batch.mixed && current(sessionID, batch.admitted))
                 await acceptWork(sessionID, batch.top, batch.paths, batch.admitted, true)
               attempts.delete(sessionID)
+              await locate(sessionID, admitted)
               await evaluate(sessionID, ended, null, admitted)
             })
             // After the turn's own job, so a same-folder subagent's ingestion has finished before the root is evaluated.
