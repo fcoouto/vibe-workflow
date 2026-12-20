@@ -180,12 +180,21 @@ export function titleActions(command) {
     if (!["git", "gh"].includes(words[0]) || (words[0] === "gh" && GH_SETUP.has(words[1]))) return null
     // The checkout is read after the whole call: once a delivery ran, a later part must not move HEAD or the branch.
     if (!isDelivery(words)) { if (actions.length) return null; continue }
+    if (words[0] === "gh" && isPreview(part.slice(part.length - words.length + 3))) return null
     const action = deliveryOf(words)
     if (!action || actions.push(action) > MAX_ACTIONS) return null
   }
   return actions.length ? actions : null
 }
 
+// Values of these gh options are data: they never name a PR number.
+const DELIVERY_VALUES = new Set([...VALUE_OPTIONS, "--match-head-commit", "--author-email", "-A", "--subject"])
+const REF = /^[\w][\w./-]*$/
+const REPO = /^[\w-]+\/[\w.-]+$/
+const PULL = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i
+
+// Only the verb matters: Title Sync proves the PR on GitHub afterwards, so flags never refuse a delivery. The fields
+// kept here are hints. A preview changes nothing and records nothing.
 function deliveryOf(words) {
   if (words[0] === "git") {
     let dir
@@ -196,31 +205,32 @@ function deliveryOf(words) {
       if (!dir) return null
     }
     if (words.shift() !== "push") return null
-    const args = words.filter(word => !["-u", "--set-upstream", "--force-with-lease", "-q", "--quiet"].includes(word))
-    if (args.length > 2 || (args.length && args[0] !== "origin") ||
-        (args.length === 2 && !/^[\w][\w./-]*$/.test(args[1]))) return null
-    return { kind: "push", ...(dir && { dir }), ...(args[1] && { head: args[1] }) }
+    if (words.some(word => word === "--dry-run" || word === "-n")) return null
+    const [remote, refspec] = words.filter(word => !word.startsWith("-"))
+    const action = { kind: "push", ...(dir && { dir }) }
+    if (remote && remote !== "origin") action.remote = remote
+    if (refspec) {
+      const [source, dest] = refspec.split(":")
+      if (REF.test(source)) action.head = source
+      if (dest !== undefined && dest !== source && REF.test(dest)) action.dest = dest
+    }
+    return action
   }
-  const [gh, pr, verb, ...args] = words
-  if (gh !== "gh" || pr !== "pr" || !["create", "merge", "ready"].includes(verb)) return null
+  const [, , verb, ...args] = words
   const action = { kind: `pr_${verb}` }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (verb === "create") {
-      if (["--draft", "-d", "--fill", "--fill-first"].includes(arg)) continue
-      if (!VALUE_OPTIONS.has(arg) || ["--repo", "-R"].includes(arg) || ++i >= args.length) return null
-      if (arg === "--head" || arg === "-H") {
-        if (action.head || !args[i]) return null
-        action.head = args[i]
-      }
-    } else if (verb === "merge" && ["--merge", "--rebase", "--squash", "--delete-branch", "-m", "-r", "-s", "-d"].includes(arg)) continue
-    else if (verb === "merge" && arg === "--match-head-commit") {
-      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args[++i] ?? "")) return null
-    } else if (verb === "merge" && ["--subject", "-t", "--body", "-b", "--body-file", "-F"].includes(arg)) {
-      if (++i >= args.length) return null
+    if (arg.startsWith("-")) {
+      if (!DELIVERY_VALUES.has(arg)) continue
+      const value = args[++i]
+      if ((arg === "--repo" || arg === "-R") && REPO.test(value ?? "")) action.repo = value.toLowerCase()
+      else if (verb === "create" && (arg === "--head" || arg === "-H") && value) action.head = value
+      continue
     }
-    else if (!action.number && /^[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg))) action.number = Number(arg)
-    else return null
+    if (action.number) continue
+    const pull = PULL.exec(arg)
+    if (pull && Number.isSafeInteger(+pull[2])) Object.assign(action, { number: +pull[2], repo: pull[1].toLowerCase() })
+    else if (/^[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg))) action.number = Number(arg)
   }
   return action
 }
