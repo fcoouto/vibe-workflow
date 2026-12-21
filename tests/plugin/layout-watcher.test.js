@@ -101,9 +101,10 @@ test("rejects escapes and skips no-op or unsuccessful events", async (t) => {
   t.after(() => rm(outside, { recursive: true, force: true }))
   await writeFile(join(outside, "big.js"), lines(700))
   await symlink(join(outside, "big.js"), join(root, "link.js"))
+  await symlink(outside, join(root, "linked-dir"))
   await put("a.js", lines(700))
-  for (const path of ["../outside.py", `${root}-other/big.js`, "link.js", "missing.js", "a\\b.js", "a\0.js"])
-    assert.equal(await run(path), "")
+  for (const path of ["../outside.py", `${root}-other/big.js`, "link.js", "linked-dir/big.js", "missing.js", "a\\b.js", "a\0.js"])
+    assert.equal(await run(path), "", path)
   assert.equal(await run("a.js", { status: "failed" }), "")
   assert.equal(await run("a.js", { tool: "patch", result: { content: "", metadata: { files: [
     { file: "a.js", status: "deleted" }, { file: "a.js", status: "modified", additions: 0, deletions: 0 },
@@ -252,4 +253,76 @@ test("forget clears session caches, close stops work, and maps evict at bounds",
   ctx.session.context = async () => [row("after-close", "a.js")]
   await watcher.ingestCliTurn("after-close")
   assert.equal(await watcher.pendingCliNote("after-close"), null)
+})
+
+test("omitted 3rd compact item is not marked warned until displayed", async (t) => {
+  const { put, ctx, watcher } = await fixture(t)
+  const nested = [0, 1, 2].map((i) => `src/features/alpha/beta/gamma/delta/epsilon/zeta/module_${i}_with_long_name.js`)
+  for (const p of nested) await put(p, lines(700))
+  ctx.session.context = async () => [{ type: "assistant", id: "c1", model: { providerID: "agy-client" }, content: nested.map(tool) }]
+  await watcher.ingestCliTurn("omit3")
+  const first = await watcher.pendingCliNote("omit3")
+  assert.match(first, /module_0_with_long_name\.js/)
+  assert.match(first, /module_1_with_long_name\.js/)
+  assert.doesNotMatch(first, /module_2_with_long_name\.js/)
+  // Same line count on next turn: module_2 must still warn because it was omitted above.
+  ctx.session.context = async () => [row("c2", nested[2])]
+  await watcher.ingestCliTurn("omit3")
+  assert.match(await watcher.pendingCliNote("omit3"), /module_2_with_long_name\.js/)
+})
+
+test("newline and CR filenames are rejected and backtick filenames keep quotes balanced", async (t) => {
+  const { put, ctx, watcher, run } = await fixture(t)
+  await put("a\nb.js", lines(700))
+  await put("a\rb.js", lines(700))
+  await put("a`b.js", lines(700))
+  assert.equal(await run("a\nb.js", { sessionID: "ctrl" }), "")
+  assert.equal(await run("a\rb.js", { sessionID: "ctrl" }), "")
+  const nativeBacktick = await run("a`b.js", { sessionID: "ctrl" })
+  assert.match(nativeBacktick, /`a'b\.js`/)
+  assert.equal((nativeBacktick.match(/`/g) ?? []).length, 2)
+  assert.equal(nativeBacktick.trimStart().includes("\n"), false)
+  ctx.session.context = async () => [{ type: "assistant", id: "fn1", model: { providerID: "agy-client" },
+    content: [tool("a\nb.js"), tool("a\rb.js"), tool("a`b.js")] }]
+  await watcher.ingestCliTurn("fn-cli")
+  const cliNote = await watcher.pendingCliNote("fn-cli")
+  assert.equal(cliNote.includes("\n"), false)
+  assert.equal((cliNote.match(/`/g) ?? []).length, 2)
+  assert.match(cliNote, /`a'b\.js`/)
+})
+
+test("evicting generation during in-flight CLI turn discards stale result even if session restarts", async (t) => {
+  const { put, ctx, watcher } = await fixture(t)
+  await put("stale.js", lines(700))
+  let release
+  let started
+  const ready = new Promise((resolve) => { started = resolve })
+  ctx.session.context = () => { started(); return new Promise((resolve) => { release = resolve }) }
+  const oldTurn = watcher.ingestCliTurn("victim")
+  await ready
+  for (let i = 0; i < 128; i++) watcher.onTurnStart(`other-${i}`)
+  // Restart victim after eviction so it gets a brand-new generation token.
+  watcher.onTurnStart("victim")
+  release([row("stale-row", "stale.js")])
+  await oldTurn
+  assert.equal(await watcher.pendingCliNote("victim"), null)
+})
+
+test("CLI ingestion applies one shared deadline across session.get, sessionProvider, and context", async (t) => {
+  const { root, put } = await fixture(t)
+  await put("a.js", lines(700))
+  const never = () => new Promise(() => {})
+  for (const [name, ctx] of [
+    ["session.get", { session: { get: never, context: async () => [row("m", "a.js")] } }],
+    ["agent.get", { session: { get: async () => ({ location: { directory: root }, agent: "build" }), context: async () => [row("m", "a.js")] }, agent: { get: never } }],
+    ["model.default", { session: { get: async () => ({ location: { directory: root } }), context: async () => [row("m", "a.js")] }, model: { default: never } }],
+    ["session.context", { session: { get: async () => ({ location: { directory: root }, model: { providerID: "agy-client" } }), context: never } }],
+  ]) {
+    const w = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true, deadlineMs: 80, waitMs: 250 })
+    const start = Date.now()
+    await w.ingestCliTurn(`stall-${name}`)
+    const elapsed = Date.now() - start
+    assert.ok(elapsed < 220, `${name} hung for ${elapsed}ms`)
+    assert.equal(await w.pendingCliNote(`stall-${name}`), null, name)
+  }
 })

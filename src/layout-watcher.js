@@ -1,3 +1,4 @@
+import { constants } from "node:fs"
 import { lstat, open, realpath } from "node:fs/promises"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { appendNote } from "./advice.js"
@@ -57,30 +58,46 @@ async function waitFor(promise, ms) {
 }
 
 export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = CLI_PROVIDERS, deadlineMs = 500, waitMs = 400 } = {}) {
-  let closed = false
+  let closed = false, nextGen = 0
   const warned = new Map(), pending = new Map(), generations = new Map(), flights = new Map()
   const native = new Map(), seen = new Map()
-  const current = (id, gen) => !closed && (generations.get(id) ?? 0) === gen
+  const current = (id, gen) => !closed && generations.get(id) === gen
   const enabled = async () => { try { return !closed && await onboarded() === true } catch { return false } }
   const root = typeof directory === "string" && isAbsolute(directory) ? resolve(directory) : null
   const inside = (base, path) => path.startsWith(base + sep)
+  const safePath = (path) => path.replaceAll("`", "'")
+
+  async function noSymlinkParents(base, rel) {
+    let cur = base
+    for (const part of rel.split("/").slice(0, -1)) {
+      cur = resolve(cur, part)
+      if (!(await lstat(cur)).isDirectory()) return false
+    }
+    return true
+  }
 
   async function inspect(raw) {
     try {
-      if (!root || typeof raw !== "string" || !raw.trim() || raw.includes("\0") || raw.includes("\\") ||
+      if (!root || typeof raw !== "string" || !raw.trim() || /[\0\r\n\\]/.test(raw) ||
           raw.split("/").includes("..")) return null
       const path = resolve(root, raw)
       if (!inside(root, path)) return null
       const rel = relative(root, path).split(sep).join("/")
       const type = classifyFile(rel)
       if (!type) return null
-      const [base, target, info] = await Promise.all([realpath(root), realpath(path), lstat(path)])
-      if (!info.isFile() || !inside(base, target)) return null
-      const handle = await open(target, "r")
+      const base = await realpath(root)
+      const candidate = resolve(base, rel)
+      if (!inside(base, candidate) || !await noSymlinkParents(base, rel)) return null
+      const info = await lstat(candidate)
+      if (!info.isFile()) return null
+      const handle = await open(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       let data
       try {
         const stat = await handle.stat()
         if (!stat.isFile()) return null
+        const [reBase, reTarget, reLink] = await Promise.all([realpath(root), realpath(candidate), lstat(candidate)])
+        if (reBase !== base || !inside(reBase, reTarget) || !reLink.isFile() ||
+            reLink.dev !== stat.dev || reLink.ino !== stat.ino || !await noSymlinkParents(reBase, rel)) return null
         const buffer = Buffer.alloc(MAX_BYTES)
         let length = 0
         while (length < MAX_BYTES) {
@@ -99,20 +116,22 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     } catch { return null }
   }
 
-  function record(id, item) {
+  function shouldWarn(id, item) {
+    const last = warned.get(id)?.get(item.rel)
+    return last === undefined || (!item.over && item.count >= last + 100)
+  }
+  function markWarned(id, item) {
     let files = warned.get(id)
-    const last = files?.get(item.rel)
-    if (last !== undefined && (item.over || item.count < last + 100)) return false
     if (!files) { files = new Map(); bounded(warned, id, files, 128) }
     bounded(files, item.rel, item.over ? Number.MAX_SAFE_INTEGER : item.count, 256)
-    return true
   }
-  const longNote = (item) => `vibe-workflow: \`${item.rel}\` is ${item.over ? "over 512 KB" : `${item.count} lines`} (advisory ${LABEL[item.kind]} target: ${item.cap}; a project's recorded layout overrides this). Keep one job per file: extract new logic/UI into a small focused file (domain/role folder first) rather than growing it further, or propose a split to the user. Follow the vibe-project-layout skill before moving files.`
+  const longNote = (item) => `vibe-workflow: \`${safePath(item.rel)}\` is ${item.over ? "over 512 KB" : `${item.count} lines`} (advisory ${LABEL[item.kind]} target: ${item.cap}; a project's recorded layout overrides this). Keep one job per file: extract new logic/UI into a small focused file (domain/role folder first) rather than growing it further, or propose a split to the user. Follow the vibe-project-layout skill before moving files.`
   function compact(items) {
     let result = PREFIX
+    const included = []
     for (const item of items) {
       const suffix = ` (${item.over ? ">512KB" : `${item.count}L`}/${item.cap} ${LABEL[item.kind]})`
-      let path = item.rel
+      let path = safePath(item.rel)
       let part = `\`${path}\`${suffix}`
       if (result === PREFIX && result.length + part.length > 350) {
         path = `…${path.slice(-80)}`
@@ -121,14 +140,16 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
       const next = result + (result === PREFIX ? "" : ", ") + part
       if (next.length > 350) break
       result = next
+      included.push(item)
     }
-    return result === PREFIX ? null : result
+    return { note: included.length ? result : null, included }
   }
   async function gather(paths) {
     const items = []
+    const seenRel = new Set()
     for (const path of [...new Set(paths)].slice(0, 16)) {
       const item = await inspect(path)
-      if (item) items.push(item)
+      if (item && !seenRel.has(item.rel)) { seenRel.add(item.rel); items.push(item) }
     }
     return items
   }
@@ -144,7 +165,7 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
       const notes = []
       for (const item of items) {
         if (notes.length === 3) break
-        if (record(event.sessionID, item)) notes.push(longNote(item))
+        if (shouldWarn(event.sessionID, item)) { markWarned(event.sessionID, item); notes.push(longNote(item)) }
       }
       if (notes.length) appendNote(event, notes.join("\n"))
     } catch {}
@@ -152,13 +173,20 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   async function ingest(sessionID, gen) {
     try {
       if (!root || typeof sessionID !== "string" || !await enabled() || !current(sessionID, gen)) return
-      const infoRaw = await waitFor(ctx.session.get({ sessionID }), deadlineMs)
+      const deadline = Date.now() + deadlineMs
+      const boundedRead = (promise) => {
+        const ms = deadline - Date.now()
+        return ms <= 0 ? Promise.resolve(undefined) : waitFor(promise, ms)
+      }
+      const infoRaw = await boundedRead(ctx.session.get({ sessionID }))
       const info = infoRaw?.data ?? infoRaw
-      if (!info || !isCliProvider(await sessionProvider(ctx, info), cliProviders) || !current(sessionID, gen)) return
+      if (!info || !current(sessionID, gen)) return
+      const provider = await boundedRead(sessionProvider(ctx, info))
+      if (!isCliProvider(provider, cliProviders) || !current(sessionID, gen)) return
       if (typeof info.location?.directory !== "string" || !isAbsolute(info.location.directory)) return
       const here = await realpath(root)
       if (await realpath(info.location.directory) !== here || !current(sessionID, gen)) return
-      const raw = await waitFor(ctx.session.context({ sessionID }), deadlineMs)
+      const raw = await boundedRead(ctx.session.context({ sessionID }))
       if (!current(sessionID, gen)) return
       const list = Array.isArray(raw) ? raw : raw?.messages ?? raw?.data
       if (!Array.isArray(list)) return
@@ -187,18 +215,21 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
       const items = await gather(paths)
       if (!current(sessionID, gen)) return
       for (const id of ids) bounded(seen, id, true, 256)
-      const accepted = []
-      for (const item of items) {
-        if (accepted.length === 3) break
-        if (record(sessionID, item)) accepted.push(item)
-      }
-      const note = compact(accepted)
+      const candidates = items.filter((item) => shouldWarn(sessionID, item)).slice(0, 3)
+      const { note, included } = compact(candidates)
+      for (const item of included) markWarned(sessionID, item)
       if (note) bounded(pending, sessionID, note, 128)
       else pending.delete(sessionID)
     } catch {}
   }
   function ingestCliTurn(id) {
-    const promise = ingest(id, generations.get(id) ?? 0)
+    if (closed || typeof id !== "string") return Promise.resolve()
+    let gen = generations.get(id)
+    if (gen === undefined) {
+      gen = ++nextGen
+      bounded(generations, id, gen, 128)
+    }
+    const promise = ingest(id, gen)
     bounded(flights, id, promise, 128)
     return promise.finally(() => { if (flights.get(id) === promise) flights.delete(id) })
   }
@@ -206,7 +237,7 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     try { if (flights.has(id)) await waitFor(flights.get(id), waitMs) } catch {}
     return closed ? null : pending.get(id) ?? null
   }
-  function onTurnStart(id) { if (!closed && typeof id === "string") bounded(generations, id, (generations.get(id) ?? 0) + 1, 128) }
+  function onTurnStart(id) { if (!closed && typeof id === "string") bounded(generations, id, ++nextGen, 128) }
   function onTurnAbort(id) { onTurnStart(id); pending.delete(id) }
   function forget(id) { onTurnStart(id); pending.delete(id); warned.delete(id); flights.delete(id) }
   function close() { closed = true; for (const map of [warned, pending, generations, flights, native, seen]) map.clear() }
