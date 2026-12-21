@@ -65,8 +65,14 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   const enabled = async () => { try { return !closed && await onboarded() === true } catch { return false } }
   const root = typeof directory === "string" && isAbsolute(directory) ? resolve(directory) : null
   const inside = (base, path) => path.startsWith(base + sep)
-  const safePath = (path) => path.replaceAll("`", "'")
+  function codeSpan(path) {
+    const runs = path.match(/`+/g)
+    if (!runs) return `\`${path}\``
+    const fence = "`".repeat(Math.max(...runs.map((r) => r.length)) + 1)
+    return `${fence} ${path} ${fence}`
+  }
 
+  // Node stdlib lacks openat/RESOLVE_BENEATH; walk parents with lstat, open with O_NOFOLLOW, and re-verify dev/ino.
   async function noSymlinkParents(base, rel) {
     let cur = base
     for (const part of rel.split("/").slice(0, -1)) {
@@ -125,17 +131,17 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     if (!files) { files = new Map(); bounded(warned, id, files, 128) }
     bounded(files, item.rel, item.over ? Number.MAX_SAFE_INTEGER : item.count, 256)
   }
-  const longNote = (item) => `vibe-workflow: \`${safePath(item.rel)}\` is ${item.over ? "over 512 KB" : `${item.count} lines`} (advisory ${LABEL[item.kind]} target: ${item.cap}; a project's recorded layout overrides this). Keep one job per file: extract new logic/UI into a small focused file (domain/role folder first) rather than growing it further, or propose a split to the user. Follow the vibe-project-layout skill before moving files.`
+  const longNote = (item) => `vibe-workflow: ${codeSpan(item.rel)} is ${item.over ? "over 512 KB" : `${item.count} lines`} (advisory ${LABEL[item.kind]} target: ${item.cap}; a project's recorded layout overrides this). Keep one job per file: extract new logic/UI into a small focused file (domain/role folder first) rather than growing it further, or propose a split to the user. Follow the vibe-project-layout skill before moving files.`
   function compact(items) {
     let result = PREFIX
     const included = []
     for (const item of items) {
       const suffix = ` (${item.over ? ">512KB" : `${item.count}L`}/${item.cap} ${LABEL[item.kind]})`
-      let path = safePath(item.rel)
-      let part = `\`${path}\`${suffix}`
+      let path = item.rel
+      let part = `${codeSpan(path)}${suffix}`
       if (result === PREFIX && result.length + part.length > 350) {
         path = `…${path.slice(-80)}`
-        part = `\`${path}\`${suffix}`
+        part = `${codeSpan(path)}${suffix}`
       }
       const next = result + (result === PREFIX ? "" : ", ") + part
       if (next.length > 350) break
@@ -170,22 +176,21 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
       if (notes.length) appendNote(event, notes.join("\n"))
     } catch {}
   }
-  async function ingest(sessionID, gen) {
+  async function ingest(sessionID, gen, stopAt) {
     try {
-      if (!root || typeof sessionID !== "string" || !await enabled() || !current(sessionID, gen)) return
-      const deadline = Date.now() + deadlineMs
       const boundedRead = (promise) => {
-        const ms = deadline - Date.now()
+        const ms = stopAt - Date.now()
         return ms <= 0 ? Promise.resolve(undefined) : waitFor(promise, ms)
       }
+      if (!root || await boundedRead(enabled()) !== true || !current(sessionID, gen)) return
       const infoRaw = await boundedRead(ctx.session.get({ sessionID }))
       const info = infoRaw?.data ?? infoRaw
       if (!info || !current(sessionID, gen)) return
       const provider = await boundedRead(sessionProvider(ctx, info))
       if (!isCliProvider(provider, cliProviders) || !current(sessionID, gen)) return
       if (typeof info.location?.directory !== "string" || !isAbsolute(info.location.directory)) return
-      const here = await realpath(root)
-      if (await realpath(info.location.directory) !== here || !current(sessionID, gen)) return
+      const here = await boundedRead(realpath(root))
+      if (!here || await boundedRead(realpath(info.location.directory)) !== here || !current(sessionID, gen)) return
       const raw = await boundedRead(ctx.session.context({ sessionID }))
       if (!current(sessionID, gen)) return
       const list = Array.isArray(raw) ? raw : raw?.messages ?? raw?.data
@@ -205,15 +210,16 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
         const row = turn[i]
         if (row?.type !== "assistant" || typeof row.id !== "string" || !isCliProvider(row.model?.providerID, cliProviders) ||
             native.has(row.id) || seen.has(row.id) || !folders[i]) continue
-        if (await realpath(folders[i]).catch(() => null) !== here) continue
+        if (Date.now() >= stopAt) return
+        if (await boundedRead(realpath(folders[i]).catch(() => null)) !== here) continue
         ids.push(row.id)
         const parts = Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []
         for (const part of parts) if (part?.type === "tool" && ["write", "edit"].includes(part.name) &&
           part.executed === true && part.state?.status === "completed" && typeof part.state.input?.path === "string")
           paths.push(part.state.input.path)
       }
-      const items = await gather(paths)
-      if (!current(sessionID, gen)) return
+      const items = await boundedRead(gather(paths))
+      if (!Array.isArray(items) || !current(sessionID, gen)) return
       for (const id of ids) bounded(seen, id, true, 256)
       const candidates = items.filter((item) => shouldWarn(sessionID, item)).slice(0, 3)
       const { note, included } = compact(candidates)
@@ -223,13 +229,14 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     } catch {}
   }
   function ingestCliTurn(id) {
-    if (closed || typeof id !== "string") return Promise.resolve()
+    if (closed || typeof id !== "string" || typeof ctx.session?.context !== "function") return Promise.resolve()
+    const stopAt = Date.now() + deadlineMs
     let gen = generations.get(id)
     if (gen === undefined) {
       gen = ++nextGen
       bounded(generations, id, gen, 128)
     }
-    const promise = ingest(id, gen)
+    const promise = ingest(id, gen, stopAt)
     bounded(flights, id, promise, 128)
     return promise.finally(() => { if (flights.get(id) === promise) flights.delete(id) })
   }

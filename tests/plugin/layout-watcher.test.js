@@ -271,7 +271,7 @@ test("omitted 3rd compact item is not marked warned until displayed", async (t) 
   assert.match(await watcher.pendingCliNote("omit3"), /module_2_with_long_name\.js/)
 })
 
-test("newline and CR filenames are rejected and backtick filenames keep quotes balanced", async (t) => {
+test("newline and CR filenames are rejected and backtick filenames keep exact names in balanced code spans", async (t) => {
   const { put, ctx, watcher, run } = await fixture(t)
   await put("a\nb.js", lines(700))
   await put("a\rb.js", lines(700))
@@ -279,16 +279,17 @@ test("newline and CR filenames are rejected and backtick filenames keep quotes b
   assert.equal(await run("a\nb.js", { sessionID: "ctrl" }), "")
   assert.equal(await run("a\rb.js", { sessionID: "ctrl" }), "")
   const nativeBacktick = await run("a`b.js", { sessionID: "ctrl" })
-  assert.match(nativeBacktick, /`a'b\.js`/)
-  assert.equal((nativeBacktick.match(/`/g) ?? []).length, 2)
+  assert.ok(nativeBacktick.includes("`` a`b.js ``"), nativeBacktick)
+  assert.doesNotMatch(nativeBacktick, /a'b\.js/)
   assert.equal(nativeBacktick.trimStart().includes("\n"), false)
   ctx.session.context = async () => [{ type: "assistant", id: "fn1", model: { providerID: "agy-client" },
     content: [tool("a\nb.js"), tool("a\rb.js"), tool("a`b.js")] }]
   await watcher.ingestCliTurn("fn-cli")
   const cliNote = await watcher.pendingCliNote("fn-cli")
   assert.equal(cliNote.includes("\n"), false)
-  assert.equal((cliNote.match(/`/g) ?? []).length, 2)
-  assert.match(cliNote, /`a'b\.js`/)
+  assert.ok(cliNote.includes("`` a`b.js ``"), cliNote)
+  assert.doesNotMatch(cliNote, /a'b\.js/)
+  assert.ok(cliNote.length <= 350)
 })
 
 test("evicting generation during in-flight CLI turn discards stale result even if session restarts", async (t) => {
@@ -308,17 +309,19 @@ test("evicting generation during in-flight CLI turn discards stale result even i
   assert.equal(await watcher.pendingCliNote("victim"), null)
 })
 
-test("CLI ingestion applies one shared deadline across session.get, sessionProvider, and context", async (t) => {
+test("CLI ingestion applies one shared deadline across onboarded, session.get, sessionProvider, and context", async (t) => {
   const { root, put } = await fixture(t)
   await put("a.js", lines(700))
   const never = () => new Promise(() => {})
-  for (const [name, ctx] of [
-    ["session.get", { session: { get: never, context: async () => [row("m", "a.js")] } }],
-    ["agent.get", { session: { get: async () => ({ location: { directory: root }, agent: "build" }), context: async () => [row("m", "a.js")] }, agent: { get: never } }],
-    ["model.default", { session: { get: async () => ({ location: { directory: root } }), context: async () => [row("m", "a.js")] }, model: { default: never } }],
-    ["session.context", { session: { get: async () => ({ location: { directory: root }, model: { providerID: "agy-client" } }), context: never } }],
+  const okCtx = { session: { get: async () => ({ location: { directory: root }, model: { providerID: "agy-client" } }), context: async () => [row("m", "a.js")] } }
+  for (const [name, ctx, onboarded] of [
+    ["onboarded", okCtx, never],
+    ["session.get", { session: { get: never, context: async () => [row("m", "a.js")] } }, async () => true],
+    ["agent.get", { session: { get: async () => ({ location: { directory: root }, agent: "build" }), context: async () => [row("m", "a.js")] }, agent: { get: never } }, async () => true],
+    ["model.default", { session: { get: async () => ({ location: { directory: root } }), context: async () => [row("m", "a.js")] }, model: { default: never } }, async () => true],
+    ["session.context", { session: { get: async () => ({ location: { directory: root }, model: { providerID: "agy-client" } }), context: never } }, async () => true],
   ]) {
-    const w = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true, deadlineMs: 80, waitMs: 250 })
+    const w = createLayoutWatcher(ctx, { directory: root, onboarded, deadlineMs: 80, waitMs: 250 })
     const start = Date.now()
     await w.ingestCliTurn(`stall-${name}`)
     const elapsed = Date.now() - start
