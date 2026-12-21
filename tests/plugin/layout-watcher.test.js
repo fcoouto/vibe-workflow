@@ -1,0 +1,255 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { classifyFile, noteLayoutAwareness, LAYOUT_NOTE, createLayoutWatcher, registerLayoutWatcher } from "../../src/layout-watcher.js"
+
+const lines = (n, trailing = true) => Array(n).fill("x").join("\n") + (trailing ? "\n" : "")
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "layout-test-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const put = async (path, text) => {
+    await mkdir(join(root, path, ".."), { recursive: true })
+    await writeFile(join(root, path), text)
+  }
+  const session = { location: { directory: root }, model: { providerID: "agy-client" } }
+  const ctx = { session: { get: async () => session, context: async () => [] } }
+  const watcher = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true })
+  const run = async (path, options = {}) => {
+    const event = { tool: "write", status: "completed", sessionID: "s", input: { path }, result: { content: "" }, ...options }
+    await watcher.onAfter(event)
+    return event.result.content
+  }
+  return { root, put, watcher, run, ctx, session }
+}
+const tool = (path) => ({ type: "tool", name: "write", executed: true, state: { status: "completed", input: { path } } })
+const row = (id, path) => ({ type: "assistant", id, model: { providerID: "agy-client" }, content: [tool(path)] })
+
+test("classifies code, tests, and exclusions in precedence order", () => {
+  for (const ext of ["tsx", "jsx", "vue", "svelte", "astro", "css", "scss", "sass", "less", "html", "htm"])
+    assert.deepEqual(classifyFile(`src/a.${ext}`), { kind: "ui", cap: 300 })
+  for (const path of ["src/a.py", "src/a.ts", "src/a.js", "src/a.mjs", "src/a.go", "src/a.rs", "src/contest/a.js", "src/rebuild/a.js"])
+    assert.deepEqual(classifyFile(path), { kind: "code", cap: 600 })
+  for (const path of ["tests/foo.py", "src/App.test.tsx", "foo_test.go", "test_bar.py"])
+    assert.deepEqual(classifyFile(path), { kind: "test", cap: 1000 })
+  for (const path of ["tests/data.json", "src/foo.test.d.ts", "tests/foo.min.js", ".git/a.js", "node_modules/a.js",
+    "dist/a.js", "build/a.js", ".next/a.js", ".venv/a.js", "__pycache__/a.py", "coverage/a.js", "vendor/a.js",
+    "target/a.rs", ".vibe-workflow/a.js", "docs/superpowers/a.js", "migrations/a.sql", "prisma/migrations/001.sql",
+    "app/migrations/001.sql", "__snapshots__/a.js", "package-lock.json", "pnpm-lock.yaml", "Cargo.lock", "x.lock",
+    "x.min.js", "x.bundle.js", "x.bundle.v2.js", "x.generated.ts", "x.gen.v2.ts", "x.d.ts", "x.snap", "x.json", "x.md", "x.svg"])
+    assert.equal(classifyFile(path), null, path)
+})
+
+test("tool note is gated, idempotent and preserves other notes", () => {
+  const tools = Object.fromEntries(["edit", "write", "patch", "read"].map((x) => [x, { description: "base\n\nother note" }]))
+  noteLayoutAwareness(tools, true)
+  noteLayoutAwareness(tools, true)
+  for (const x of ["edit", "write", "patch"]) assert.equal(tools[x].description, `base\n\nother note\n\n${LAYOUT_NOTE}`)
+  assert.equal(tools.read.description, "base\n\nother note")
+  noteLayoutAwareness(tools, false)
+  assert.equal(tools.edit.description, "base\n\nother note")
+})
+
+test("native boundaries, trailing newlines, and cadence", async (t) => {
+  const { put, run, root, ctx } = await fixture(t)
+  for (const [file, cap, toolName] of [["a.tsx", 300, "write"], ["b.py", 600, "edit"], ["c.test.js", 1000, "write"]]) {
+    for (const trailing of [true, false]) {
+      await put(file, lines(cap, trailing))
+      assert.equal(await run(file, { tool: toolName }), "")
+    }
+    await put(file, lines(cap + 1, false))
+    assert.match(await run(join(root, file), { tool: toolName }), new RegExp(`${cap + 1} lines`))
+  }
+  await put("rel.tsx", lines(301, false))
+  assert.match(await run("rel.tsx", { tool: "edit" }), /301 lines/)
+  const off = createLayoutWatcher(ctx, { directory: root, onboarded: async () => false })
+  const offEvent = { tool: "write", status: "completed", sessionID: "s", input: { path: "rel.tsx" }, result: { content: "" } }
+  await off.onAfter(offEvent)
+  assert.equal(offEvent.result.content, "")
+  for (const n of [310, 350, 409, 410]) {
+    await put("cadence.tsx", lines(n))
+    assert.equal(Boolean(await run("cadence.tsx")), n === 310 || n === 410)
+  }
+})
+
+test("content guards and 512KB boundary", async (t) => {
+  const { put, run } = await fixture(t)
+  for (const [file, data, warning] of [
+    ["binary.js", "x\n".repeat(4095) + "x\0" + lines(700), false],
+    ["after.js", "x\n".repeat(4096) + "\0" + lines(700), true],
+    ["gen.js", lines(4) + "// @generated\n" + lines(700), false],
+    ["later.js", lines(5) + "# DO NOT EDIT\n" + lines(700), true],
+    ["min.js", "x".repeat(2001) + "\n" + lines(700), false],
+    ["exact.js", "x\n".repeat(262144), true],
+    ["large.js", "x\n".repeat(262144) + "x", true],
+  ]) {
+    await put(file, data)
+    const out = await run(file)
+    assert.equal(Boolean(out), warning, file)
+    if (file === "large.js") {
+      assert.match(out, /over 512 KB/)
+      assert.equal(await run(file), "")
+    }
+    if (file === "exact.js") assert.match(out, /262144 lines/)
+  }
+})
+
+test("rejects escapes and skips no-op or unsuccessful events", async (t) => {
+  const { root, put, run } = await fixture(t)
+  const outside = await mkdtemp(join(tmpdir(), "layout-outside-"))
+  t.after(() => rm(outside, { recursive: true, force: true }))
+  await writeFile(join(outside, "big.js"), lines(700))
+  await symlink(join(outside, "big.js"), join(root, "link.js"))
+  await put("a.js", lines(700))
+  for (const path of ["../outside.py", `${root}-other/big.js`, "link.js", "missing.js", "a\\b.js", "a\0.js"])
+    assert.equal(await run(path), "")
+  assert.equal(await run("a.js", { status: "failed" }), "")
+  assert.equal(await run("a.js", { tool: "patch", result: { content: "", metadata: { files: [
+    { file: "a.js", status: "deleted" }, { file: "a.js", status: "modified", additions: 0, deletions: 0 },
+  ] } } }), "")
+})
+
+test("hook registration fails silently and inspection/warning counts are bounded", async (t) => {
+  const { root, put, watcher } = await fixture(t)
+  for (let i = 0; i < 16; i++) await put(`ok${i}.js`, lines(10))
+  await put("17th.js", lines(700))
+  const capped = { tool: "patch", status: "completed", sessionID: "s16", result: { content: "", metadata: { files:
+    [...Array.from({ length: 16 }, (_, i) => ({ file: `ok${i}.js`, status: "added" })), { file: "17th.js", status: "added" }] } } }
+  await watcher.onAfter(capped)
+  assert.equal(capped.result.content, "")
+  for (let i = 0; i < 17; i++) await put(`${i}.js`, lines(700))
+  const event = { tool: "patch", status: "completed", sessionID: "s", result: { content: "", metadata: { files:
+    Array.from({ length: 17 }, (_, i) => ({ file: `${i}.js`, status: "added" })) } } }
+  await watcher.onAfter(event)
+  assert.equal(event.result.content.split("vibe-workflow:").length - 1, 3)
+  assert.equal((await registerLayoutWatcher({}, { directory: root, onboarded: () => { throw Error() } })).registered, false)
+  assert.equal((await registerLayoutWatcher({ tool: { hook: () => { throw Error() } } }, { directory: root })).registered, false)
+})
+
+test("CLI note is idempotent, supports child/parts/edit/compact cap, clean turns clear it, native provider makes no context read", async (t) => {
+  const { put, ctx, watcher, session } = await fixture(t)
+  await put("a.js", lines(700))
+  let calls = 0
+  ctx.session.context = async () => { calls++; return { messages: [row("m1", "a.js")] } }
+  session.model.providerID = "native"
+  await watcher.ingestCliTurn("s")
+  assert.equal(calls, 0)
+  session.model.providerID = "agy-client"
+  session.parentID = "parent-1"
+  await watcher.ingestCliTurn("s")
+  const note = await watcher.pendingCliNote("s")
+  assert.match(note, /`a.js` \(700L\/600 code\)/)
+  assert.equal(await watcher.pendingCliNote("s"), note)
+  await watcher.ingestCliTurn("s")
+  assert.equal(await watcher.pendingCliNote("s"), null)
+
+  ctx.session.context = async () => ({ messages: [{ type: "assistant", id: "p1", model: { providerID: "agy-client" },
+    parts: [{ ...tool("a.js"), name: "edit" }] }] })
+  await watcher.ingestCliTurn("child-parts")
+  assert.match(await watcher.pendingCliNote("child-parts"), /`a.js` \(700L\/600 code\)/)
+
+  const nested = [0, 1, 2].map((i) => `src/features/alpha/beta/gamma/delta/epsilon/zeta/module_${i}_with_long_name.js`)
+  for (const p of nested) await put(p, lines(700))
+  ctx.session.context = async () => [{ type: "assistant", id: "nest", model: { providerID: "agy-client" }, content: nested.map(tool) }]
+  await watcher.ingestCliTurn("nested")
+  const nestedNote = await watcher.pendingCliNote("nested")
+  assert.ok(nestedNote.length <= 350, `expected <= 350, got ${nestedNote.length}`)
+  assert.equal(nestedNote.includes("\n"), false)
+  assert.equal((nestedNote.match(/`/g) ?? []).length % 2, 0)
+
+  const longPath = `${`${"a".repeat(29)}/`.repeat(9)}${"b".repeat(27)}.js`
+  assert.equal(longPath.length, 300)
+  await put(longPath, lines(700))
+  ctx.session.context = async () => [row("long", longPath)]
+  await watcher.ingestCliTurn("long")
+  const longNote = await watcher.pendingCliNote("long")
+  assert.ok(longNote.length <= 350, `expected <= 350, got ${longNote.length}`)
+  assert.equal((longNote.match(/`/g) ?? []).length, 2)
+  assert.match(longNote, /`…[^`]*b{27}\.js` \(700L\/600 code\)/)
+})
+
+test("CLI skips nativeMessages and seenCliMessages duplicates", async (t) => {
+  const { put, ctx, watcher, run } = await fixture(t)
+  await put("dup.js", lines(700))
+  await run("dup.js", { sessionID: "native-s", messageID: "nm1", assistantMessageID: "nm2" })
+  ctx.session.context = async () => [row("nm1", "dup.js"), row("nm2", "dup.js")]
+  await watcher.ingestCliTurn("cli-dedup")
+  assert.equal(await watcher.pendingCliNote("cli-dedup"), null)
+
+  await put("seen.js", lines(700))
+  ctx.session.context = async () => [row("sm1", "seen.js")]
+  await watcher.ingestCliTurn("cli-seen")
+  assert.match(await watcher.pendingCliNote("cli-seen"), /`seen.js`/)
+  // Bump file by +100 so only seenCliMessages prevents re-warning the same row id.
+  await put("seen.js", lines(810))
+  await watcher.ingestCliTurn("cli-seen")
+  assert.equal(await watcher.pendingCliNote("cli-seen"), null)
+})
+
+test("late CLI turn cannot survive a new turn or abort, and abort clears pending note", async (t) => {
+  const { put, ctx, watcher } = await fixture(t)
+  await put("a.js", lines(700))
+  ctx.session.context = async () => [row("seed", "a.js")]
+  await watcher.ingestCliTurn("s")
+  assert.match(await watcher.pendingCliNote("s"), /a\.js/)
+  watcher.onTurnAbort("s")
+  assert.equal(await watcher.pendingCliNote("s"), null)
+
+  for (const action of ["onTurnStart", "onTurnAbort"]) {
+    let release
+    let started
+    const ready = new Promise((resolve) => { started = resolve })
+    ctx.session.context = () => { started(); return new Promise((resolve) => { release = resolve }) }
+    const pending = watcher.ingestCliTurn("s")
+    await ready
+    watcher[action]("s")
+    release([row(action, "a.js")])
+    await pending
+    assert.equal(await watcher.pendingCliNote("s"), null)
+  }
+})
+
+test("CLI location switch ignores rows from another checkout or missing/relative previous directory", async (t) => {
+  const { root, put, ctx, watcher } = await fixture(t)
+  await put("old.js", lines(700))
+  await put("new.js", lines(700))
+  for (const [id, prev] of [
+    ["abs", { previous: { location: { directory: join(root, "..") } } }],
+    ["missing", {}],
+    ["rel", { previous: { location: { directory: "relative/dir" } } }],
+  ]) {
+    ctx.session.context = async () => ({ data: [row(`old-${id}`, "old.js"),
+      { type: "location-switched", ...prev }, row(`new-${id}`, "new.js")] })
+    await watcher.ingestCliTurn(`loc-${id}`)
+    const note = await watcher.pendingCliNote(`loc-${id}`)
+    assert.match(note, /new\.js/, id)
+    assert.doesNotMatch(note, /old\.js/, id)
+  }
+})
+
+test("forget clears session caches, close stops work, and maps evict at bounds", async (t) => {
+  const { put, ctx, watcher, run } = await fixture(t)
+  await put("a.js", lines(700))
+  assert.match(await run("a.js", { sessionID: "sf" }), /700 lines/)
+  assert.equal(await run("a.js", { sessionID: "sf" }), "")
+  ctx.session.context = async () => [row("mf", "a.js")]
+  await watcher.ingestCliTurn("sf")
+  watcher.forget("sf")
+  assert.equal(await watcher.pendingCliNote("sf"), null)
+  assert.match(await run("a.js", { sessionID: "sf" }), /700 lines/)
+
+  for (let i = 0; i < 129; i++) {
+    ctx.session.context = async () => [row(`e-${i}`, "a.js")]
+    await watcher.ingestCliTurn(`ev-${i}`)
+  }
+  assert.equal(await watcher.pendingCliNote("ev-0"), null)
+  assert.match(await watcher.pendingCliNote("ev-128"), /a\.js/)
+
+  watcher.close()
+  assert.equal(await watcher.pendingCliNote("ev-128"), null)
+  assert.equal(await run("a.js", { sessionID: "after-close" }), "")
+  ctx.session.context = async () => [row("after-close", "a.js")]
+  await watcher.ingestCliTurn("after-close")
+  assert.equal(await watcher.pendingCliNote("after-close"), null)
+})
