@@ -137,11 +137,14 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     const included = []
     for (const item of items) {
       const suffix = ` (${item.over ? ">512KB" : `${item.count}L`}/${item.cap} ${LABEL[item.kind]})`
-      let path = item.rel
-      let part = `${codeSpan(path)}${suffix}`
+      let part = `${codeSpan(item.rel)}${suffix}`
       if (result === PREFIX && result.length + part.length > 350) {
-        path = `…${path.slice(-80)}`
-        part = `${codeSpan(path)}${suffix}`
+        const budget = 350 - PREFIX.length - suffix.length
+        let tail = item.rel.slice(-80)
+        while (tail.length && codeSpan(`…${tail}`).length > budget) {
+          tail = tail.slice(tail.match(/^`+/)?.[0].length || 1)
+        }
+        part = `${codeSpan(`…${tail}`)}${suffix}`
       }
       const next = result + (result === PREFIX ? "" : ", ") + part
       if (next.length > 350) break
@@ -178,20 +181,21 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   }
   async function ingest(sessionID, gen, stopAt) {
     try {
-      const boundedRead = (promise) => {
+      const boundedRead = (fn) => {
         const ms = stopAt - Date.now()
-        return ms <= 0 ? Promise.resolve(undefined) : waitFor(promise, ms)
+        if (ms <= 0) return Promise.resolve(undefined)
+        return waitFor(Promise.resolve().then(fn).catch(() => undefined), ms)
       }
-      if (!root || await boundedRead(enabled()) !== true || !current(sessionID, gen)) return
-      const infoRaw = await boundedRead(ctx.session.get({ sessionID }))
+      if (!root || await boundedRead(() => enabled()) !== true || !current(sessionID, gen)) return
+      const infoRaw = await boundedRead(() => ctx.session.get({ sessionID }))
       const info = infoRaw?.data ?? infoRaw
       if (!info || !current(sessionID, gen)) return
-      const provider = await boundedRead(sessionProvider(ctx, info))
+      const provider = await boundedRead(() => sessionProvider(ctx, info))
       if (!isCliProvider(provider, cliProviders) || !current(sessionID, gen)) return
       if (typeof info.location?.directory !== "string" || !isAbsolute(info.location.directory)) return
-      const here = await boundedRead(realpath(root))
-      if (!here || await boundedRead(realpath(info.location.directory)) !== here || !current(sessionID, gen)) return
-      const raw = await boundedRead(ctx.session.context({ sessionID }))
+      const here = await boundedRead(() => realpath(root))
+      if (!here || await boundedRead(() => realpath(info.location.directory)) !== here || !current(sessionID, gen)) return
+      const raw = await boundedRead(() => ctx.session.context({ sessionID }))
       if (!current(sessionID, gen)) return
       const list = Array.isArray(raw) ? raw : raw?.messages ?? raw?.data
       if (!Array.isArray(list)) return
@@ -211,14 +215,14 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
         if (row?.type !== "assistant" || typeof row.id !== "string" || !isCliProvider(row.model?.providerID, cliProviders) ||
             native.has(row.id) || seen.has(row.id) || !folders[i]) continue
         if (Date.now() >= stopAt) return
-        if (await boundedRead(realpath(folders[i]).catch(() => null)) !== here) continue
+        if (await boundedRead(() => realpath(folders[i])) !== here) continue
         ids.push(row.id)
         const parts = Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []
         for (const part of parts) if (part?.type === "tool" && ["write", "edit"].includes(part.name) &&
           part.executed === true && part.state?.status === "completed" && typeof part.state.input?.path === "string")
           paths.push(part.state.input.path)
       }
-      const items = await boundedRead(gather(paths))
+      const items = await boundedRead(() => gather(paths))
       if (!Array.isArray(items) || !current(sessionID, gen)) return
       for (const id of ids) bounded(seen, id, true, 256)
       const candidates = items.filter((item) => shouldWarn(sessionID, item)).slice(0, 3)

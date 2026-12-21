@@ -290,6 +290,48 @@ test("newline and CR filenames are rejected and backtick filenames keep exact na
   assert.ok(cliNote.includes("`` a`b.js ``"), cliNote)
   assert.doesNotMatch(cliNote, /a'b\.js/)
   assert.ok(cliNote.length <= 350)
+
+  for (const [id, file] of [["bt60", `${"`".repeat(60)}.js`], ["bt90", `dir/${"`".repeat(90)}.js`]]) {
+    await put(file, lines(700))
+    ctx.session.context = async () => [row(id, file)]
+    await watcher.ingestCliTurn(id)
+    const note = await watcher.pendingCliNote(id)
+    assert.ok(note && note.length <= 350, `${id}: ${note?.length}`)
+    assert.equal(note.includes("\n"), false)
+    const span = note.match(/: (`+)(.*)\1 \(700L\/600 code\)$/)
+    assert.ok(span, `${id}: unbalanced or malformed span in ${note}`)
+  }
+})
+
+test("expired deadline skips or absorbs rejecting session.context without unhandledRejection", async (t) => {
+  const { root } = await fixture(t)
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on("unhandledRejection", onUnhandled)
+  t.after(() => process.off("unhandledRejection", onUnhandled))
+
+  let contextCalls = 0
+  const expiredCtx = {
+    session: {
+      get: async () => { await new Promise((r) => setTimeout(r, 40)); return { location: { directory: root }, model: { providerID: "agy-client" } } },
+      context: () => { contextCalls++; return Promise.reject(new Error("expired boom")) },
+    },
+  }
+  const w1 = createLayoutWatcher(expiredCtx, { directory: root, onboarded: async () => true, deadlineMs: 10, waitMs: 100 })
+  await w1.ingestCliTurn("exp")
+  assert.equal(contextCalls, 0)
+  assert.equal(await w1.pendingCliNote("exp"), null)
+
+  const lateRejectCtx = {
+    session: {
+      get: async () => ({ location: { directory: root }, model: { providerID: "agy-client" } }),
+      context: () => new Promise((_, reject) => setTimeout(() => reject(new Error("late boom")), 40)),
+    },
+  }
+  const w2 = createLayoutWatcher(lateRejectCtx, { directory: root, onboarded: async () => true, deadlineMs: 15, waitMs: 100 })
+  await w2.ingestCliTurn("late")
+  await new Promise((r) => setTimeout(r, 60))
+  assert.deepEqual(unhandled, [])
 })
 
 test("evicting generation during in-flight CLI turn discards stale result even if session restarts", async (t) => {
