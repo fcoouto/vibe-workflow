@@ -3705,6 +3705,9 @@ test("odd context events do not throw", async (t) => {
   await assert.doesNotReject(f.run(f.root, { event: {} }))
   await assert.doesNotReject(f.run(f.root, { event: { sessionID: "ses_1" } }))
   await assert.doesNotReject(f.run(new Error("gone")))
+  const badTools = { sessionID: "ses_1" }
+  Object.defineProperty(badTools, "tools", { get() { throw new Error("bad tools") } })
+  await assert.doesNotReject(f.run(f.root, { event: badTools }))
 })
 
 test("a request without edit tools reads no session", async (t) => {

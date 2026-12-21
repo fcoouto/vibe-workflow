@@ -1103,9 +1103,9 @@ export default {
       // can touch the shared tool objects in between. A request without edit tools (read-only agents) reads nothing.
       // Every request with them rebuilds the note, even when the decision fails.
       let editDecision = null
-      let isOnboarded = false
+      let layoutOnboarded = null
       try { if (!closed && hasEditTools(event?.tools)) editDecision = editNote.note(event.sessionID) } catch {}
-      if (!closed && hasEditTools(event?.tools)) isOnboarded = await onboarded().catch(() => false)
+      try { if (!closed && hasEditTools(event?.tools)) layoutOnboarded = onboarded().catch(() => false) } catch {}
       try {
         if (!closed && event?.tools?.skill?.input?.properties?.id) {
           const enabled = await creativeTimOn()
@@ -1120,10 +1120,13 @@ export default {
       try {
         if (editDecision) {
           const note = await editDecision
-          if (!closed) {
-            noteEditTools(event.tools, note)
-            noteLayoutAwareness(event.tools, isOnboarded)
-          }
+          if (!closed) noteEditTools(event.tools, note)
+        }
+      } catch {}
+      try {
+        if (layoutOnboarded !== null) {
+          const isOnboarded = await layoutOnboarded
+          if (!closed) noteLayoutAwareness(event.tools, isOnboarded)
         }
       } catch {}
     })
