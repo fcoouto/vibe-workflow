@@ -30,12 +30,51 @@ Then register it. Search the project for the file name of the nearest comparable
 Every manifest, package file list, export list or index that names that file must
 also name the new one. Report the lists you changed, or "no list names it".
 
+## File health, size caps, and reuse
+
+- **One job per file.** Give each file one clear responsibility that a beginner or agent
+  can read in one pass.
+- **Check if it already exists first.** Before creating a UI component (button, dropdown,
+  dialog, badge, header, card or input) or shared helper, inspect `components/`, `ui/`,
+  `hooks/`, `data/`, `lib/`, `shared/` or the project's equivalent. Reuse or extend an
+  existing piece instead of making a competing copy.
+- **Advisory targets.** Use 300 lines for UI, 600 lines for backend or general code, and
+  1,000 lines for tests. A project's recorded layout overrides these defaults. Ignore
+  lockfiles, generated or minified files, snapshots, migrations, and data or JSON files.
+- **Gradual convergence.** Never rewrite or move existing code unasked. Even when a request names a large file,
+  if it already exceeds its target or the edit would cross it, do not add new functions,
+  components or UI sections inline. Check for reusable pieces and existing domain or role folders first
+  (such as `engine/<domain>/`, `components/`, `data/` or `lib/`) before creating a flat
+  sibling. Put new logic in a small focused file and keep only minimal wiring (import,
+  re-export or render call) in the large file. Smallest change never means growing an already-oversized file inline.
+  At the end of the reply, note its line count and offer a separate follow-up split for
+  user approval.
+- **During planning.** Inspect touched file line counts and search for reusable components/helpers
+  before finalizing the file list. Place new code in small focused files. Fold small safe extractions
+  into the plan as explicit tasks, or propose a separate follow-up when structural debt is heavy.
+
 ## Hints, not rules
 
 Some signs suggest a folder may help: several files that share a domain, or one folder
 that mixes domains and keeps growing. Treat them as a prompt, not a trigger. Raise one
 proposal at the end of the task and let the user decide. Do not move files on your own.
 A folder with one file is fine when the ecosystem requires it.
+In particular, a folder with around 15–20 or more files mixing distinct jobs, such as
+screens, feature panels, shared UI primitives and data helpers, warrants one grouping
+proposal at the end of the task. Do not move files silently.
+
+## Project layout and Agent Harness audit (on request)
+
+When the user asks to evaluate, audit or make the project compliant, or invokes
+`/vibe-project-layout`, begin with read-only inspection. Inspect the tree, recorded layout
+and test baseline. Rank oversized files against language targets or recorded caps, files
+mixing multiple jobs, duplicated or competing components/helpers, and crowded mixed folders
+or unclear boundaries.
+
+Present a prioritized plan separating quick incremental wins, including safe extractions
+and reuse consolidations, from larger moves. For moves, use the source-to-destination map
+in Restructure on request and include any proposed `## Project layout` update. Wait for
+user approval before editing or moving files.
 
 ## Restructure on request
 
@@ -72,6 +111,7 @@ instructions file (`AGENTS.md`, or the file the project already uses), under a
 has no agent instructions file, ask before creating one. Keep it to about ten lines that
 say where new code, tests, scripts and docs go, which lists a new file must be added to,
 and each path a tool pins. Record rules, never a file listing, because a listing ages.
+The section may also record project-specific file-size caps when they differ from defaults.
 When a restructure changes the layout, update those lines
 in the same change (commit or pull request). When the project has no recorded layout
 yet, offer once, at the end of the task, to record the layout you followed. If the

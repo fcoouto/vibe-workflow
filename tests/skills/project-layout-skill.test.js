@@ -67,10 +67,10 @@ test("no skill file names writing-plans or carries a machine path", async () => 
   }
 })
 
-test("layouts has at most four example trees and the convention-owned folders", async () => {
+test("layouts has at most five example trees and the convention-owned folders", async () => {
   const text = await read("references/layouts.md")
   const trees = (text.match(/^```/gm) || []).length / 2
-  assert.ok(trees >= 1 && trees <= 4, `trees: ${trees}`)
+  assert.ok(trees >= 1 && trees <= 5, `trees: ${trees}`)
   hasAll(text, ["app/", "tests/", "skills/<id>/SKILL.md"])
 })
 
@@ -140,4 +140,56 @@ test("a move outside a git repository or of an untracked file uses plain mv", as
 
 test("a direct move also fixes the lists that name the moved file", async () => {
   hasAll(await read("references/procedure.md"), ["Its references include any list that names it."])
+})
+
+test("description triggers on large files, reuse, crowded folders and audits", async () => {
+  const text = await read("SKILL.md")
+  const description = text.split("\n")[2]
+  hasAll(description, [">300 lines UI", ">600 lines code", ">1000 lines tests", "component", "helper", "crowded", "Agent Harness", "audit"])
+  assert.doesNotMatch(description.slice("description: ".length), /: /, "description must not contain an unquoted colon")
+  hasAll(text, ["move nothing the user did not ask for directly or approve in a plan."])
+})
+
+test("file health guidance covers reuse, size targets and gradual convergence", async () => {
+  hasAll(await read("references/procedure.md"), [
+    "## File health, size caps, and reuse", "One job per file", "Check if it already exists first",
+    "components/", "ui/", "hooks/", "data/", "lib/", "shared/",
+    "300 lines", "600 lines", "1,000 lines", "recorded layout overrides",
+    "lockfiles", "generated", "minified", "snapshots", "migrations", "data", "JSON",
+    "Even when a request names a large file", "would cross", "existing domain or role folders first",
+    "minimal wiring", "Smallest change never means growing an already-oversized file inline",
+    "line count", "follow-up split",
+  ])
+})
+
+test("planning considers sizes and reuse before deciding files", async () => {
+  hasAll(await read("references/procedure.md"), [
+    "During planning", "before finalizing", "line counts", "reusable components/helpers",
+    "small safe extractions", "separate follow-up", "heavy",
+  ])
+})
+
+test("crowded mixed folders prompt one proposal without silent moves", async () => {
+  const text = (await read("references/procedure.md")).split("## Hints, not rules")[1].split("## ")[0]
+  hasAll(text, ["15–20", "distinct jobs", "one", "proposal at the end of the task", "Do not move files"])
+})
+
+test("on-request audit is read-only and waits for approval", async () => {
+  const text = (await read("references/procedure.md")).split("## Project layout and Agent Harness audit (on request)")[1]?.split("\n## ")[0]
+  assert.ok(text, "missing audit section")
+  hasAll(text, ["read-only", "tree", "recorded layout", "test baseline", "oversized files", "multiple jobs",
+    "duplicated", "components/helpers", "crowded mixed folders", "prioritized plan", "quick", "larger moves",
+    "source-to-destination map", "user approval"])
+})
+
+test("layout recording allows project-specific file-size caps", async () => {
+  const text = (await read("references/procedure.md")).split("## Recording the layout")[1]
+  hasAll(text, ["project-specific file-size caps"])
+})
+
+test("web example explains beginner folder roles", async () => {
+  const text = (await read("references/layouts.md")).split("## Frontend or full-stack web app (example, not rule)")[1]?.split("\n## ")[0]
+  assert.ok(text, "missing web example")
+  hasAll(text, ["pages/", "screens", "components/", "reusable UI", "data/", "saving", "loading", "API", "state",
+    "lib/", "pure helpers", "tests/", "docs/"])
 })

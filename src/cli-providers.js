@@ -8,7 +8,7 @@ export const CLI_PROVIDERS = Object.freeze(Object.assign(Object.create(null), {
     pluginID: "opencode-agy-client",
     questionTool: "ask_question",
     moveTool: "session move",
-    notesBudget: 6200,
+    notesBudget: 6500,
     noCreativeTimBudget: 4500,
   }),
 }))

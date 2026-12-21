@@ -20,6 +20,19 @@ A new test goes beside its domain's tests. A new doc goes in `docs/`. A shipped 
 where the package's `files` list expects it.
 Add it to that list when the list names files one by one.
 
+## Frontend or full-stack web app (example, not rule)
+
+```
+pages/           # screens
+components/      # reusable UI pieces
+data/            # saving, loading, API access and state
+lib/             # small pure helpers
+tests/
+docs/
+```
+
+Follow the project's own conventions when a framework or existing layout uses other paths.
+
 ## Python package (example, not rule)
 
 ```

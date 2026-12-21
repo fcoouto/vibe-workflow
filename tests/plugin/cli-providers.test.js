@@ -26,6 +26,8 @@ test("CLI_PROVIDERS is immutable at runtime and lookup helpers fail closed on un
   assert.equal(agy?.pluginID, "opencode-agy-client")
   assert.equal(agy?.questionTool, "ask_question")
   assert.equal(agy?.moveTool, "session move")
+  assert.equal(agy?.notesBudget, 6500)
+  assert.equal(agy?.noCreativeTimBudget, 4500)
   assert.equal(isCliProvider("agy-client"), true)
   for (const other of [null, undefined, "", "openai", "claude-agent", "__proto__", "toString", 42]) {
     assert.equal(cliProvider(other), null, String(other))
