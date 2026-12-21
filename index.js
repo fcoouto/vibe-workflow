@@ -1117,18 +1117,22 @@ export default {
         const { state } = await inspectRouter()
         await noteModel(event, state === "on")
       } catch {}
+      let note = null
+      let hasEditNote = false
+      let isOnboarded = false
       try {
         if (editDecision) {
-          const note = await editDecision
-          if (!closed) noteEditTools(event.tools, note)
+          note = await editDecision
+          hasEditNote = true
         }
       } catch {}
       try {
-        if (layoutOnboarded !== null) {
-          const isOnboarded = await layoutOnboarded
-          if (!closed) noteLayoutAwareness(event.tools, isOnboarded)
-        }
+        if (layoutOnboarded !== null) isOnboarded = await layoutOnboarded
       } catch {}
+      if (!closed) {
+        try { if (hasEditNote) noteEditTools(event.tools, note) } catch {}
+        try { if (layoutOnboarded !== null) noteLayoutAwareness(event.tools, isOnboarded) } catch {}
+      }
     })
     // agy-client clears input.system in its own context hook, so AGY sessions get their notes through the session's
     // instruction entry, written on each prompt. Other sessions keep the context hook above.
