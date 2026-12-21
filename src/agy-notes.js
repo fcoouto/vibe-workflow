@@ -60,14 +60,16 @@ const CREATIVE_TIM_LOAD = "vibe-workflow: Load creative-tim-ui before designing 
   "unavailable; install nothing and configure no registry.\n"
 const TEST_RULE = "vibe-workflow: Before you call a change done, run the task's named test command, or the affected tests of " +
   "the changed modules plus their callers; run the full suite only when the task names it."
+const LAYOUT_RULE = "Layout: keep files small (300 UI/600 code/1000 test; recorded overrides), reuse shared UI/helpers first; " +
+  "on oversized files put new code in a domain/role or sibling file with thin wiring and flag split; no silent moves."
 const OVERRIDE = "An explicit user request in this session overrides these defaults."
 const cleanTool = (value) => typeof value === "string" && value.trim() ? value.trim() : null
 const coreOf = (questionTool) => {
   const ask = cleanTool(questionTool)
   return `vibe-workflow: Project policy.${ask ? ` Ask with ${ask} for choices/approvals.` : ""} ` +
     "Brainstorming: builder check on projects or risky small changes (money/credentials/prod/data/irreversible); up to five " +
-    "costliest flaws, no rewrites, path only, level 3 (top tier off-router). Writing-plans: vibe-project-layout (moves as own " +
-    "task); name pre-approved method; unless reversible, fresh level-3 review (spec gaps, order, failure modes/reference checks, " +
+    "costliest flaws, no rewrites, path only, level 3 (top tier off-router). Writing-plans: vibe-project-layout " +
+    "(300/600/1000 caps, reuse first, splits/moves as task); name pre-approved method; unless reversible, fresh level-3 review (spec gaps, order, failure modes/reference checks, " +
     "misreadable steps, task tests), fix without 2nd review."
 }
 const testGate = (queuePath) => "Tests: task/affected tests per change; full gate once (unmodified, clean tree before/after, " +
@@ -94,7 +96,7 @@ const CREATIVE_TIM_POLICY = "Require UI implementers to load creative-tim-ui. " 
 
 // The coordinator's rules: newline-separated by domain, with git/parallel, security, and Creative Tim strictly gated.
 function projectPolicy({ gitWorkflow, shipCheck, creativeTim, queuePath, questionTool }) {
-  const parts = [coreOf(questionTool), testGate(queuePath), UI]
+  const parts = [coreOf(questionTool), testGate(queuePath), UI, LAYOUT_RULE]
   if (gitWorkflow?.state === "on") {
     parts.push(GIT_ON, PARALLEL_ON, FINISH_ON, gitWorkflow.agent_merge === true ? MERGE_ON : MERGE_OFF,
       gitWorkflow.worktree_cleanup === true ? CLEANUP_ON : CLEANUP_OFF)
@@ -117,7 +119,7 @@ export function agyWorkflowNotes({ topLevel = false, onboarded = false, gitWorkf
     const ask = cleanTool(questionTool)
     if (ask) notes.push(`vibe-workflow: Ask with ${ask} for choices and approvals.`)
   } else if (onboarded === true) {
-    notes.push(TEST_RULE)
+    notes.push(TEST_RULE + "\n" + LAYOUT_RULE)
   }
   return notes
 }

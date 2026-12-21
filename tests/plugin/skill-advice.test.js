@@ -97,8 +97,10 @@ const PLAN_STEP = "After your self-review and before you ask for theirs, unless 
 const PLAN = "vibe-workflow: your human partner pre-approved the execution method you recommend; treat it as already " +
   "supplied, name it, and do not ask which one to use. Still ask them to review the plan, and wait for that review before " +
   "implementing. Before you fill in each task's Files block, follow the vibe-project-layout skill: put every new file " +
-  "and test where the project's recorded layout says. If a file belongs elsewhere or a folder needs splitting, propose it " +
-  "as its own task for your human partner to approve, never as a silent move. " + PLAN_STEP + " " + QUESTION + LAST
+  "and test where the project's recorded layout says, check whether reusable components or helpers already exist before adding new ones, " +
+  "and check touched files against the advisory size targets (300 lines UI, 600 code, 1000 tests; recorded layout overrides). " +
+  "If a file belongs elsewhere, a folder needs splitting, or an oversized file needs extraction, propose a small safe split " +
+  "as its own task or a separate follow-up when debt is heavy, for your human partner to approve, never as a silent move. " + PLAN_STEP + " " + QUESTION + LAST
 const DESIGN = "vibe-workflow: your human partner asks that the design check match the stakes. Run the builder check for a " +
   "project, and also for a small change where a mistake could lose real money, expose credentials, break production or " +
   "users' data, or cannot be undone. Other small changes skip it, as the skill says. Add one request to its prompt: " +

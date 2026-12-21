@@ -381,6 +381,10 @@ const ALL = { topLevel: true, onboarded: true, gitWorkflow: { state: "on", agent
 const CREATIVE_TIM_LOAD = "vibe-workflow: Load creative-tim-ui before designing or editing any UI/UX, or pause and ask if unavailable; " +
   "install nothing and configure no registry.\n" + CREATIVE_TIM_FOUNDATION
 const FAMILY = /gemini|claude|gpt|opus|sonnet/i
+const LAYOUT_RULE = "Layout: keep files small (300 UI/600 code/1000 test; recorded overrides), reuse shared UI/helpers first; " +
+  "on oversized files put new code in a domain/role or sibling file with thin wiring and flag split; no silent moves."
+const TEST_RULE = "vibe-workflow: Before you call a change done, run the task's named test command, or the affected tests of " +
+  "the changed modules plus their callers; run the full suite only when the task names it."
 
 test("every AGY session gets the frontend context; un-onboarded top-level gets its question tool; Creative Tim and the test rule follow their settings", () => {
   assert.deepEqual(agyWorkflowNotes(), [FRONTEND_CONTEXT])
@@ -395,14 +399,15 @@ test("every AGY session gets the frontend context; un-onboarded top-level gets i
   assert.deepEqual(agyWorkflowNotes({ creativeTim: true }), [FRONTEND_CONTEXT, CREATIVE_TIM_LOAD])
   const sized = agyWorkflowNotes({ onboarded: true })
   assert.equal(sized.length, 2)
-  assert.match(sized[1], /run the task's named test command/)
-  assert.match(sized[1], /run the full suite only when the task names it/)
+  assert.equal(sized[1], TEST_RULE + "\n" + LAYOUT_RULE)
+  assert.ok(!agyWorkflowNotes({ onboarded: false }).join("\n").includes(LAYOUT_RULE))
 })
 
 test("a subagent gets the frontend context, Creative Tim and the test rule, never the coordinator rules", () => {
   const child = agyWorkflowNotes({ ...ALL, topLevel: false })
   assert.equal(child.length, 3)
   assert.equal(child[0], FRONTEND_CONTEXT)
+  assert.equal(child[2], TEST_RULE + "\n" + LAYOUT_RULE)
   const text = child.join("\n\n")
   assert.equal(text.split(CREATIVE_TIM_FOUNDATION).length, 2)
   for (const coordinator of ["ask_question", "[BLOCKED]", "vibe-security-review", "vibe-project-layout", "## Execution Strategy", CREATIVE_TIM_REVIEW]) {
@@ -415,6 +420,8 @@ test("a top-level session gets the project policy separated by newlines with its
   const policy = notes.at(-1)
   assert.ok(policy.includes("\n"), "policy lines are newline-separated")
   const text = notes.join("\n\n")
+  assert.ok(text.includes("Writing-plans: vibe-project-layout (300/600/1000 caps, reuse first, splits/moves as task);"))
+  assert.ok(text.includes(LAYOUT_RULE))
   for (const part of ["ask_question", "builder check", "money/credentials/prod/data/irreversible", "up to five",
     "vibe-project-layout", "fix without 2nd review", "## Execution Strategy", "Executing-plans:", "Subagent-driven:",
     "pre-approved", "Approve the plan with one orchestrator", "UI polish", "impeccable", "hardens input/display/network first",
@@ -486,13 +493,13 @@ test("a close while the folder is checked stops the prompt before any agent read
   assert.deepEqual(agentReads, [])
 })
 
-test("the worst-case entry stays under 6200 characters with Smart Router on or off, and without Creative Tim under 4500", () => {
+test("the worst-case entry stays under 6500 characters with Smart Router on or off, and without Creative Tim under 4500", () => {
   const entry = (options, routerOn) => [primaryCheckoutNote("/Users/example/very/long/project/checkout/path"),
     bridgeNote("/Users/example/.local/state/vibe-workflow/smart-router/orchestrator/vibe-select", { routerOn, onboarded: true }),
     ...agyWorkflowNotes(options)].join("\n\n")
   for (const routerOn of [true, false]) {
     const worst = entry(ALL, routerOn).length
-    assert.ok(worst < 6200, `routerOn ${routerOn}: worst case is ${worst} characters`)
+    assert.ok(worst < 6500, `routerOn ${routerOn}: worst case is ${worst} characters`)
     const withoutCreativeTim = entry({ ...ALL, creativeTim: false }, routerOn).length
     assert.ok(withoutCreativeTim < 4500, `routerOn ${routerOn}: without Creative Tim the entry is ${withoutCreativeTim} characters`)
   }
