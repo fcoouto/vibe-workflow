@@ -12,6 +12,7 @@ import { NOTICES as AGY_NOTICES } from "../../src/agy-client.js"
 import { DISPATCH_NOTE } from "../../src/dispatch-note.js"
 import { bridgeNote, ENTRY_KEY, routerNote } from "../../src/agy-notes.js"
 import { FRONTEND_CONTEXT } from "../../src/skill-advice.js"
+import { LAYOUT_NOTE } from "../../src/layout-watcher.js"
 
 // Spawned selectors inherit this, so a real CLI can never reach the network.
 process.env.VCW_TEST_HOME = mkdtempSync(join(tmpdir(), "vcw-test-home-"))
@@ -323,7 +324,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/layout-watcher.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -1574,6 +1575,23 @@ test("security review command forwards the skill line and strips mentions", asyn
     assert.deepEqual(prompts[1].skills, [{ name: "y" }])
     assert.equal(prompts[1].sessionID, "s1")
     assert.equal(prompts[1].delivery, "d")
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("project layout command forwards the audit request and optional arguments", async () => {
+  const commands = new Map(), prompts = []
+  const f = await fixture(checkedSelect, listed(info()), {
+    command: { transform: async (cb) => cb({ add: (c) => commands.set(c.name, c) }) },
+    session: { prompt: async (p) => { prompts.push(p) } },
+  })
+  try {
+    const command = commands.get("vibe-project-layout")
+    assert.ok(command)
+    assert.equal(command.description, "Audit this project's layout, oversized files and reusable structure.")
+    await command.execute({ sessionID: "s1", prompt: { text: "" } })
+    await command.execute({ sessionID: "s1", prompt: { text: " src/ui " } })
+    assert.equal(prompts[0].text, "Use the vibe-project-layout skill for a full project layout and Agent Harness audit.")
+    assert.equal(prompts[1].text, "Use the vibe-project-layout skill for a full project layout and Agent Harness audit. src/ui")
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -3577,8 +3595,8 @@ async function editNoteFixture(t, { enabled = true } = {}) {
   }
   return { root, linked, run, note: primaryCheckoutNote, countReads: () => { const start = reads; return () => reads - start } }
 }
-const editBare = { edit: "Edit.", write: "Write.", patch: "Patch." }
-const editNoted = (text) => ({ edit: `Edit.\n\n${text}`, write: `Write.\n\n${text}`, patch: `Patch.\n\n${text}` })
+const editBare = { edit: `Edit.\n\n${LAYOUT_NOTE}`, write: `Write.\n\n${LAYOUT_NOTE}`, patch: `Patch.\n\n${LAYOUT_NOTE}` }
+const editNoted = (text) => ({ edit: `Edit.\n\n${text}\n\n${LAYOUT_NOTE}`, write: `Write.\n\n${text}\n\n${LAYOUT_NOTE}`, patch: `Patch.\n\n${text}\n\n${LAYOUT_NOTE}` })
 
 test("edit tools carry the primary checkout note in the primary checkout", async (t) => {
   const f = await editNoteFixture(t)
@@ -3601,6 +3619,85 @@ test("moving to a worktree removes the note", async (t) => {
 test("no note when the workflow is off", async (t) => {
   const f = await editNoteFixture(t, { enabled: false })
   assert.deepEqual(await f.run(f.root), editBare)
+})
+
+test("layout awareness and native warnings follow onboarding and rebuild shared descriptions", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "layout-plugin-")))
+  t.after(() => rm(root, { recursive: true }))
+  const after = []
+  const h = host(root, {}, undefined, {
+    tool: { hook: async (name, handler) => { if (name === "execute.after") after.push(handler) } },
+  })
+  const cleanup = await (await load()).setup(h.ctx)
+  t.after(() => cleanup?.())
+  await writeFile(join(root, "View.tsx"), "line\n".repeat(350))
+  const tools = Object.fromEntries(["edit", "write", "patch"].map((name) => [name, { description: name }]))
+  const context = () => h.hooks.get("context")({ sessionID: "ses_layout", tools })
+  const runEdit = async () => {
+    const event = { tool: "edit", status: "completed", sessionID: "ses_layout",
+      input: { path: "View.tsx" }, result: { content: "edited" } }
+    for (const handler of after) await handler(event)
+    return event.result.content
+  }
+  await context()
+  for (const tool of Object.values(tools)) assert.ok(!tool.description.includes(LAYOUT_NOTE))
+  assert.equal(await runEdit(), "edited")
+  await preference(root, true)
+  await context()
+  await context()
+  for (const tool of Object.values(tools)) assert.equal(tool.description.split(LAYOUT_NOTE).length - 1, 1)
+  assert.match(await runEdit(), /View\.tsx.*350 lines/)
+  assert.equal(await runEdit(), "edited")
+  await preference(root, "{invalid")
+  await context()
+  for (const tool of Object.values(tools)) assert.ok(!tool.description.includes(LAYOUT_NOTE))
+})
+
+test("CLI oversized notes follow completed turns and clear on clean, aborted, moved and deleted sessions", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "layout-cli-")))
+  t.after(() => rm(root, { recursive: true }))
+  await preference(root, true)
+  await writeFile(join(root, "View.tsx"), "line\n".repeat(350))
+  const events = eventStream(), entries = new Map()
+  let rows = [], sequence = 0
+  const h = host(root, {}, undefined, {
+    event: { subscribe: events.subscribe },
+    session: {
+      get: async () => ({ location: { directory: root }, model: { id: "model", providerID: "agy-client" } }),
+      context: async () => rows,
+      instructions: { entry: {
+        put: async ({ sessionID, value }) => entries.set(sessionID, value),
+        remove: async ({ sessionID }) => entries.delete(sessionID),
+      } },
+    },
+  })
+  const cleanup = await (await load()).setup(h.ctx)
+  t.after(() => cleanup?.())
+  const id = "ses_layout"
+  const prompt = async () => {
+    await h.hooks.get("prompt")({ sessionID: id, prompt: { text: "next" } })
+    return entries.get(id) ?? ""
+  }
+  const completeEdit = async () => {
+    rows = [{ type: "user" }, { type: "assistant", id: `msg_${++sequence}`, model: { providerID: "agy-client" },
+      content: [{ type: "tool", name: "edit", executed: true, state: { status: "completed", input: { path: "View.tsx" } } }] }]
+    await events.emit("session.execution.started", id)
+    await events.emit("session.execution.succeeded", id)
+    assert.match(await prompt(), /Oversized files.*View\.tsx.*350L\/300 UI/)
+    assert.match(await prompt(), /Oversized files.*View\.tsx/)
+  }
+  await completeEdit()
+  rows = [{ type: "user" }]
+  await events.emit("session.execution.started", id)
+  await events.emit("session.execution.succeeded", id)
+  assert.doesNotMatch(await prompt(), /Oversized files/)
+  for (const type of ["session.execution.failed", "session.execution.interrupted", "session.moved", "session.deleted"]) {
+    // A fresh session resets once-per-file warning state.
+    await events.emit("session.deleted", id)
+    await completeEdit()
+    await events.emit(type, id)
+    assert.doesNotMatch(await prompt(), /Oversized files/, type)
+  }
 })
 
 test("odd context events do not throw", async (t) => {

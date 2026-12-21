@@ -12,6 +12,7 @@ import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
+import { noteLayoutAwareness, registerLayoutWatcher } from "./src/layout-watcher.js"
 import { noteFrontendSkills, registerFrontendSkillGuidance } from "./src/skill-advice.js"
 import { createAgyClient, isOrchestrator, NOTICES as AGY_NOTICES, PROVIDER as AGY_PROVIDER, sessionModel, sessionProvider } from "./src/agy-client.js"
 import { hasCliPlugin } from "./src/cli-providers.js"
@@ -400,6 +401,7 @@ export default {
     // launcher is null until the endpoint has started, and when it cannot start at all.
     let endpoint = null
     let endpointStart = null
+    let layoutWatcher = null
     const agyNotes = createAgyNotes(ctx, { notesFor: async ({ sessionID, canEdit, topLevel, cli, directory: sessionDir, parentID }) => {
       const [editText, router, gitState, isOnboarded, hasShipCheck, hasCreativeTim, started] = await Promise.all([
         canEdit ? editNote.note(sessionID, { directory: sessionDir, parentID }).catch(() => null) : null,
@@ -411,6 +413,10 @@ export default {
         topLevel ? ensureEndpoint().catch(() => null) : null,
       ])
       const notes = editText ? [editText] : []
+      if (isOnboarded) {
+        const layoutText = await layoutWatcher?.pendingCliNote(sessionID).catch(() => null)
+        if (layoutText) notes.push(layoutText)
+      }
       notes.push(...agyWorkflowNotes({ topLevel, onboarded: isOnboarded, gitWorkflow: gitState, shipCheck: hasShipCheck,
         creativeTim: hasCreativeTim, questionTool: cli?.questionTool }))
       // Top-level sessions get the bridge/launcher line; child sessions get only the negative guard against built-in subagents.
@@ -425,6 +431,7 @@ export default {
       dispatchNotes.forget(sessionID)
       reminder.forgetSession(sessionID)
       agyNotes.forget(sessionID)
+      layoutWatcher?.forget(sessionID)
     }
     let closed = false
     const project = createProjectSettings(directory)
@@ -712,6 +719,10 @@ export default {
         try {
           const sessionID = event?.data?.sessionID
           if (typeof sessionID !== "string") continue
+          if (event.type === "session.execution.started") layoutWatcher?.onTurnStart(sessionID)
+          else if (event.type === "session.execution.succeeded") layoutWatcher?.ingestCliTurn(sessionID)
+          else if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") layoutWatcher?.onTurnAbort(sessionID)
+          else if (event.type === "session.moved") layoutWatcher?.forget(sessionID)
           if (event.type === "session.deleted") forgetSession(sessionID)
           // A moved session's notes are written again on its next prompt, in whichever copy it now sits.
           else if (event.type === "session.moved") agyNotes.forget(sessionID)
@@ -928,6 +939,7 @@ export default {
     const creativeTimOn = async () => (await creativeTim.inspect()).state === "on"
     const onboarded = async () => (await Promise.all([inspectRouter(), gitWorkflow.inspect(), sessionTitles.inspect(),
       securityReview.inspect()])).some(({ state }) => state === "on" || state === "off")
+    layoutWatcher = await registerLayoutWatcher(ctx, { onboarded, directory })
     // Reads main's settings only, so an older task worktree never overrides a choice saved on main. One read decides
     // both the saved choice and the fallback for projects onboarded before it, so the two never mix file versions.
     const securityGate = async () => {
@@ -989,6 +1001,11 @@ export default {
         if (!closed && typeof sessionID === "string" && (await inspectRouter()).state === "on") dispatchNotes.seats(sessionID, refs)
       } })
     await registerSkill(ctx, "vibe-project-layout")
+    await registerSkillCommand(ctx, {
+      name: "vibe-project-layout",
+      description: "Audit this project's layout, oversized files and reusable structure.",
+      line: "Use the vibe-project-layout skill for a full project layout and Agent Harness audit.",
+    })
     await registerSkill(ctx, "vibe-security-review")
     await registerSkillCommand(ctx, {
       name: "vibe-security-review",
@@ -1086,7 +1103,9 @@ export default {
       // can touch the shared tool objects in between. A request without edit tools (read-only agents) reads nothing.
       // Every request with them rebuilds the note, even when the decision fails.
       let editDecision = null
+      let isOnboarded = false
       try { if (!closed && hasEditTools(event?.tools)) editDecision = editNote.note(event.sessionID) } catch {}
+      if (!closed && hasEditTools(event?.tools)) isOnboarded = await onboarded().catch(() => false)
       try {
         if (!closed && event?.tools?.skill?.input?.properties?.id) {
           const enabled = await creativeTimOn()
@@ -1101,7 +1120,10 @@ export default {
       try {
         if (editDecision) {
           const note = await editDecision
-          if (!closed) noteEditTools(event.tools, note)
+          if (!closed) {
+            noteEditTools(event.tools, note)
+            noteLayoutAwareness(event.tools, isOnboarded)
+          }
         }
       } catch {}
     })
@@ -1148,6 +1170,7 @@ export default {
       googleLimit.close()
       advice.close()
       titles.close()
+      layoutWatcher?.close()
       notices.clear()
       picks.clear()
       reminder.clear()
