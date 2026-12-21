@@ -82,9 +82,15 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     return true
   }
 
+  const boundedRead = (fn, stopAt) => {
+    const ms = stopAt - Date.now()
+    if (ms <= 0) return Promise.resolve(undefined)
+    return waitFor(Promise.resolve().then(fn).catch(() => undefined), ms)
+  }
+
   async function inspect(raw) {
     try {
-      if (!root || typeof raw !== "string" || !raw.trim() || /[\0\r\n\\]/.test(raw) ||
+      if (!root || typeof raw !== "string" || !raw.trim() || /[\\<>\p{C}\p{Z}]/u.test(raw.replaceAll(" ", "")) ||
           raw.split("/").includes("..")) return null
       const path = resolve(root, raw)
       if (!inside(root, path)) return null
@@ -153,10 +159,11 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
     }
     return { note: included.length ? result : null, included }
   }
-  async function gather(paths) {
+  async function gather(paths, live) {
     const items = []
     const seenRel = new Set()
     for (const path of [...new Set(paths)].slice(0, 16)) {
+      if (!live()) break
       const item = await inspect(path)
       if (item && !seenRel.has(item.rel)) { seenRel.add(item.rel); items.push(item) }
     }
@@ -164,13 +171,17 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   }
   async function onAfter(event) {
     try {
-      if (event?.status !== "completed" || !["write", "edit", "patch"].includes(event.tool) || !await enabled()) return
+      if (typeof event?.sessionID !== "string" || !event.sessionID ||
+          event.status !== "completed" || !["write", "edit", "patch"].includes(event.tool)) return
+      const stopAt = Date.now() + deadlineMs
+      const live = () => !closed && Date.now() < stopAt
+      if (await boundedRead(() => enabled(), stopAt) !== true || !live()) return
       for (const id of [event.messageID, event.assistantMessageID]) if (typeof id === "string") bounded(native, id, true, 256)
       const paths = event.tool === "patch" ? (event.result?.metadata?.files ?? [])
         .filter((f) => (f?.status === "added" || f?.status === "modified") &&
           !(f.status === "modified" && f.additions === 0 && f.deletions === 0)).map((f) => f.file) : [event.input?.path]
-      const items = await gather(paths)
-      if (closed) return
+      const items = await boundedRead(() => gather(paths, live), stopAt)
+      if (!Array.isArray(items) || !live()) return
       const notes = []
       for (const item of items) {
         if (notes.length === 3) break
@@ -181,21 +192,18 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   }
   async function ingest(sessionID, gen, stopAt) {
     try {
-      const boundedRead = (fn) => {
-        const ms = stopAt - Date.now()
-        if (ms <= 0) return Promise.resolve(undefined)
-        return waitFor(Promise.resolve().then(fn).catch(() => undefined), ms)
-      }
-      if (!root || await boundedRead(() => enabled()) !== true || !current(sessionID, gen)) return
-      const infoRaw = await boundedRead(() => ctx.session.get({ sessionID }))
+      const read = (fn) => boundedRead(fn, stopAt)
+      const live = () => !closed && Date.now() < stopAt && current(sessionID, gen)
+      if (!root || await read(() => enabled()) !== true || !current(sessionID, gen)) return
+      const infoRaw = await read(() => ctx.session.get({ sessionID }))
       const info = infoRaw?.data ?? infoRaw
       if (!info || !current(sessionID, gen)) return
-      const provider = await boundedRead(() => sessionProvider(ctx, info))
+      const provider = await read(() => sessionProvider(ctx, info))
       if (!isCliProvider(provider, cliProviders) || !current(sessionID, gen)) return
       if (typeof info.location?.directory !== "string" || !isAbsolute(info.location.directory)) return
-      const here = await boundedRead(() => realpath(root))
-      if (!here || await boundedRead(() => realpath(info.location.directory)) !== here || !current(sessionID, gen)) return
-      const raw = await boundedRead(() => ctx.session.context({ sessionID }))
+      const here = await read(() => realpath(root))
+      if (!here || await read(() => realpath(info.location.directory)) !== here || !current(sessionID, gen)) return
+      const raw = await read(() => ctx.session.context({ sessionID }))
       if (!current(sessionID, gen)) return
       const list = Array.isArray(raw) ? raw : raw?.messages ?? raw?.data
       if (!Array.isArray(list)) return
@@ -215,25 +223,26 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
         if (row?.type !== "assistant" || typeof row.id !== "string" || !isCliProvider(row.model?.providerID, cliProviders) ||
             native.has(row.id) || seen.has(row.id) || !folders[i]) continue
         if (Date.now() >= stopAt) return
-        if (await boundedRead(() => realpath(folders[i])) !== here) continue
+        if (await read(() => realpath(folders[i])) !== here) continue
         ids.push(row.id)
         const parts = Array.isArray(row.content) ? row.content : Array.isArray(row.parts) ? row.parts : []
         for (const part of parts) if (part?.type === "tool" && ["write", "edit"].includes(part.name) &&
           part.executed === true && part.state?.status === "completed" && typeof part.state.input?.path === "string")
           paths.push(part.state.input.path)
       }
-      const items = await boundedRead(() => gather(paths))
+      const items = await read(() => gather(paths, live))
       if (!Array.isArray(items) || !current(sessionID, gen)) return
       for (const id of ids) bounded(seen, id, true, 256)
       const candidates = items.filter((item) => shouldWarn(sessionID, item)).slice(0, 3)
       const { note, included } = compact(candidates)
-      for (const item of included) markWarned(sessionID, item)
-      if (note) bounded(pending, sessionID, note, 128)
+      if (note) bounded(pending, sessionID, { note, items: included }, 128)
       else pending.delete(sessionID)
     } catch {}
   }
   function ingestCliTurn(id) {
-    if (closed || typeof id !== "string" || typeof ctx.session?.context !== "function") return Promise.resolve()
+    if (closed || typeof id !== "string" || !id) return Promise.resolve()
+    pending.delete(id)
+    if (typeof ctx.session?.context !== "function") return Promise.resolve()
     const stopAt = Date.now() + deadlineMs
     let gen = generations.get(id)
     if (gen === undefined) {
@@ -246,7 +255,12 @@ export function createLayoutWatcher(ctx, { onboarded, directory, cliProviders = 
   }
   async function pendingCliNote(id) {
     try { if (flights.has(id)) await waitFor(flights.get(id), waitMs) } catch {}
-    return closed ? null : pending.get(id) ?? null
+    if (closed) return null
+    const entry = pending.get(id)
+    if (!entry) return null
+    for (const item of entry.items) markWarned(id, item)
+    entry.items = []
+    return entry.note
   }
   function onTurnStart(id) { if (!closed && typeof id === "string") bounded(generations, id, ++nextGen, 128) }
   function onTurnAbort(id) { onTurnStart(id); pending.delete(id) }

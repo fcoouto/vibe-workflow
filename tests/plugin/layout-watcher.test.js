@@ -371,3 +371,101 @@ test("CLI ingestion applies one shared deadline across onboarded, session.get, s
     assert.equal(await w.pendingCliNote(`stall-${name}`), null, name)
   }
 })
+
+test("native onAfter bounds stalled onboarded, stops gather on deadline or close, and rejects non-string sessionID", async (t) => {
+  const { root, put, ctx } = await fixture(t)
+  await put("a.js", lines(700))
+  const never = () => new Promise(() => {})
+  const stalled = createLayoutWatcher(ctx, { directory: root, onboarded: never, deadlineMs: 60, waitMs: 200 })
+  const stalledEvent = { tool: "write", status: "completed", sessionID: "s-stall", input: { path: "a.js" }, result: { content: "" } }
+  const start = Date.now()
+  await stalled.onAfter(stalledEvent)
+  assert.ok(Date.now() - start < 200, "native onAfter hung on stalled onboarded")
+  assert.equal(stalledEvent.result.content, "")
+
+  for (let i = 0; i < 4; i++) await put(`g${i}.js`, lines(700))
+  const realNow = Date.now
+  let nowCalls = 0
+  t.after(() => { Date.now = realNow })
+  Date.now = () => (++nowCalls <= 5 ? 1000 : 2000)
+  const expiring = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true, deadlineMs: 50, waitMs: 200 })
+  const expEvent = { tool: "patch", status: "completed", sessionID: "s-exp", result: { content: "", metadata: { files:
+    Array.from({ length: 4 }, (_, i) => ({ file: `g${i}.js`, status: "added" })) } } }
+  await expiring.onAfter(expEvent)
+  Date.now = realNow
+  assert.equal(expEvent.result.content, "")
+  assert.equal(nowCalls, 7, `gather did not break on expired deadline (Date.now calls=${nowCalls})`)
+
+  let release
+  let entered
+  const ready = new Promise((r) => { entered = r })
+  const closing = createLayoutWatcher(ctx, {
+    directory: root,
+    onboarded: () => { entered(); return new Promise((r) => { release = r }) },
+    deadlineMs: 500,
+  })
+  const closeEvent = { tool: "write", status: "completed", sessionID: "s-close", input: { path: "a.js" }, result: { content: "" } }
+  const pending = closing.onAfter(closeEvent)
+  await ready
+  closing.close()
+  release(true)
+  await pending
+  assert.equal(closeEvent.result.content, "")
+
+  const guard = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true })
+  for (const sessionID of [undefined, null, "", 42, {}]) {
+    const bad = { tool: "write", status: "completed", sessionID, input: { path: "a.js" }, result: { content: "" } }
+    await guard.onAfter(bad)
+    assert.equal(bad.result.content, "", String(sessionID))
+  }
+})
+
+test("CLI does not mark files warned until pendingCliNote delivers the note", async (t) => {
+  const { root, put, ctx } = await fixture(t)
+  await put("race.js", lines(700))
+  const w = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true, waitMs: 30, deadlineMs: 200 })
+  ctx.session.context = () => new Promise((r) => setTimeout(() => r([row("race-1", "race.js")]), 60))
+  const firstIngest = w.ingestCliTurn("race")
+  assert.equal(await w.pendingCliNote("race"), null)
+  await firstIngest
+  ctx.session.context = async () => []
+  await w.ingestCliTurn("race")
+  assert.equal(await w.pendingCliNote("race"), null)
+  ctx.session.context = async () => [row("race-2", "race.js")]
+  await w.ingestCliTurn("race")
+  assert.match(await w.pendingCliNote("race"), /`race.js` \(700L\/600 code\)/)
+})
+
+test("newer CLI turn clears prior pending warning even if context times out or rejects", async (t) => {
+  const { root, put, ctx } = await fixture(t)
+  await put("stale.js", lines(700))
+  const w = createLayoutWatcher(ctx, { directory: root, onboarded: async () => true, deadlineMs: 50, waitMs: 200 })
+  ctx.session.context = async () => [row("t1-a", "stale.js")]
+  await w.ingestCliTurn("timeout-s")
+  assert.match(await w.pendingCliNote("timeout-s"), /stale\.js/)
+  ctx.session.context = () => new Promise(() => {})
+  await w.ingestCliTurn("timeout-s")
+  assert.equal(await w.pendingCliNote("timeout-s"), null)
+
+  ctx.session.context = async () => [row("t1-b", "stale.js")]
+  await w.ingestCliTurn("reject-s")
+  assert.match(await w.pendingCliNote("reject-s"), /stale\.js/)
+  ctx.session.context = () => Promise.reject(new Error("boom"))
+  await w.ingestCliTurn("reject-s")
+  assert.equal(await w.pendingCliNote("reject-s"), null)
+})
+
+test("inspect rejects control, BiDi, separator, and angle-bracket filenames while allowing ASCII spaces", async (t) => {
+  const { put, ctx, watcher, run } = await fixture(t)
+  const bad = ["esc\x1b.js", "bidi\u202e.js", "sep\u2028.js", "</context>big.js"]
+  const good = "my big file.js"
+  for (const name of [...bad, good]) await put(name, lines(700))
+  for (const name of bad) assert.equal(await run(name, { sessionID: "uni-n" }), "", JSON.stringify(name))
+  assert.match(await run(good, { sessionID: "uni-n" }), /`my big file\.js`/)
+  ctx.session.context = async () => [{ type: "assistant", id: "uni-c", model: { providerID: "agy-client" },
+    content: [...bad, good].map(tool) }]
+  await watcher.ingestCliTurn("uni-c")
+  const cliNote = await watcher.pendingCliNote("uni-c")
+  assert.match(cliNote, /`my big file\.js` \(700L\/600 code\)/)
+  for (const name of bad) assert.equal(cliNote.includes(name), false, JSON.stringify(name))
+})

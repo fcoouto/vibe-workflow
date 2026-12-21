@@ -175,7 +175,7 @@ test("crowded mixed folders prompt one proposal without silent moves", async () 
 })
 
 test("on-request audit is read-only and waits for approval", async () => {
-  const text = (await read("references/procedure.md")).split("## Project layout and Agent Harness audit (on request)")[1]
+  const text = (await read("references/procedure.md")).split("## Project layout and Agent Harness audit (on request)")[1]?.split("\n## ")[0]
   assert.ok(text, "missing audit section")
   hasAll(text, ["read-only", "tree", "recorded layout", "test baseline", "oversized files", "multiple jobs",
     "duplicated", "components/helpers", "crowded mixed folders", "prioritized plan", "quick", "larger moves",
@@ -188,7 +188,7 @@ test("layout recording allows project-specific file-size caps", async () => {
 })
 
 test("web example explains beginner folder roles", async () => {
-  const text = (await read("references/layouts.md")).split("## Frontend or full-stack web app (example, not rule)")[1]
+  const text = (await read("references/layouts.md")).split("## Frontend or full-stack web app (example, not rule)")[1]?.split("\n## ")[0]
   assert.ok(text, "missing web example")
   hasAll(text, ["pages/", "screens", "components/", "reusable UI", "data/", "saving", "loading", "API", "state",
     "lib/", "pure helpers", "tests/", "docs/"])
