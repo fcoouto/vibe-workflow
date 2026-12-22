@@ -464,3 +464,17 @@ python3 -B -m unittest tests.runtime.test_selector tests.runtime.test_readers te
 
 - `runtime/accounts/opencode_account.py` (999 lines), `runtime/selection/selector.py` (920), `tests/runtime/test_readers.py` (3,929) and `tests/runtime/test_selector.py` (2,929) are over their size targets. Each is a split candidate for a separate, approved change.
 - A Go limit-error handler, as the spec lists.
+
+## Execution notes
+
+Decisions taken while executing, where the plan above was wrong:
+
+- **New shipped module.** `scripts/validate.py` rejects a shipped Python module over 1,000 lines, and
+  `runtime/accounts/opencode_account.py` is at 999. Task 2's wiring therefore lives in the new
+  `runtime/plans/chatgpt/reading_pause.py` (`apply`, `background`, `recheck`), listed in `package.json`,
+  `scripts/manifest.py` and `tests/tooling/test_package.py`. `scripts/select.py` and
+  `LocalSource.recheck_quota` call it; `opencode_account.py` is unchanged. The "no new shipped file"
+  constraint above was the plan's own, not the spec's.
+- **Test fixtures.** The new reader test module takes fixtures through a `_fixture(name)` helper. A test
+  class bound to a module-level name is discovered and run a second time.
+- **Docs.** "Add tests for scope and recovery" stays in "Quota cooldowns for every plan" as its own sentence.
