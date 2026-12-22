@@ -35,7 +35,10 @@ A plan with no usage reading is exempt from rules 1 and 3 and from the
 reading-based part of rule 4. The exemption is listed by plan name in the
 conformance test, so a new plan must either conform or be exempted on purpose.
 
-## Where each plan stands
+## Where each plan stands today
+
+This table is the current behavior, before this change. After it, every bold
+ChatGPT cell is "yes".
 
 | Plan | Rule 1 | Rule 2 | Rule 3 | Rule 4 |
 |---|---|---|---|---|
