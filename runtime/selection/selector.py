@@ -538,16 +538,15 @@ def _usage_refresh(group, pool, qualifies, *, band=True):
 
 def _paused_usage_refresh(held, pool):
     """Whether the usage read of a ChatGPT route this pick held for quota is due. That background read can end the
-    pause when the plan resets early, even when no pick needs the route. A pause no batch can revise asks for
-    nothing. Never changes the pick."""
+    pause when the plan resets early, or give a fallback pause its real reset, even when no pick needs the route.
+    Never changes the pick."""
     try:
-        source = pool['source']
-        due, revisable = (getattr(source, name, None) for name in ('usage_refresh_due', 'chatgpt_pause_revisable'))
+        due = getattr(pool['source'], 'usage_refresh_due', None)
         wanted = [item for item in held if opencode_account.family(item) == 'chatgpt']
-        if not wanted or not callable(due) or not callable(revisable):
+        if not wanted or not callable(due):
             return False
         current = int(time.time()) if pool['fixed'] is None else pool['fixed']
-        return revisable(current) is True and due(copy.deepcopy(wanted[0]), current) is True
+        return due(copy.deepcopy(wanted[0]), current) is True
     except Exception:
         return False
 
