@@ -3799,16 +3799,6 @@ class ChatgptUsageTest(unittest.TestCase):
                                                     self.now)
         self.assertEqual((kept, excluded), ([], [dict(route=self.gpt_route["route"], reason="quota_exhausted")]))
 
-    def test_a_full_hint_creates_no_pause(self):
-        self.chatgpt()
-        limit = importlib.import_module("runtime.plans.chatgpt.limit")
-        self.assertEqual(self.read(self.now, self.meters(self.now, weekly=(100, 7200), five=(100, 3600))), "stored")
-        self.assertEqual(self.hints(self.now)["7d"]["used_percent"], 100)
-        self.assertFalse((self.settings.parent / limit.FILE).exists())
-        self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, self.now))
-        kept, excluded = self.observations.eligible([self.gpt_route], self.observations.LocalSource(self.settings),
-                                                    self.now)
-        self.assertEqual(([item["route"] for item in kept], excluded), ([self.gpt_route["route"]], []))
 
     def test_refresh_refuses_relative_or_unsafe_state_without_a_read(self):
         self.chatgpt()

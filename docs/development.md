@@ -819,6 +819,11 @@ error invalidates any revised estimate. Cached Codex quota evidence can move
 only the pause that was present when the read started. The plugin allows at
 most two limit-mark workers and retains only the newest pending notification.
 
+A stored complete Codex batch with a `5h` or `7d` window at 100% starts a
+Codex-sourced pause until that window's reset, or lengthens an active pause,
+after each background read and each inline recheck that released nothing
+(`runtime/plans/chatgpt/reading_pause.py`). It never shortens a pause.
+
 When a paused, billable route could fill an unmet pick or council seat, the
 request can use one bounded Codex quota read. It shares the ranking reader's
 lock and spacing. Synthetic tests cover an early weekly reset, concurrent picks,
@@ -1324,10 +1329,11 @@ Accepted limits, not guarantees:
 
 - Identity. Codex and OpenCode are assumed to be signed in to the same ChatGPT account, as the user accepted. Nothing
   checks it: OpenCode's token cannot read Codex limits (`docs/chatgpt-quota-spike.md`) and Codex's auth files are
-  never opened. With different accounts a pick can be misordered; it cannot be paused or authorized by a hint.
+  never opened. With different accounts a pick can be misordered, and a reading at 100% can pause ChatGPT until
+  a newer reading drops below 100%. A hint never authorizes a pick.
   A wrong-account reading over 90% can let a boosted rival up to 1.875 times pricier win.
-- Proxy. A Codex plan window is not OpenCode's allowance. It cannot see an app-specific cap, so OpenCode's own limit
-  error stays the only source of a ChatGPT pause, and a hint at 100% creates none.
+- Proxy. A Codex plan window is not OpenCode's allowance. It cannot see an app-specific cap. OpenCode's own limit
+  error and a complete Codex reading at 100% are the two sources of a ChatGPT pause.
 - Detection. A host login change that the account reader has not observed yet is not detectable by this cache. The
   account proof expires 15 minutes after its read, and hints stop being read with it. The change itself is detected
   only by a later successful account read, which runs on demand (a pick that needs the account), not on a timer, so

@@ -45,8 +45,9 @@ class LocalSource:
         now = int(time.time())
         family = self.quota_recheck_key(route)
         if family == 'chatgpt':
-            return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=marker,
-                                                          deadline=deadline, cancelled=cancelled)
+            from runtime.plans.chatgpt import reading_pause
+            return reading_pause.recheck(self.settings_path, route, now, marker=marker,
+                                         deadline=deadline, cancelled=cancelled)
         if family == 'go':
             return opencode_account.recheck_go_quota(self.settings_path, route, marker=marker,
                                                       deadline=deadline, cancelled=cancelled)

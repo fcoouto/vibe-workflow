@@ -123,6 +123,7 @@
     "runtime/plans/chatgpt/__init__.py",
     "runtime/plans/chatgpt/codex.py",
     "runtime/plans/chatgpt/limit.py",
+    "runtime/plans/chatgpt/reading_pause.py",
     "runtime/plans/go/__init__.py",
     "runtime/plans/go/usage.py",
     "runtime/plans/google/__init__.py",
