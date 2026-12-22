@@ -776,15 +776,37 @@ Only newer confirmed recovery clears a pause early. Missing usage alone,
 expired access and low headroom do not start fallback pauses. Estimated
 deadlines are neither ranking hints nor billing proof.
 
+Every plan adapter that has a usage reading follows these rules:
+
+1. **A reading starts a pause.** A complete reading that shows a window at 100%
+   with a valid future reset pauses the routes that window covers until that
+   reset. No failed request is needed first.
+2. **A failure uses the real reset.** A pause started by a provider limit error
+   uses the provider's reset when one is available, and the four-hour fallback
+   only when none is.
+3. **A later reading can lengthen a pause.** A reading at 100% with a later
+   reset extends an active pause, including a fallback one. No reading shortens
+   a pause except by rule 4.
+4. **Only newer proof releases early.** A pause ends before its deadline only
+   when a reading taken strictly after the evidence that started it shows the
+   window below 100%, or a new window. A new limit error cancels that release.
+   Missing, stale or failed readings release nothing.
+5. **No polling.** Readings happen only because a pick asked.
+
+A plan with no usage reading is exempt from rules 1 and 3 and from the
+reading-based part of rule 4.
+
 Claude applies limits to account windows, families or models. Go applies
 workspace windows across models. Antigravity uses a zero per quota group and
 window from `agy usage` or a group limit from `session.step.failed` events on
-`agy-client` turns. Google AI and ChatGPT
-use their existing limit events. Google's queued-event comparisons use the
+`agy-client` turns. Google AI uses its limit events and has no usage reading.
+ChatGPT uses its limit event and a complete Codex reading that shows a window
+at 100%. Google's queued-event comparisons use the
 same four hours; account ineligibility is a separate one-hour pause.
 
-For each new path in `config/routes.json`, add a real adapter case to
-`tests/runtime/test_quota_cooldown.py` and tests for scope and recovery.
+For each new path in `config/routes.json`, add a real adapter case to every
+test in `tests/runtime/test_quota_cooldown.py`, or list the path in `EXEMPT`
+there with its reason. Add tests for scope and recovery.
 Selection and council must agree. Reuse existing reads; never poll.
 
 ### On-demand ChatGPT cooldown recheck
