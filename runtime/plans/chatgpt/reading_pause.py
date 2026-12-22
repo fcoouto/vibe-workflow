@@ -6,22 +6,27 @@ released nothing, a stored complete batch with a full window starts a pause or l
 from pathlib import Path
 import time
 
-from runtime.accounts import opencode_account
+from runtime.accounts import opencode_account, subscription_billing
 from runtime.plans.chatgpt import limit as chatgpt_limit
 
 
-def apply(settings_path):
-    """Start or lengthen the pause from the batch stored for the current billable account. Optional: a failure
-    changes nothing, the reading stays a ranking hint and the next read tries again."""
+def apply(settings_path, *, route=None, marker=None, block=True):
+    """Start or lengthen the pause from the batch stored for the current billable account. With `route`, only while
+    that candidate's billing marker is still `marker`. Optional: a failure changes nothing, the reading stays a
+    ranking hint and the next read tries again."""
     try:
         now = int(time.time())
         store = opencode_account._store(settings_path)
         part = opencode_account._part(opencode_account.observations._read(store), 'chatgpt')
         account = opencode_account._billable(part, now)
         usage = opencode_account._usage(part, account) if account else None
-        if usage and usage.get('ok') is True:
-            chatgpt_limit.from_reading(Path(settings_path).parent, (account['key'], account['generation']),
-                                       usage.get('quota'), now)
+        if not usage or usage.get('ok') is not True:
+            return
+        if route is not None and subscription_billing.marker(
+                opencode_account._fact('chatgpt', account, route, 'unknown'), route, now) != marker:
+            return
+        chatgpt_limit.from_reading(Path(settings_path).parent, (account['key'], account['generation']),
+                                   usage.get('quota'), now, block=block)
     except (OSError, ValueError, TypeError, LookupError, RecursionError):
         pass
 
@@ -35,9 +40,11 @@ def background(settings_path, *, environ=None, command=None):
 
 
 def recheck(settings_path, route, now, *, marker, deadline=None, cancelled=lambda: False):
-    """A pick's inline recheck of a paused ChatGPT route: whether the pause was released."""
+    """A pick's inline recheck of a paused ChatGPT route: whether the pause was released. The stored batch is
+    applied only inside the recheck's own bounds: not cancelled, in time, for the candidate's own account, and
+    without waiting for a busy store."""
     released = opencode_account.recheck_chatgpt_limit(settings_path, route, now, marker=marker, deadline=deadline,
                                                       cancelled=cancelled)
-    if not released:
-        apply(settings_path)
+    if not released and not cancelled() and (deadline is None or time.monotonic() < deadline):
+        apply(settings_path, route=route, marker=marker, block=False)
     return released

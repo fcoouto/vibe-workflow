@@ -237,6 +237,26 @@ class ChatgptLimitTest(unittest.TestCase):
         self.assertEqual(again["until"], NOW + 86_400)
         self.assertEqual(chatgpt_limit.remaining(self.state, later, binding=self.BINDING), 86_160)
 
+    def test_a_reading_no_newer_than_the_release_does_not_pause_again(self):
+        first = chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(NOW, week=(100, 86_400)), NOW)
+        at = NOW + 120
+        with mock.patch("time.time", return_value=at):
+            chatgpt_limit.apply(self.state, first, self.BINDING, self.batch(at, week=(5, 86_280))["meters"], at,
+                                time.monotonic() + 5)
+        for read_at in (NOW + 60, at):  # read before the release proof, and in its own second
+            with self.subTest(read_at=read_at):
+                older = self.batch(read_at, week=(100, NOW + 86_400 - read_at))
+                self.assertIsNone(chatgpt_limit.from_reading(self.state, self.BINDING, older, at + 1))
+                self.assertIsNone(chatgpt_limit.remaining(self.state, at + 1, binding=self.BINDING))
+
+    def test_a_read_end_rounded_up_does_not_hide_a_limit_error_of_that_second(self):
+        batch = self.batch(NOW, week=(100, 86_400))
+        batch["latest"] = batch["meters"]["7d"]["latest"] = NOW + 1  # the reader rounds the read's end up
+        record = chatgpt_limit.from_reading(self.state, self.BINDING, batch, NOW)
+        self.assertEqual((record["marked_at"], record["observed_at_ms"]), (NOW, NOW * 1000))
+        _, floor = chatgpt_limit.record(self.state, NOW, NOW * 1000 + 500, "3" * 32)
+        self.assertEqual(floor, NOW + 86_400)  # the limit error was accepted, and the longer deadline kept
+
 
 class CodexWindowsTest(unittest.TestCase):
     """`read_windows`: ranking meters of the exact `codex` bucket, keyed by duration and stamped around the exchange."""

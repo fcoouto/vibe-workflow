@@ -1,5 +1,6 @@
 """A ChatGPT pause that starts from, or is lengthened by, a stored Codex reading, through the real entry points."""
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -82,6 +83,28 @@ class ChatgptReadingPauseTest(unittest.TestCase):
             self.assertEqual(self.background(start, self.meters(start, weekly=(100, 518_400), five=None)),
                              ("stored", 1))
         self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, start))
+
+    def test_a_recheck_that_may_not_act_writes_no_pause(self):
+        """A stored full batch is applied only inside the recheck's own bounds: not once it is cancelled or out
+        of time, and not for another account's candidate."""
+        start = self.now
+        full = self.meters(start, weekly=(100, 518_400), five=None)
+        with mock.patch.object(self.openc.chatgpt_limit, "from_reading", side_effect=OSError):
+            self.assertEqual(self.background(start, full), ("stored", 1))  # the batch is stored, no pause yet
+        marker = self.marker(start)
+
+        def recheck(**bounds):
+            with mock.patch("time.time", return_value=start), \
+                    mock.patch.object(self.openc.codex_reset, "read_windows", return_value=({}, None)):
+                return reading_pause.recheck(self.settings, self.gpt_route, start, **bounds)
+
+        for bounds in (dict(marker=marker, cancelled=lambda: True), dict(marker=marker, deadline=time.monotonic() - 1),
+                       dict(marker="0" * 64)):
+            with self.subTest(bounds=sorted(bounds)):
+                self.assertFalse(recheck(**bounds))
+                self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, start))
+        self.assertFalse(recheck(marker=marker))
+        self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, start), "quota_exhausted")
 
     def test_an_account_rotation_keeps_a_reading_started_pause(self):
         start = self.now

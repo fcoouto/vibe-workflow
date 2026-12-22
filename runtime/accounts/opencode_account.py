@@ -21,8 +21,8 @@ store.
 A fact only confirms the account. Positive Go and Claude meter evidence can refuse a recommendation, not authorize
 spending. ChatGPT has a separate limit mark.
 The OpenCode ChatGPT subject and the native Codex login are never merged into one identity. Codex plan windows are
-kept beside the proved ChatGPT binding as ranking hints only, on the accepted assumption that both are one account:
-they order comparable picks and never start, extend or clear a pause.
+kept beside the proved ChatGPT binding as ranking hints, on the accepted assumption that both are one account: they
+order comparable picks, and `runtime.plans.chatgpt.reading_pause` applies a full window to the limit mark.
 """
 import base64
 from contextlib import ExitStack, closing

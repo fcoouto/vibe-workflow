@@ -165,9 +165,10 @@ def apply(state_dir, original, binding, meters, now, deadline, *, floor=None, ca
         return updated
 
 
-def from_reading(state_dir, binding, batch, now):
+def from_reading(state_dir, binding, batch, now, *, block=True):
     """Start or lengthen the pause from one complete Codex batch with a full window. The record written, or None:
-    an incomplete batch, no full verified window, or an active pause that already lasts as long."""
+    an incomplete batch, no full verified window, an active pause that already lasts as long, a batch no newer than
+    the reading that released the pause early, or, with `block=False`, a busy store."""
     meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: True)
     if not meters or len(meters) != len(batch['meters']):
         return None
@@ -177,13 +178,19 @@ def from_reading(state_dir, binding, batch, now):
     if not full:
         return None
     end, window = max(full)
-    with storage._locked(state_dir / FILE, lock='.chatgpt-limit.lock') as path:
+    with storage._locked(state_dir / FILE, block=block, lock='.chatgpt-limit.lock') as path:
+        if path is None:
+            return None
         left = remaining(state_dir, now, binding=binding)  # the effective deadline: a revision may have released it
         if left is not None and now + left >= end:
             return None
         old = _valid(state_dir, now)
-        observed = max(batch['latest'] * 1000, old.get('observed_at_ms', 0) if old else 0)
-        value = dict(version=1, marked_at=min(batch['latest'], now), until=end, source='codex',
+        released = _revision(old, binding) if old else None
+        if released is not None and batch['earliest'] <= released['reference']['meter']['latest']:
+            return None  # only a reading taken after the release's proof can pause again
+        marked = min(batch['latest'], now)  # a read's end is rounded up: never stamp the record ahead of the clock
+        observed = max(marked * 1000, old.get('observed_at_ms', 0) if old else 0)
+        value = dict(version=1, marked_at=marked, until=end, source='codex',
                      observed_at_ms=observed, event_id=secrets.token_hex(16),
                      reference=_reference(window, meters), binding=list(binding))
         storage._write(path, value)
