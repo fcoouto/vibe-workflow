@@ -1,6 +1,7 @@
-"""The ChatGPT limit mark: OpenCode reported a usage limit, so ChatGPT routes pause until the Codex reset (read
-once from the Codex login, assumed to be the same ChatGPT account) or, without it, four hours. A new mark never
-shortens a still-valid pause."""
+"""The ChatGPT limit mark: OpenCode reported a usage limit, or a complete Codex reading showed a full window, so
+ChatGPT routes pause until the Codex reset (read from the Codex login, assumed to be the same ChatGPT account) or,
+without it, four hours. A new mark never shortens a still-valid pause."""
+import secrets
 import time
 
 from runtime.plans.chatgpt import codex as codex_reset
@@ -162,6 +163,38 @@ def apply(state_dir, original, binding, meters, now, deadline, *, floor=None, ca
 
         storage._write(path, updated, before_replace=verify)
         return updated
+
+
+def from_reading(state_dir, binding, batch, now, *, block=True):
+    """Start or lengthen the pause from one complete Codex batch with a full window. The record written, or None:
+    an incomplete batch, no full verified window, an active pause that already lasts as long, a batch no newer than
+    the reading that released the pause early, or, with `block=False`, a busy store."""
+    meters = usage_balance.batch_meters(batch, now=now, keep=lambda key: True)
+    if not meters or len(meters) != len(batch['meters']):
+        return None
+    full = [(meter['reset_at'], window) for window, meter in meters.items()
+            if window in usage_balance.LENGTHS and meter['used_percent'] == 100 and meter['discrete'] is True
+            and meter['duration'] == usage_balance.LENGTHS[window]]  # fresh: the reset is ahead and bounded
+    if not full:
+        return None
+    end, window = max(full)
+    with storage._locked(state_dir / FILE, block=block, lock='.chatgpt-limit.lock') as path:
+        if path is None:
+            return None
+        left = remaining(state_dir, now, binding=binding)  # the effective deadline: a revision may have released it
+        if left is not None and now + left >= end:
+            return None
+        old = _valid(state_dir, now)
+        released = _revision(old, binding) if old else None
+        if released is not None and batch['earliest'] <= released['reference']['meter']['latest']:
+            return None  # only a reading taken after the release's proof can pause again
+        marked = min(batch['latest'], now)  # a read's end is rounded up: never stamp the record ahead of the clock
+        observed = max(marked * 1000, old.get('observed_at_ms', 0) if old else 0)
+        value = dict(version=1, marked_at=marked, until=end, source='codex',
+                     observed_at_ms=observed, event_id=secrets.token_hex(16),
+                     reference=_reference(window, meters), binding=list(binding))
+        storage._write(path, value)
+    return value
 
 
 def revised_end(mark, reference, meters, *, now):

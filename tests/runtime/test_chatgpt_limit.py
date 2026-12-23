@@ -179,6 +179,84 @@ class ChatgptLimitTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
+    BINDING = ("a" * 32, "b" * 32)
+
+    def batch(self, at, **windows):
+        """A stored quota batch read at `at`: `week=(used, left)`, `five=(used, left)`."""
+        length = dict(week=("7d", 604_800), five=("5h", 18_000))
+        meters = {length[name][0]: dict(used_percent=used, earliest=at, latest=at, reset_at=at + left,
+                                        duration=length[name][1], discrete=True)
+                  for name, (used, left) in windows.items()}
+        return dict(earliest=at, latest=at, meters=meters)
+
+    def test_a_full_window_starts_a_codex_pause_until_the_latest_full_reset(self):
+        batch = self.batch(NOW, week=(100, 86_400), five=(100, 3600))
+        record = chatgpt_limit.from_reading(self.state, self.BINDING, batch, NOW)
+        self.assertEqual((record["source"], record["until"], record["binding"]),
+                         ("codex", NOW + 86_400, list(self.BINDING)))
+        self.assertEqual(record["reference"]["window"], "7d")
+        self.assertEqual(record["reference"]["siblings"], ["5h"])
+        self.assertEqual(chatgpt_limit.remaining(self.state, NOW, binding=self.BINDING), 86_400)
+        self.assertEqual(stat.S_IMODE((self.state / chatgpt_limit.FILE).stat().st_mode), 0o600)
+
+    def test_a_reading_without_a_usable_full_window_starts_nothing(self):
+        stale = self.batch(NOW - 900, week=(100, 86_400))
+        mismatched = self.batch(NOW, week=(100, 86_400), five=(40, 3600))
+        mismatched["meters"]["5h"]["earliest"] = NOW - 1
+        unverified = self.batch(NOW, week=(100, 86_400))
+        unverified["meters"]["duration:1209600"] = dict(unverified["meters"].pop("7d"), duration=1_209_600,
+                                                        discrete=False)
+        too_far = self.batch(NOW, week=(100, 604_800 + 61))  # later than a weekly window allows
+        for batch in (None, {}, self.batch(NOW, week=(99, 86_400)), self.batch(NOW, week=(100, 0)), stale, mismatched,
+                      unverified, too_far):
+            with self.subTest(batch=batch):
+                self.assertIsNone(chatgpt_limit.from_reading(self.state, self.BINDING, batch, NOW))
+                self.assertFalse((self.state / chatgpt_limit.FILE).exists())
+
+    def test_a_reading_lengthens_a_pause_and_never_shortens_one(self):
+        chatgpt_limit.record(self.state, NOW, NOW * 1000, "1" * 32)  # a four-hour fallback
+        at = NOW + 120
+        self.assertIsNone(chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(at, five=(100, 3600)), at))
+        self.assertEqual(chatgpt_limit._valid(self.state, at)["source"], "fallback")
+        record = chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(at, week=(100, 86_400)), at)
+        self.assertEqual((record["source"], record["until"]), ("codex", at + 86_400))
+        self.assertEqual(record["observed_at_ms"], at * 1000)  # the watermark never moves backwards
+        self.assertIsNone(chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(at, week=(100, 86_400)), at))
+
+    def test_a_full_reading_after_an_early_release_pauses_again(self):
+        first = chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(NOW, week=(100, 86_400)), NOW)
+        at = NOW + 120
+        healthy = self.batch(at, week=(5, 86_280))
+        with mock.patch("time.time", return_value=at):
+            released = chatgpt_limit.apply(self.state, first, self.BINDING, healthy["meters"], at,
+                                           time.monotonic() + 5)
+        self.assertIsNotNone(released)
+        self.assertIsNone(chatgpt_limit.remaining(self.state, at, binding=self.BINDING))
+        later = at + 120
+        again = chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(later, week=(100, 86_160)), later)
+        self.assertEqual(again["until"], NOW + 86_400)
+        self.assertEqual(chatgpt_limit.remaining(self.state, later, binding=self.BINDING), 86_160)
+
+    def test_a_reading_no_newer_than_the_release_does_not_pause_again(self):
+        first = chatgpt_limit.from_reading(self.state, self.BINDING, self.batch(NOW, week=(100, 86_400)), NOW)
+        at = NOW + 120
+        with mock.patch("time.time", return_value=at):
+            chatgpt_limit.apply(self.state, first, self.BINDING, self.batch(at, week=(5, 86_280))["meters"], at,
+                                time.monotonic() + 5)
+        for read_at in (NOW + 60, at):  # read before the release proof, and in its own second
+            with self.subTest(read_at=read_at):
+                older = self.batch(read_at, week=(100, NOW + 86_400 - read_at))
+                self.assertIsNone(chatgpt_limit.from_reading(self.state, self.BINDING, older, at + 1))
+                self.assertIsNone(chatgpt_limit.remaining(self.state, at + 1, binding=self.BINDING))
+
+    def test_a_read_end_rounded_up_does_not_hide_a_limit_error_of_that_second(self):
+        batch = self.batch(NOW, week=(100, 86_400))
+        batch["latest"] = batch["meters"]["7d"]["latest"] = NOW + 1  # the reader rounds the read's end up
+        record = chatgpt_limit.from_reading(self.state, self.BINDING, batch, NOW)
+        self.assertEqual((record["marked_at"], record["observed_at_ms"]), (NOW, NOW * 1000))
+        _, floor = chatgpt_limit.record(self.state, NOW, NOW * 1000 + 500, "3" * 32)
+        self.assertEqual(floor, NOW + 86_400)  # the limit error was accepted, and the longer deadline kept
+
 
 class CodexWindowsTest(unittest.TestCase):
     """`read_windows`: ranking meters of the exact `codex` bucket, keyed by duration and stamped around the exchange."""

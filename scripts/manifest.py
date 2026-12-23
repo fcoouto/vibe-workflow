@@ -6,7 +6,8 @@ RUNTIME = (  # paths under runtime/, without .py
     "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
     "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
     "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
-    "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/go/__init__", "plans/go/usage", "plans/google/__init__",
+    "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/chatgpt/reading_pause", "plans/go/__init__", "plans/go/usage",
+    "plans/google/__init__",
     "plans/google/limit", "plans/antigravity/__init__", "plans/antigravity/route", "plans/antigravity/agy",
 )
 FILES = (

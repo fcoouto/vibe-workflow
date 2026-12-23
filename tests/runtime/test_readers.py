@@ -2990,8 +2990,6 @@ class ChatgptUsageTest(unittest.TestCase):
         self.mark_quota(start, "1", self.meters(start, weekly=(100, 518_400), five=None))
         at = start + 900
         self.chatgpt(force=True, at=at)
-        source = self.observations.LocalSource(self.settings)
-        self.assertIs(source.chatgpt_pause_revisable(at), True)
 
         def read(**kwargs):
             self.openc.chatgpt_limit.record(self.settings.parent, at, at * 1000, "2" * 32)  # a fresh limit
@@ -3002,15 +3000,6 @@ class ChatgptUsageTest(unittest.TestCase):
                 mock.patch.object(self.openc.codex_reset, "read_windows", side_effect=read):
             self.assertEqual(self.openc.background_chatgpt_usage(self.settings, environ=self.environ), "stored")
         self.assertEqual(self.openc.quota_problem(self.settings, self.gpt_route, at), "quota_exhausted")
-
-    def test_a_fallback_pause_asks_for_no_background_read(self):
-        self.chatgpt()
-        start = self.now
-        source = self.observations.LocalSource(self.settings)
-        self.assertIs(source.chatgpt_pause_revisable(start), False)  # no pause
-        self.mark_quota(start, "1")  # no Codex reading: a four-hour fallback no batch can revise
-        self.assertEqual(json.loads((self.settings.parent / "chatgpt-limit.json").read_text())["source"], "fallback")
-        self.assertIs(source.chatgpt_pause_revisable(start), False)
 
     def test_a_shorter_reset_on_a_new_failure_keeps_the_active_fallback_floor(self):
         self.chatgpt()
@@ -3799,16 +3788,6 @@ class ChatgptUsageTest(unittest.TestCase):
                                                     self.now)
         self.assertEqual((kept, excluded), ([], [dict(route=self.gpt_route["route"], reason="quota_exhausted")]))
 
-    def test_a_full_hint_creates_no_pause(self):
-        self.chatgpt()
-        limit = importlib.import_module("runtime.plans.chatgpt.limit")
-        self.assertEqual(self.read(self.now, self.meters(self.now, weekly=(100, 7200), five=(100, 3600))), "stored")
-        self.assertEqual(self.hints(self.now)["7d"]["used_percent"], 100)
-        self.assertFalse((self.settings.parent / limit.FILE).exists())
-        self.assertIsNone(self.openc.quota_problem(self.settings, self.gpt_route, self.now))
-        kept, excluded = self.observations.eligible([self.gpt_route], self.observations.LocalSource(self.settings),
-                                                    self.now)
-        self.assertEqual(([item["route"] for item in kept], excluded), ([self.gpt_route["route"]], []))
 
     def test_refresh_refuses_relative_or_unsafe_state_without_a_read(self):
         self.chatgpt()

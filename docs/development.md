@@ -776,15 +776,37 @@ Only newer confirmed recovery clears a pause early. Missing usage alone,
 expired access and low headroom do not start fallback pauses. Estimated
 deadlines are neither ranking hints nor billing proof.
 
+Every plan adapter that has a usage reading follows these rules:
+
+1. **A reading starts a pause.** A complete reading that shows a window at 100%
+   with a valid future reset pauses the routes that window covers until that
+   reset. No failed request is needed first.
+2. **A failure uses the real reset.** A pause started by a provider limit error
+   uses the provider's reset when one is available, and the four-hour fallback
+   only when none is.
+3. **A later reading can lengthen a pause.** A reading at 100% with a later
+   reset extends an active pause, including a fallback one. No reading shortens
+   a pause except by rule 4.
+4. **Only newer proof releases early.** A pause ends before its deadline only
+   when a reading taken strictly after the evidence that started it shows the
+   window below 100%, or a new window. A new limit error cancels that release.
+   Missing, stale or failed readings release nothing.
+5. **No polling.** Readings happen only because a pick asked.
+
+A plan with no usage reading is exempt from rules 1 and 3 and from the
+reading-based part of rule 4.
+
 Claude applies limits to account windows, families or models. Go applies
 workspace windows across models. Antigravity uses a zero per quota group and
 window from `agy usage` or a group limit from `session.step.failed` events on
-`agy-client` turns. Google AI and ChatGPT
-use their existing limit events. Google's queued-event comparisons use the
+`agy-client` turns. Google AI uses its limit events and has no usage reading.
+ChatGPT uses its limit event and a complete Codex reading that shows a window
+at 100%. Google's queued-event comparisons use the
 same four hours; account ineligibility is a separate one-hour pause.
 
-For each new path in `config/routes.json`, add a real adapter case to
-`tests/runtime/test_quota_cooldown.py` and tests for scope and recovery.
+For each new path in `config/routes.json`, add a real adapter case to every
+test in `tests/runtime/test_quota_cooldown.py`, or list the path in `EXEMPT`
+there with its reason. Add tests for scope and recovery.
 Selection and council must agree. Reuse existing reads; never poll.
 
 ### On-demand ChatGPT cooldown recheck
@@ -797,6 +819,11 @@ error invalidates any revised estimate. Cached Codex quota evidence can move
 only the pause that was present when the read started. The plugin allows at
 most two limit-mark workers and retains only the newest pending notification.
 
+A stored complete Codex batch with a `5h` or `7d` window at 100% starts a
+Codex-sourced pause until that window's reset, or lengthens an active pause,
+after each background read and each inline recheck that released nothing
+(`runtime/plans/chatgpt/reading_pause.py`). It never shortens a pause.
+
 When a paused, billable route could fill an unmet pick or council seat, the
 request can use one bounded Codex quota read. It shares the ranking reader's
 lock and spacing. Synthetic tests cover an early weekly reset, concurrent picks,
@@ -806,10 +833,11 @@ Revised estimates report `source: "codex"` and `recovery: "unverified"`.
 A plan can reset before its scheduled time while other plans cover every pick,
 so no inline recheck runs. While a scored ChatGPT route is held for quota, a
 pick therefore asks for the background usage read when it is due (normal
-spacing: 900 seconds after a success). A fallback pause, which no Codex batch
-can revise, asks for nothing. When that read stores a batch, it
-revises the active pause under the same checks as the inline recheck. The pick
-itself never changes; the next one sees the plan again.
+spacing: 900 seconds after a success). A fallback pause asks for it too: no
+batch can release it, but a batch at 100% gives it the plan's real reset. When
+that read stores a batch, it revises the active pause under the same checks as
+the inline recheck. The pick itself never changes; the next one sees the plan
+again.
 
 ### Default quota rechecks
 
@@ -1302,10 +1330,11 @@ Accepted limits, not guarantees:
 
 - Identity. Codex and OpenCode are assumed to be signed in to the same ChatGPT account, as the user accepted. Nothing
   checks it: OpenCode's token cannot read Codex limits (`docs/chatgpt-quota-spike.md`) and Codex's auth files are
-  never opened. With different accounts a pick can be misordered; it cannot be paused or authorized by a hint.
+  never opened. With different accounts a pick can be misordered, and a reading at 100% can pause ChatGPT until
+  a newer reading drops below 100%. A hint never authorizes a pick.
   A wrong-account reading over 90% can let a boosted rival up to 1.875 times pricier win.
-- Proxy. A Codex plan window is not OpenCode's allowance. It cannot see an app-specific cap, so OpenCode's own limit
-  error stays the only source of a ChatGPT pause, and a hint at 100% creates none.
+- Proxy. A Codex plan window is not OpenCode's allowance. It cannot see an app-specific cap. OpenCode's own limit
+  error and a complete Codex reading at 100% are the two sources of a ChatGPT pause.
 - Detection. A host login change that the account reader has not observed yet is not detectable by this cache. The
   account proof expires 15 minutes after its read, and hints stop being read with it. The change itself is detected
   only by a later successful account read, which runs on demand (a pick that needs the account), not on a timer, so

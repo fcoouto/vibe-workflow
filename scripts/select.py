@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime.accounts import continuity, opencode_account
 from runtime.selection import council
 from runtime.plans.antigravity import agy
+from runtime.plans.chatgpt import reading_pause
 from runtime.plans.google import limit as google_limit
 from runtime.selection.selector import check_setup, feedback_submit, refresh, result, select
 
@@ -163,7 +164,7 @@ def usage_refresh(args, raw):
             or not all(type(plan) is str and plan in USAGE_PLANS for plan in plans) or len(set(plans)) != len(plans):
         raise ValueError()
     settings = Path(args.state_dir) / "router.json"
-    readers = dict(chatgpt=opencode_account.background_chatgpt_usage, antigravity=agy.refresh)
+    readers = dict(chatgpt=reading_pause.background, antigravity=agy.refresh)
     states = {}
     for plan in USAGE_PLANS:
         if plan in plans:

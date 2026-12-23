@@ -45,8 +45,9 @@ class LocalSource:
         now = int(time.time())
         family = self.quota_recheck_key(route)
         if family == 'chatgpt':
-            return opencode_account.recheck_chatgpt_limit(self.settings_path, route, now, marker=marker,
-                                                          deadline=deadline, cancelled=cancelled)
+            from runtime.plans.chatgpt import reading_pause
+            return reading_pause.recheck(self.settings_path, route, now, marker=marker,
+                                         deadline=deadline, cancelled=cancelled)
         if family == 'go':
             return opencode_account.recheck_go_quota(self.settings_path, route, marker=marker,
                                                       deadline=deadline, cancelled=cancelled)
@@ -102,14 +103,6 @@ class LocalSource:
         account = opencode_account._account(self.settings_path, 'chatgpt', now)
         binding = (account['key'], account['generation']) if account else None
         return chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding)
-
-    def chatgpt_pause_revisable(self, now):
-        """Whether a Codex batch could revise the active ChatGPT pause; a fallback pause or no pause is never."""
-        from runtime.accounts import opencode_account
-        try:
-            return opencode_account._revisable_chatgpt_pause(self.settings_path, now) is not None
-        except Exception:
-            return False
 
     def windows(self, pool, now, stored=None):
         stored = _read(window_path(self.settings_path)) if stored is None else stored
