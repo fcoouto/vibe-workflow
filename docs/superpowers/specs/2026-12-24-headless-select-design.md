@@ -306,6 +306,70 @@ providers in step.
   acceptance run under `sudo` and delivering the plugin to the worker all need the user's explicit authorization per
   `AGENTS.md`. Delivery is a merge to `main`, which the worker's `github:…#main` entry installs.
 
+## Spike findings (2026-12-25)
+
+Observed with OpenCode 2.6.7 (`/opt/homebrew/bin/opencode`). The throwaway plugin was loaded through an isolated
+`XDG_CONFIG_HOME` into a private `opencode serve` on loopback. No model call was made.
+
+**Registration and loading**
+- `ctx.rpc.register(def, handlers)` accepts a plain object `{ id, methods: { name: { input, output, errors: {} } },
+  events: {} }`. No `@opencode/plugin` import is needed.
+- The server loads the plugin at startup for one location, before any session exists. It also loads it lazily for
+  the location a request names; with no `location`, that is the server's default location (here, its `PWD`). Each
+  location runs `setup` once, so the RPC is registered once per location.
+
+**Call shapes and exit codes**
+- **Success:** `opencode api post /api/rpc/<id>/<method> --data '{"input":{…}}'` prints `{"output":{…}}` as one
+  stdout line and exits 0.
+- **Every RPC error:** exit 1, one stdout line `{"_tag":"RpcError","type":…,"message":…}`, and `HTTP 400 Bad
+  Request` on stderr. Types seen:
+  - `rpc.unavailable` for an RPC not registered at that location, including during the first call after a server
+    start, while the location's plugin was still loading;
+  - `rpc.method_not_found` for an unknown method;
+  - `rpc.invalid_input` for a body without `input`.
+- **No password:** a `--server <url>` call to a server that needs one exits 1 with empty stdout and a stderr line
+  asking to set `OPENCODE_PASSWORD`.
+- **Discovery:** with no `--server`, `opencode api` found this account's background service and authenticated with
+  no password variable, under `env -i HOME PATH USER`. It answered `rpc.unavailable` for `vibe-workflow` in 0.06 s.
+  The worker's service uses the same `service.json` `password` key.
+
+**Timing**
+- After a server restart, the first successful RPC came 0.7 s after spawn, on the second try. The first try answered
+  `rpc.unavailable`.
+- A real cold select (`scripts/select.py`, a review request, 36 routed models, account facts aged past 900 s so the
+  readers ran inline) took 0.3 s. The warm repeat took 0.13 s. Antigravity was not exercised.
+
+**Storage and sessions**
+- `ctx.storage` values survive a server restart and are shared by every location instance of the plugin in one
+  server.
+- A session created by another server (the desktop service) is visible to the private server's `ctx.session.get`. An
+  unknown ID throws `SessionNotFoundError`.
+
+**Model list and credentials**
+- `ctx.model.list()` at the default location listed only providers with an active credential, or one the server
+  enables by default (`opencode`). Every listed model had `enabled: true`.
+- `/api/credential` rows carry `integrationID`, `active` and `value.type` (`key`, `oauth`, `external`). That is enough
+  to tell an API key from an OAuth login without reading the secret.
+
+**The worker's service (from its plist, read-only)**
+- Its PATH is `/opt/homebrew/bin:/Users/<worker-account>/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. On this machine,
+  `/opt/homebrew/bin/python3` is 3.15.2 and `codex` is present there.
+
+**Not observed**
+- A run as `<worker-account>` itself: `sudo` needs the user's password. The acceptance run covers it.
+- Whether a killed `opencode api` client aborts the handler. The plan's 20 s internal deadline covers it.
+- Antigravity reader time.
+
+**Consequences for the plan**
+- **Launcher retry (Task 8).** On `rpc.unavailable`, retry within the 25 s budget, at 250 ms intervals for at most
+  5 s. If it is still unavailable, answer `plugin_unavailable`.
+- **Launcher error mapping (Task 8):**
+  - exit 1 with an `RpcError` `rpc.unavailable` or `rpc.method_not_found` → `plugin_unavailable`;
+  - exit 1 with empty stdout (unreachable server, or a password problem) → `service_unavailable`;
+  - any other `RpcError` → `invalid_answer`.
+- **Registration (Task 6).** It works once per location, so it must tolerate many locations in one server.
+- **No extra task needed.** The cold select is far under the 6 s threshold.
+
 ## Left to the builder
 
 - Exact file split between `src/headless-rpc.js`, the shared launcher helper and the headless candidate filter.
