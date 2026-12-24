@@ -23,8 +23,9 @@ readings that stay lightweight: on demand, reused, never polled.
 - Read the Google allowance on demand, under the same rules every plan with a reading follows
   (`docs/development.md`, "Quota cooldowns for every plan", rules 1 to 5).
 - 0% remaining with a valid future reset pauses `google-ai-plan` until that reset.
-- A reading taken strictly after the pause's evidence that shows allowance left releases the
-  pause early. A later 0% reading with a later reset lengthens it.
+- A reading taken strictly after the pause's evidence that shows allowance left releases a
+  pause a reading started. A later 0% reading with a later reset lengthens any active quota
+  pause.
 - Feed a standard `monthly` meter to ranking (`runtime/selection/usage_balance.py`), exactly as
   Go's monthly window: headroom protection only, never an expiry boost.
 - Share the parts of the Go reader that are generic: the secret-on-stdin HTTPS child and the
@@ -96,30 +97,45 @@ Parsing, meter storage, merge and pause decisions stay per plan.
 - `runtime/plans/go/usage.py` keeps its public names (`request`, `child`, `guard`,
   `refused`, `sample`, ...) as thin wrappers so callers and tests do not change. Go's host,
   path, headers, `MAX_BODY`, file names and error reason stay the same.
-- Go's existing tests must pass unchanged before any Google code lands.
+- The secret length cap (Go: 256 characters, `routing.MAX_ID`) becomes a parameter; Google
+  OAuth tokens are longer.
+- Go's existing tests must pass unchanged before any Google code lands. They patch
+  `HTTPSConnection` and `Popen`, so add one test that boots the real child entry (with a local
+  stand-in for the network) and proves the shared import path works; the child discards
+  stderr, so a broken import would otherwise fail silently as "no reading".
 
 ### Google reader (`runtime/plans/google/usage.py`)
 
 - **Token.** Taken from the active `google-ai-plan` OAuth row of a bounded
   `opencode api --standalone GET /api/credential` read: the same read and row the account proof
   uses (`runtime/accounts/opencode_credentials.py:google`). The row must still prove the same
-  account (`metadata.sub`, row id) as the stored binding, checked after the read. An expired
-  token (`expires` in the past) or a missing `access` skips the read. A new parser function in
-  `opencode_credentials.py` returns the token only to the reader; existing parsers still never
-  return a token.
-- **When it reads.** Only when a pick asks, and only when due: never inside the spacing after a
-  success or the backoff after a failure; one more read once the stored reading is older than
-  `storage.FRESH_SECONDS` or its reset has passed; while a pause is active, a recheck may read
-  once spacing allows. Piggyback on the account proof's credential read when one is already
-  happening, so most refreshes cost no extra `opencode` call.
+  account (`metadata.sub`, row id) as the stored binding, checked after the read. The token is
+  the row's `value.access`; `value.expires` is epoch milliseconds (both as opencode-quota 6.7.0
+  reads them; confirm in the live read). An expired token or a missing `access` skips the read
+  and is not a failure. A new parser function in `opencode_credentials.py` returns the token
+  only to the reader; existing parsers still never return a token.
+- **When it reads.** Only alongside the account proof Smart Router already runs (`_record` in
+  `refresh`), when that proof is stale and a pick asked for it. No separate read path, no
+  background worker, no new JS wiring. The guard still applies: never inside the spacing after
+  a success or the backoff after a failure. The Google read runs after the account record is
+  published, outside the account write lock, with its own timeout bounded by the remaining
+  refresh deadline; with under two seconds left it is skipped, and a skip is not a failure.
+- **Expected reach (accepted by the user).** OpenCode refreshes the token only while it uses
+  it, so while Google routes are paused the token usually expires and no reading is possible.
+  The reading therefore mostly ranks and pre-empts exhaustion; it rarely ends a pause early.
 - **Request.** Host `generativelanguage.googleapis.com`, path `/v1alpha:getUsagePerUserQuota`,
   headers `Authorization: Bearer`, `Accept: application/json`, `Cache-Control: no-cache,
   no-store`, and `User-Agent: opencode/<running OpenCode version>` (user's choice). Timeout
   within the existing refresh deadline.
 - **Parse.** Accept only a JSON object with `remainingPercentage` a finite number in 0..100 and
   `resetTime` an RFC 3339 time with a zone, in the future, at most 31 days plus
-  `storage.CLOCK_MARGIN` ahead (`limit.MAX_PAUSE`). Anything else is no reading. 401 or 403 is
-  refused (recorded by the guard), not a pause.
+  `storage.CLOCK_MARGIN` ahead (`limit.MAX_PAUSE`). Anything else is no reading. A reply with
+  no `remainingPercentage` is no reading, never 0%: the error-driven pause still covers
+  exhaustion, so a changed reply shape can never start a long pause.
+- **Refusal and a dead endpoint.** 401, 403 or 404 never touch billing, routing or the account
+  record (unlike Go's refusal). They start a 24-hour backoff for that account in the guard, so
+  after the pilot the cost is at most one request a day. Other failures use the usual
+  `processes.FAILURE_BACKOFF`.
 - **Meter.** `monthly`: `used_percent = 100 - remainingPercentage` (rounded so that only an
   exact 0 remaining reads as 100), `reset_at` from `resetTime`, `duration` None,
   `discrete` True, stamped with the read's start and finish. Stored bound to the proved
@@ -129,17 +145,22 @@ Parsing, meter storage, merge and pause decisions stay per plan.
   - 0% remaining: record a `quota` pause with source `reading` until `reset_at`. Lengthen an
     active pause if the reset is later; never shorten.
   - Allowance left, from a read started strictly after the active pause's evidence: clear it
-    (rule 4). A newer limit error after that read cancels the release, as today.
+    (rule 4), but only when that pause has source `reading`. Pauses from limit events (monthly,
+    daily, weekly or per-model, whose scope the store does not keep) and `ineligible` pauses
+    are never released by a reading. A newer limit error after that read cancels the release.
+  - A live HTTP 200 still clears any active pause, including a `reading` one: a successful
+    request is newer proof. The older 0% meter then only affects ranking until the next read.
+  - Precedence, newest evidence wins: a limit event starts or lengthens; a 200 clears; a
+    reading starts or lengthens, and releases only its own kind.
   - The pause store gains source `reading` with the same span bounds as `google`.
 - **Ranking.** `ranking_meters` returns the stored `monthly` meter for a proved, current
   Google account, filtered by the same horizon check Go applies to its monthly hint.
 
 ### Wiring
 
-- `opencode_account.py`: a Google case in `ranking_meters`, a recheck hook for an active Google
-  pause beside `recheck_go_quota`, and the piggyback in `_record`. Each a few lines calling
-  into `runtime/plans/google/usage.py`.
-- `routing_observations.py`: call the Google recheck where Go's and ChatGPT's are called.
+- `opencode_account.py`: a Google case in `ranking_meters` and the read after `_record`
+  publishes a Google account. Each a few lines calling into `runtime/plans/google/usage.py`.
+  No separate recheck path: the expired-token limit makes it rarely useful.
 - `tests/runtime/test_quota_cooldown.py`: Google moves from "no reading" to a real adapter case
   for rules 1, 3 and 4.
 - `docs/development.md`: update the cooldown section and "Google AI Ultra plan: what is known".
@@ -147,8 +168,16 @@ Parsing, meter storage, merge and pause decisions stay per plan.
 ## Before building
 
 One live read, authorized by the user, with their current `google-ai-plan` sign-in, to confirm
-the response fields, types and reset format. Record the shape (no token, no account data) in
-`docs/development.md`. If it differs from the shape above, revise this design first.
+the response fields, types and reset format, and the credential row's `access` and `expires`
+fields and unit. Record the shapes (no token, no account data) in `docs/development.md`. If
+they differ from the shapes above, revise this design first. The plan is at 0% on 24 December
+2026, so a read then also shows the exhausted reply, if the token has not yet expired.
+
+## Removal
+
+If Google retires the endpoint after the pilot, the 24-hour backoff keeps the cost to one
+request a day. Removing the Google reader then means deleting `runtime/plans/google/usage.py`,
+its wiring and the `reading` source; the shared transport stays for Go.
 
 ## Left to the builder
 
