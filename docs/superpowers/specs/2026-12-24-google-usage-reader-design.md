@@ -173,6 +173,17 @@ fields and unit. Record the shapes (no token, no account data) in `docs/developm
 they differ from the shapes above, revise this design first. The plan is at 0% on 24 December
 2026, so a read then also shows the exhausted reply, if the token has not yet expired.
 
+### Observed 24 December 2026 (one authorized read, OpenCode 2.6.7 CLI)
+
+- Credential row: `value` has `type` `oauth`, `methodID` `google`, `access` (264 characters,
+  over Go's 256 cap), `refresh`, `expires` (integer epoch milliseconds) and `metadata`. The
+  token had about six minutes left, which supports the short-life assumption.
+- `GET /v1alpha:getUsagePerUserQuota` with `User-Agent: opencode/2.6.7`: HTTP 200,
+  `application/json`, no `Age` header. Body: `remainingPercentage` (integer, `0` present at
+  exhaustion), `resetTime` (`2027-01-01T08:00:00Z`) and `modelUsages`: a list of
+  `{modelId, usedPercentage}` that omits `usedPercentage` when it is zero. The zero omission
+  supports treating a missing `remainingPercentage` as no reading. `modelUsages` is not used.
+
 ## Removal
 
 If Google retires the endpoint after the pilot, the 24-hour backoff keeps the cost to one
