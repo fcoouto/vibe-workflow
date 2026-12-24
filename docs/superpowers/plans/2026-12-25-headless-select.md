@@ -69,6 +69,18 @@ Deviations from the spec, decided while planning:
   ranks them.
 - **No plain `google`.** The metered list leaves out `google` (memory rule: never route plain `google`); spec section 7
   listed it as an example.
+- **Launcher child environment.** The launcher's child keeps every `XDG_*` variable, not only `XDG_DATA_HOME` as in
+  `child_env`. `opencode api` finds the account's service and its `service.json` through `XDG_CONFIG_HOME` and
+  `XDG_STATE_HOME`.
+- **Rater is always null.** Spec section 6 takes `rater` from the confirmed session's model. That session is the run of
+  the very model being rated, so it would always be refused as `self_rating`. The worker rates as a program, so the
+  headless `rater_model` is always null.
+- **Rating binds a session.** The worker learns a run's session only after it selects, so an edit pick is stored in the
+  `headless` bucket. `rate` accepts a pick whose `s` is either the `headless` hash or the confirmed session's hash. The
+  card's `session` is the confirmed session's hash when there is one, else the bucket's.
+- **One vote per bucket.** The bucket is one session, so a second rating of the same model and work kind with no
+  confirmed session answers `already_rated` (`feedback.py` vote key). This is the user's "one bucket counts as one
+  session" decision, pinned by a test.
 
 Task 0 is a spike and needs the user's explicit authorization first (`AGENTS.md`). Its findings can change Tasks 6
 and 8. If its stop condition triggers, halt and return to the user.
@@ -117,12 +129,24 @@ and 8. If its stop condition triggers, halt and return to the user.
   password work with no flags. Record only "ok" or the error type, never the password.
 - [ ] **Step 5:** Check whether a `--standalone --archived` run's session ID is visible to a different server's
   `ctx.session.get`. Use an existing archived session ID from the local database; do not start a model run.
-- [ ] **Step 6:** Write the findings section. **Stop condition:** halt and return to the user, with no further
+- [ ] **Step 6 (as `<worker-account>`, read-only):** Record whether `python3` (3.11+) and `codex` resolve on the service's
+  PATH. That PATH is the `PATH` key in `/Library/LaunchDaemons/<worker-launchdaemon>.plist`. Read the file;
+  do not change it.
+- [ ] **Step 7:** Time a real cold `--headless` select. Use this checkout's `scripts/select.py --state-dir <a copy of
+  this user's state folder> --headless`, with this user's model list as `models` and account facts older than
+  900 s, and use the `select.py` from Task 3 if it exists yet; otherwise time the plain select. Record the time and
+  which inline reads ran.
+- [ ] **Step 8:** Write the findings section. **Stop condition:** halt and return to the user, with no further
   tasks, if any of these holds:
   - `ctx.rpc.register` rejects a plain object and needs `@opencode/plugin`;
   - `opencode api` cannot reach the worker's service in Step 4;
-  - the RPC is not served before a location loads.
-- [ ] **Step 7:** Commit the findings: `git commit -m "docs: record headless select spike findings" -- docs/superpowers/specs/2026-12-24-headless-select-design.md`.
+  - the RPC is not served before a location loads;
+  - `python3` 3.11+ is not on the service's PATH.
+
+  If the cold select in Step 7 takes over 6 s (a third of the 20 s budget, since up to three passes share it), add a
+  task before Task 6. That task makes `--headless` answer from the last stored account batch instead of running inline
+  reads, and the user approves it first.
+- [ ] **Step 9:** Commit the findings: `git commit -m "docs: record headless select spike findings" -- docs/superpowers/specs/2026-12-24-headless-select-design.md`.
 
 ### Task 1: Metered routes and their observation source (Python)
 
@@ -134,15 +158,23 @@ and 8. If its stop condition triggers, halt and return to the user.
   - `runtime/accounts/opencode_account.py` (one function)
   - `scripts/manifest.py`, `package.json`
 - Test: `tests/runtime/test_routing.py`, `tests/runtime/test_selector.py`, new `tests/runtime/test_metered_source.py`,
-  `tests/tooling/test_live_check.py` (or the existing live-check test module)
+  `tests/tooling/test_live_check.py`, and `tests/tooling/test_package.py`. Add the new shipped files to its
+  hard-coded `expected` set (~line 140).
 
 **Interfaces:**
 - Produces:
   - `routing_paths.METERED: Path` (`config/metered-routes.json`); `routing_paths.load_rules(path=RULES) -> dict`;
     `routing_paths.routes(models, rules=None)`. `rules` is a list of rule dicts; `None` means `load_rules()['paths']`.
   - `selector.select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=None, rules=None,
-    strict_lab=False)`. `rules` is threaded through `_select` and `_candidates` to `routes`. `strict_lab` is accepted
-    here and threaded to `_choose`, but stays unused until Task 2.
+    strict_lab=False)`. `strict_lab` is accepted here and threaded to `_choose`, but stays unused until Task 2.
+    `rules` is threaded to exactly these calls:
+    - `routing_paths.routes(models)` in `_candidates` (~247) and in `_unmatched_for` (~361);
+    - the `load_rules()['paths']` read in `_excluded` (~83);
+    - `_entry_identity` (~817), used for the review author: it gets the default rules **plus** `rules`, so an author
+      that was itself a metered pick still has a known lab.
+
+    `_model_identity` (~826, rater identity) keeps the default rules. Council calls pass nothing, so they are
+    unchanged.
   - `metered_source.MeteredSource(settings_path)`: an observation source whose routes are always billing-verified
     with no quota problem.
   - `opencode_account.refused(settings_path, family) -> bool`: True only when that family's stored part has no
@@ -172,7 +204,7 @@ and 8. If its stop condition triggers, halt and return to the user.
   - `test_live_check_ignores_metered_file`: `live_check.authorized_paths` on the shipped `config/routes.json` still
     passes, and `live_check` never opens `metered-routes.json`.
 - [ ] **Step 2: Run them to make sure they fail.** Command:
-  `python3 -B -m unittest -v tests.runtime.test_routing tests.runtime.test_selector tests.runtime.test_metered_source`.
+  `python3 -B -m unittest -v tests.runtime.test_routing tests.runtime.test_selector tests.runtime.test_metered_source tests.tooling.test_live_check`.
   Expected: errors on the missing `rules` parameter, module and function.
 - [ ] **Step 3: Implement.**
   - `MeteredSource` provides every method `routing_observations` and `selector` call on a source:
@@ -188,7 +220,8 @@ and 8. If its stop condition triggers, halt and return to the user.
     Run the selector tests to find any other method it calls.
   - Register `config/metered-routes.json` and `runtime/accounts/metered_source` in `package.json` and
     `scripts/manifest.py`.
-- [ ] **Step 4: Run** the Step 2 command plus `python3 -B -m unittest -v tests.tooling.test_package`. Expected: PASS.
+- [ ] **Step 4: Run** the Step 2 command, `python3 -B -m unittest -v tests.tooling.test_package` and
+  `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "add metered route rules and their observation source"` with the files above.
 
 ### Task 2: Strict-lab review ordering (Python)
@@ -223,6 +256,10 @@ and 8. If its stop condition triggers, halt and return to the user.
   - `test_strict_lab_below_level_prefers_other_lab`: no route clears the level; one other-lab and one same-lab
     below-level route → the other-lab one, `below_level is True`.
   - `test_strict_lab_held_never_author`: the author route is paused (held), the others are excluded → no author pick.
+  - `test_strict_lab_author_only_at_level_falls_to_below`: the author is the only route at level, and one other-lab
+    and one same-lab non-author route sit below it. Today `_choose` keeps `below = False` and returns nothing. Strict
+    falls through to the below-level order and picks the other-lab route with `below_level is True`. It answers
+    `only_author` only when no non-author route exists at any level.
   - `test_strict_order_stable` in `test_review.py`.
 - [ ] **Step 2: Run** `python3 -B -m unittest -v tests.runtime.test_review tests.runtime.test_selector`. Expected:
   FAIL.
@@ -236,20 +273,24 @@ and 8. If its stop condition triggers, halt and return to the user.
 **Files:**
 - Create: `runtime/selection/headless.py`
 - Modify: `scripts/select.py`, `scripts/manifest.py`, `package.json`
-- Test: new `tests/runtime/test_headless.py`, `tests/runtime/test_select_cli.py`
+- Test: new `tests/runtime/test_headless.py`, `tests/runtime/test_select_cli.py`, `tests/tooling/test_package.py` (`expected` set)
 
 **Interfaces:**
 - Consumes: Tasks 1–2.
 - Produces:
   - `headless.PASSING = frozenset({'quota_exhausted', 'constraint', 'unscored', 'context_limit'})`.
   - `headless.select_subscription(request, *, state_dir, cancelled=None) -> dict`: `select(..., strict_lab=True)`
-    with the default rules. A `no_selection` answer gets `paid_eligible: bool`; it is True only when **all** of these
-    hold:
-    1. `reason` is in (`no_models`, `no_eligible_route`, `no_recommendation`);
-    2. every entry of `excluded` has a reason in `PASSING`, or is `billing_unverified` and
-       `opencode_account.refused(settings, family_of(route))`.
+    with the default rules. Here `settings` is `Path(state_dir) / 'router.json'`. A `no_selection` answer gets
+    `paid_eligible: bool`; it is True only when **all** of these hold:
+    1. `reason` is `no_eligible_route` or `no_recommendation` (`no_models` is **never** eligible: an empty or failed
+       model list must not open a paid pass);
+    2. every route that `routing_paths.routes(request['models'])` builds appears in `excluded`, so no live route went
+       unchosen (for example the strict author skip, or `chosen = []` at `selector.py` ~699);
+    3. every entry of `excluded` has a reason in `PASSING`, or is `billing_unverified` and
+       `opencode_account.refused(settings, opencode_account.family({'route': entry['route']}))`. `excluded` entries
+       hold the route-ID string `"path:model"`, not a route dict.
 
-    Any other state carries no `paid_eligible` key.
+    `only_author` is never eligible. Any other state carries no `paid_eligible` key.
   - `headless.select_metered(request, tier, *, state_dir, cancelled=None) -> dict`:
     - rules are the metered rules with `paid_tier == tier`;
     - a rule with `subscription_family` is dropped unless `refused(settings, that family)`;
@@ -259,6 +300,7 @@ and 8. If its stop condition triggers, halt and return to the user.
     - `--headless` runs `select_subscription`;
     - `--headless --metered api|aggregator` runs `select_metered`;
     - `--metered` without `--headless` is a parser error;
+    - `headless` and `metered` join `OTHER_MODES`, so `--usage-refresh` refuses them as it refuses the others;
     - an exception answers `result("blocked", "selector_unavailable")`, as today.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -266,6 +308,11 @@ and 8. If its stop condition triggers, halt and return to the user.
   - `test_paid_eligible_false_on_billing_unverified_not_refused`, with family reason `opencode_timeout`;
   - `test_paid_eligible_true_when_unverified_family_refused`, with `opencode_chatgpt_unsupported`;
   - `test_paid_eligible_false_on_scores_unavailable`;
+  - `test_paid_eligible_false_on_no_models`;
+  - `test_paid_eligible_false_when_a_routed_route_is_not_excluded`: one route is live but unchosen, the rest are
+    exhausted;
+  - `test_paid_eligible_false_on_only_author`;
+  - `test_usage_refresh_refuses_headless_flags` (in `test_select_cli.py`);
   - `test_selected_below_level_has_no_paid_eligible`;
   - `test_metered_openai_only_when_chatgpt_refused`;
   - `test_metered_answer_marks_billing_and_tier`;
@@ -275,7 +322,7 @@ and 8. If its stop condition triggers, halt and return to the user.
   Expected: FAIL.
 - [ ] **Step 3: Implement** `headless.py` and the two flags. Register `runtime/selection/headless` in `package.json`
   and the manifest.
-- [ ] **Step 4: Run** the Step 2 command and `python3 -B -m unittest -v tests.tooling.test_package`. Expected: PASS.
+- [ ] **Step 4: Run** the Step 2 command, `python3 -B -m unittest -v tests.tooling.test_package` and `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "add headless selection passes and the paid-tier gate"`.
 
 ### Task 4: Account gate reader (Node)
@@ -283,7 +330,7 @@ and 8. If its stop condition triggers, halt and return to the user.
 **Files:**
 - Create: `src/headless-gate.js`
 - Modify: `package.json`, `scripts/manifest.py`
-- Test: new `tests/plugin/headless-gate.test.js`
+- Test: new `tests/plugin/headless-gate.test.js`, `tests/tooling/test_package.py` (`expected` set)
 
 **Interfaces:**
 - Produces: `export const GATE_FILE = "headless.json"` and
@@ -303,7 +350,7 @@ and 8. If its stop condition triggers, halt and return to the user.
     oversized.
 - [ ] **Step 2: Run** `node --test --test-timeout=120000 tests/plugin/headless-gate.test.js`. Expected: FAIL.
 - [ ] **Step 3: Implement**, and register the file.
-- [ ] **Step 4: Run** the Step 2 command and `python3 -B -m unittest -v tests.tooling.test_package`. Expected: PASS.
+- [ ] **Step 4: Run** the Step 2 command, `python3 -B -m unittest -v tests.tooling.test_package` and `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "add the headless account gate reader"`.
 
 ### Task 5: Headless pick store (Node)
@@ -311,7 +358,7 @@ and 8. If its stop condition triggers, halt and return to the user.
 **Files:**
 - Create: `src/headless-picks.js`
 - Modify: `package.json`, `scripts/manifest.py`
-- Test: new `tests/plugin/headless-picks.test.js`
+- Test: new `tests/plugin/headless-picks.test.js`, `tests/tooling/test_package.py` (`expected` set)
 
 **Interfaces:**
 - Produces: `export const HEADLESS_PREFIX = "headless-pick/"`, `export const HEADLESS_MAX_PICKS = 500`, and
@@ -332,7 +379,7 @@ and 8. If its stop condition triggers, halt and return to the user.
   - a store with no `set` makes every call a no-op that returns `null`.
 - [ ] **Step 2: Run** `node --test --test-timeout=120000 tests/plugin/headless-picks.test.js`. Expected: FAIL.
 - [ ] **Step 3: Implement**, and register the file.
-- [ ] **Step 4: Run** the Step 2 command. Expected: PASS.
+- [ ] **Step 4: Run** the Step 2 command, `python3 -B -m unittest -v tests.tooling.test_package` and `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "add the headless pick store"`.
 
 ### Task 7: Launcher installed for every account (Node)
@@ -340,7 +387,7 @@ and 8. If its stop condition triggers, halt and return to the user.
 **Files:**
 - Create: `src/launcher.js`
 - Modify: `src/orchestrator-endpoint.js` (import the moved helpers), `package.json`, `scripts/manifest.py`
-- Test: `tests/plugin/orchestrator-endpoint.test.js`, new `tests/plugin/launcher.test.js`
+- Test: `tests/plugin/orchestrator-endpoint.test.js`, new `tests/plugin/launcher.test.js`, `tests/tooling/test_package.py` (`expected` set)
 
 **Interfaces:**
 - Produces: `export const LAUNCHER_DIR = "orchestrator"`, `export const LAUNCHER_NAME = "vibe-select"`,
@@ -360,7 +407,7 @@ and 8. If its stop condition triggers, halt and return to the user.
 - [ ] **Step 2: Run** `node --test --test-timeout=120000 tests/plugin/launcher.test.js tests/plugin/orchestrator-endpoint.test.js`.
   Expected: the new tests FAIL, and the existing ones pass.
 - [ ] **Step 3: Implement**: move the helpers, add `ensureLauncher`, and register `src/launcher.js`.
-- [ ] **Step 4: Run** the Step 2 command. Expected: PASS.
+- [ ] **Step 4: Run** the Step 2 command, `python3 -B -m unittest -v tests.tooling.test_package` and `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "extract the launcher helpers and install the launcher for every account"`.
 
 ### Task 6: The headless RPC and its wiring (Node)
@@ -371,7 +418,7 @@ and 8. If its stop condition triggers, halt and return to the user.
   - `index.js` (wiring only): the `models()` option, the `runRouter` flags, the deps object, the `ensureLauncher` call
     at setup, and reading `config/metered-routes.json`;
   - `package.json`, `scripts/manifest.py`
-- Test: new `tests/plugin/headless-rpc.test.js`, `tests/plugin/plugin.test.js` (wiring and no-change checks only)
+- Test: new `tests/plugin/headless-rpc.test.js`, `tests/plugin/plugin.test.js` (wiring and no-change checks only), `tests/tooling/test_package.py` (`expected` set)
 
 **Interfaces:**
 - Consumes: `readGate` (Task 4), `createHeadlessPicks` (Task 5), `ensureLauncher` (Task 7), and the Python flags from
@@ -387,12 +434,15 @@ and 8. If its stop condition triggers, halt and return to the user.
       additionalProperties: false }`.
   - `export async function registerHeadlessRpc(ctx, deps) -> { close() } | null`. `deps` is:
     - `stateDir`;
-    - `models({ signal, wait, routable })`;
+    - `models({ signal, wait: false, routable })`, called **once** per select with a predicate that accepts any
+      rule's models. The handler splits the result three ways (subscription, `api`, `aggregator`) with the `routable`
+      predicates below. `wait: false` keeps the AGY cold-start wait (`AGY_WAIT_MS`) from using up the deadline;
     - `run(request, { signal, flags })`, which resolves to the runner's answer object;
-    - `finish(answer)`, which applies `withModelRef`, `boundedAnswer` and the pick fields and returns a string;
+    - `finish(answer, pickFields)`, which applies `withModelRef` and `boundedAnswer` and returns the string.
+      `registerHeadlessRpc` owns `pick_id`: it makes it (`randomBytes(8).toString("hex")`, as `selectAnswer` does) and
+      passes it in `pickFields`;
     - `pickRefs(answer)`, `SIZE_GROUPS`, `sessionHash(id)`;
     - `sessionExists(id) -> boolean`, which uses `ctx.session.get`;
-    - `ratedModel(id)`;
     - `feedback(card, { signal })`, which runs the existing feedback operation;
     - `picks` (from `createHeadlessPicks`);
     - `settle(signal)` (`googleLimit.settle`);
@@ -402,23 +452,29 @@ and 8. If its stop condition triggers, halt and return to the user.
     - `runRouter(request, { …, flags = [] })` appends `flags` to the `select.py` arguments;
     - `ensureLauncher(state, source)` runs once at setup, whatever plugins are installed.
 - `select` method flow:
-  1. Read the gate. Off → `{"state":"no_selection","reason":"headless_disabled"}`.
-  2. Pass 1: run with `flags ["--headless"]` and subscription models.
-  3. If that answer is not `no_selection`, or `paid_tiers` is false, or `paid_eligible !== true`, stop.
-  4. Pass 2: `["--headless","--metered","api"]` with `routable.api` models.
-  5. If pass 2 is not `selected`, pass 3: `"aggregator"` with `routable.aggregator` models. Entries are trimmed from
-     the end until the request fits `MAX_BYTES`.
-  6. A `selected` answer stores a pick through `picks.put`: `s = sessionHash(confirmed session ID or "headless")`,
+  1. Read the gate. Off → `picks.clear()` and `{"state":"no_selection","reason":"headless_disabled"}`.
+  2. List models once and split them. If the subscription part is empty, answer the plain no-models answer. Never
+     run a paid pass on an empty or failed model list.
+  3. Pass 1: run with `flags ["--headless"]` and the subscription models.
+  4. If that answer is not `no_selection`, or `paid_tiers` is false, or `paid_eligible !== true`, stop.
+  5. Pass 2: `["--headless","--metered","api"]` with the `api` models.
+  6. If pass 2 is not `selected`, pass 3: `"aggregator"` with the `aggregator` models. Entries are trimmed from the
+     end until the request fits `MAX_BYTES`.
+  7. A `selected` answer stores a pick through `picks.put`: `s = sessionHash(confirmed session ID or "headless")`,
      `work_kind`, `size_group` and `rateable` built as in `selectAnswer`.
-  7. No notices and no `pending_ratings`. Strip `paid_eligible` from the answer.
+  8. No notices and no `pending_ratings`. Strip `paid_eligible` from the answer.
 
   One `AbortController` is aborted at `HEADLESS_DEADLINE_MS`, which answers `{"state":"failed","reason":"timeout"}`.
+  The deadline is checked again before each pass and before `picks.put`, so a timed-out select never stores a pick or
+  starts another pass.
 - `rate` method flow:
   - Gate off → `ignored`/`headless_disabled`, and `picks.clear()`.
-  - Otherwise `picks.get`. A missing pick or a mismatched `s` → `ignored`/`unknown_pick`.
+  - Otherwise `picks.get`. The pick matches when its `s` is the `headless` hash, or the confirmed `session_id`'s hash.
+    Anything else, or a missing pick → `ignored`/`unknown_pick`.
   - The `expired`, `not_rateable` and `not_offered` rules apply as in `rateCard`.
-  - The card is built as in `rateCard`: `session` is the confirmed session's hash or the `headless` hash, and
-    `rater_model` comes from `ratedModel` when the session is confirmed, else null.
+  - The card is built as in `rateCard`. `session` is the confirmed session's hash when there is one, else the
+    `headless` hash. `rater_model` and `rater_entry` are always null: the worker rates as a program, and the session
+    it passes is the rated model's own run.
   - It returns `{ answer: JSON.stringify(result) }`.
 
 - [ ] **Step 1: Write the failing tests** in `headless-rpc.test.js`, with a fake `ctx.rpc.register` that captures the
@@ -439,8 +495,16 @@ and 8. If its stop condition triggers, halt and return to the user.
   - Review Focus 4: rating a `pick/` ID → `unknown_pick`;
   - Review Focus 5: `included_models` naming an `openrouter/…` model with `paid_tiers: false` → `run`'s models
     contain no openrouter entry;
-  - rate round-trip → `feedback` called once with the right `session` and `rating`;
-  - rate with the gate off → `picks.clear` called.
+  - rate round-trip → `feedback` called once with the right `session` and `rating`, and `rater_model: null`;
+  - rate with the gate off → `picks.clear` called; select with the gate off → `picks.clear` called;
+  - `models` failing (returns `[]`) with `paid_tiers: true` → one answer, no `run` call, no paid pass;
+  - `models` is called once, with `wait: false`;
+  - a pick stored in the `headless` bucket and rated with a confirmed `session_id` → accepted, and the card's
+    `session` is that session's hash;
+  - a pick stored under session A and rated with confirmed session B → `unknown_pick`;
+  - two ratings of the same model and work kind with no `session_id` → the second answer is the runner's
+    `already_rated` (pin it with a fake `feedback` that refuses the repeated vote key);
+  - the deadline expiring between pass 1 and pass 2 → one `timeout` answer, no second `run`, no `picks.put`.
 
   In `plugin.test.js`:
   - setup with a host that has `rpc.register` registers `vibe-workflow`, and a host without it still loads;
@@ -452,8 +516,8 @@ and 8. If its stop condition triggers, halt and return to the user.
 - [ ] **Step 3: Implement** `src/headless-rpc.js` and the `index.js` wiring. If Task 0 found that `ctx.rpc.register`
   needs another definition shape, use that shape and record it in a comment. Register `src/headless-rpc.js`.
 - [ ] **Step 4: Run** the full Node suite through the queue, since `plugin.test.js` is shared:
-  `python3 -B '/Users/fcouto/.cache/opencode/npm/git-vibe-workflow-bdb0d0e8d765/1798040725501/node_modules/@fcoouto/vibe-workflow/scripts/run_queued.py' --deadline-minutes 60 -- sh -c 'node --test --test-timeout=120000 "tests/**/*.test.js"'`.
-  Expected: PASS.
+  `python3 -B scripts/run_queued.py --deadline-minutes 60 -- sh -c 'node --test --test-timeout=120000 "tests/**/*.test.js"'`,
+  then `python3 -B -m unittest -v tests.tooling.test_package` and `python3 -B scripts/validate.py`. Expected: PASS.
 - [ ] **Step 5: Commit:** `git commit -m "register the headless select and rate RPC"`.
 
 ### Task 8: The launcher's headless branch (Python)
