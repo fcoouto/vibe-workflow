@@ -4,7 +4,7 @@ RUNTIME = (  # paths under runtime/, without .py
     "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
     "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
     "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
-    "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
+    "accounts/routing_observations", "accounts/metered_source", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
     "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
     "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/chatgpt/reading_pause", "plans/go/__init__", "plans/go/usage",
     "plans/google/__init__",
@@ -31,5 +31,6 @@ FILES = (
     "skills/vibe-security-review/scripts/store_report.py",
     "skills/smart-router/SKILL.md",
     "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json",
+    "config/metered-routes.json",
     *(f"runtime/{name}.py" for name in RUNTIME),
 )

@@ -470,6 +470,11 @@ class PathTest(unittest.TestCase):
         self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
         self.assertEqual(self.calls, [])
 
+    def test_live_check_ignores_metered_file(self):
+        self.assertEqual(live_check.ROUTES.name, "routes.json")
+        self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
+        self.assertNotIn("metered-routes", (ROOT / "scripts" / "live_check.py").read_text())
+
     def test_extra_included_subscription_route_is_accepted_but_not_run_by_injection(self):
         config = json.loads(live_check.ROUTES.read_text())
         self.assertIn("google-ai-plan", {rule["provider"] for rule in config["paths"]})

@@ -9,20 +9,21 @@ SUBSCRIPTION = 'included_subscription'
 MODEL_DEMAND = 'per_model'
 WINDOW_UNIT = 'utilization_thousandths'
 RULES = Path(__file__).resolve().parents[2] / 'config/routes.json'
+METERED = Path(__file__).resolve().parents[2] / 'config/metered-routes.json'
 
 
 def path_of(route_id):
     return route_id.split(':', 1)[0] if type(route_id) is str else ''
 
 
-def load_rules():
-    return json.loads(RULES.read_text())
+def load_rules(path=RULES):
+    return json.loads(path.read_text())
 
 
-def routes(models):
+def routes(models, rules=None):
     if type(models) is not list or len(models) > 512:
         raise ValueError('invalid_request')
-    rules = {rule['provider']: rule for rule in load_rules()['paths']}
+    rules = {rule['provider']: rule for rule in (load_rules()['paths'] if rules is None else rules)}
     found = []
     for item in models:
         if type(item) is not dict or not routing._text(item.get('provider')) or not routing._text(item.get('id')) \

@@ -321,5 +321,31 @@ class AgyClientRouteTest(unittest.TestCase):
         self.assertEqual([item['model'] for item in found], ['gemini-4-neon'])
 
 
+class MeteredRulesTest(unittest.TestCase):
+    """Given rules route only what they name; without them the shipped subscription rules route as before."""
+
+    def host(self, **extra):
+        return dict(dict(provider='openrouter', id='openai/gpt-6-2-sol', model=None, family=None, variants=[],
+                         context=None, released=0), **extra)
+
+    def test_routes_uses_given_rules(self):
+        from runtime.selection import routing_paths
+        rule = next(item for item in routing_paths.load_rules(routing_paths.METERED)['paths']
+                    if item['provider'] == 'openrouter')
+        models = [self.host(), self.host(provider='claude-agent', id='claude-opus-5-5')]
+        found = routing_paths.routes(models, rules=[rule])
+        self.assertEqual([item['route'] for item in found], ['metered-openrouter:openai/gpt-6-2-sol'])
+        self.assertEqual(found[0]['billing_class'], 'metered')
+        self.assertEqual(found[0]['paid_tier'], 'aggregator')
+
+    def test_routes_default_rules_unchanged(self):
+        from runtime.selection import routing_paths
+        models = [self.host(provider='claude-agent', id='claude-opus-5-5'), self.host()]
+        found = routing_paths.routes(models)
+        self.assertEqual(found, routing_paths.routes(models, rules=None))
+        self.assertEqual([item['route'] for item in found], ['opencode-claude-subscription:claude-opus-5-5'])
+        self.assertEqual(found[0]['billing_class'], 'included_subscription')
+
+
 if __name__ == '__main__':
     unittest.main()

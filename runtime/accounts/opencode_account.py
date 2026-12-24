@@ -403,6 +403,7 @@ def applies(route):
     """Whether this producer supplies a route's account: a subscription route on an exact OpenCode path."""
     return family(route) is not None
 
+refused = observations.refused
 
 def _producer(name, current):
     """The billing producer of one family's account record: its key prefix and generation, never the raw key."""

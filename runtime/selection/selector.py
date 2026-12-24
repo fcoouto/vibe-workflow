@@ -69,7 +69,7 @@ def _key(route, catalog):
     return scores.normalize(route['model_id'] or route['model'])
 
 
-def _excluded(item, key, entries):
+def _excluded(item, key, entries, rules=None):
     """True when an excluded_models entry names this route: its bare model name, its catalog key or its route name
     exactly, or its provider/model with any #variant dropped from the entry."""
     names = (item['model'],)
@@ -80,7 +80,7 @@ def _excluded(item, key, entries):
         if entry in names:
             # A failed provider can disappear from discovery before reselection.
             if '/' not in entry or not any(rule['provider'] == entry.partition('/')[0]
-                                           for rule in routing_paths.load_rules()['paths']):
+                                           for rule in (routing_paths.load_rules()['paths'] if rules is None else rules)):
                 return True
     return False
 
@@ -207,7 +207,7 @@ def _reviewing_ok(value):
     return len(parts) in (2, 3) and all(parts)
 
 
-def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=None):
+def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=None, rules=None, strict_lab=False):
     # Only the caller's own fields are its mistake; everything after them is the selector's.
     try:
         if type(request) is not dict or type(request.get('v')) is not int or request['v'] != 2 \
@@ -220,14 +220,14 @@ def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=N
     except (ValueError, TypeError, KeyError, RecursionError):
         return result('blocked', 'invalid_request')
     entries = constraints.get('excluded_models', [])
-    unmatched = _unmatched_for(request.get('models', []), entries, state_dir)
+    unmatched = _unmatched_for(request.get('models', []), entries, state_dir, rules)
     seen = {}
     try:
         answer = _select(request, level, constraints, state_dir=state_dir, source=source, fetch=fetch, now=now,
-                          unmatched=unmatched, seen=seen, cancelled=cancelled)
+                          unmatched=unmatched, seen=seen, cancelled=cancelled, rules=rules, strict_lab=strict_lab)
     except Exception:
         if seen:
-            unmatched = _unmatched(seen['routed'], seen['allkeys'], entries)
+            unmatched = _unmatched(seen['routed'], seen['allkeys'], entries, rules)
         answer = result('blocked', 'selector_unavailable', **_reported(unmatched))
     if 'reviewing' in request:
         answer.setdefault('reviewer_independent', False)
@@ -235,7 +235,7 @@ def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=N
 
 
 def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch, fixed, task=None, seen=None,
-                work_kind=None):
+                work_kind=None, rules=None):
     """The selection steps up to the scored candidates, shared by Smart Router and council picks."""
     long = task is not None and routing.size_group(task) == 'long'
     state_dir = Path(state_dir)
@@ -244,7 +244,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         raise ValueError('selector_unavailable')
     anchor = state_dir / 'router.json'
     unique = {}
-    for item in routing_paths.routes(models):
+    for item in routing_paths.routes(models, rules):
         unique.setdefault(item['route'], item)
     pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, keys={}, creators={}, labs={}, named=set(),
                 allkeys=None, routed=[], had=False, cache=None, wanted=set(), now=now, fixed=fixed, source=source)
@@ -278,7 +278,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         if 'reason' in details:
             return dict(pool, reason=details.pop('reason'))
         allowed = {route: efforts for route, efforts in allowed.items()
-                   if not _excluded(unique[route], allkeys[route], exclusions)}
+                   if not _excluded(unique[route], allkeys[route], exclusions, rules)}
         if not allowed:
             return dict(pool, reason='no_recommendation')
         kept, paused, excluded = ([item for item in rows if item['route'] in allowed]
@@ -315,7 +315,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         elif item['context_limit'] is not None and item['context_limit'] < tokens:
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='context_limit'))
-        elif not allowed and _excluded(item, key, exclusions):
+        elif not allowed and _excluded(item, key, exclusions, rules):
             if not on_hold:
                 excluded.append(dict(route=item['route'], reason='constraint'))
         else:
@@ -334,11 +334,11 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     return pool
 
 
-def _unmatched(routed, keys, entries):
+def _unmatched(routed, keys, entries, rules=None):
     """Entries (request order, no duplicates) that name no route, whatever its eligibility, quota or score.
     `keys` maps each route name to its catalog key."""
     return [entry for entry in dict.fromkeys(entries)
-            if not any(_excluded(item, keys[item['route']], [entry]) for item in routed)]
+            if not any(_excluded(item, keys[item['route']], [entry], rules) for item in routed)]
 
 
 def _catalog_or_none(state_dir):
@@ -352,17 +352,17 @@ def _catalog_or_none(state_dir):
         return None
 
 
-def _unmatched_for(models, entries, state_dir):
+def _unmatched_for(models, entries, state_dir, rules=None):
     """Entries that name no route built from `models`, whatever its eligibility, quota or score. Models that do
     not route leave nothing to match, so they report none."""
     if not entries:
         return []
     try:
-        routed = routing_paths.routes(models)
+        routed = routing_paths.routes(models, rules)
     except Exception:
         return []
     catalog = _catalog_or_none(state_dir) if any(r['path'] == CLAUDE for r in routed) else None
-    return _unmatched(routed, {item['route']: _key(item, catalog) for item in routed}, entries)
+    return _unmatched(routed, {item['route']: _key(item, catalog) for item in routed}, entries, rules)
 
 
 def _reported(unmatched):
@@ -654,7 +654,7 @@ def _any_copy(item):
     return True  # Membership in a named fallback group, not a quality claim.
 
 
-def _choose(candidates, level, anchor, pool, reviewing, author):
+def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False):
     ordered = routing.order(candidates, level, anchor) if anchor is not None else []
     below = False
     if not ordered and candidates:
@@ -727,12 +727,13 @@ def _public(item):
     return {key: value for key, value in item.items() if key not in hidden}
 
 
-def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled):
+def _select(request, level, constraints, *, state_dir, source, fetch, now, unmatched, seen, cancelled, rules=None,
+            strict_lab=False):
     pool = _candidates(request['models'], level, constraints, request['task'].get('context_tokens', 0),
                        state_dir=state_dir, source=source, fetch=fetch, fixed=now, task=request['task'], seen=seen,
-                       work_kind=request['work_kind'])
+                       work_kind=request['work_kind'], rules=rules)
     if pool['allkeys'] is not None:
-        unmatched = _unmatched(pool['routed'], pool['allkeys'], constraints.get('excluded_models', []))
+        unmatched = _unmatched(pool['routed'], pool['allkeys'], constraints.get('excluded_models', []), rules)
     details = _reported(unmatched)
     details.update(pool.get('details', {}))
     held = pool.get('held', [])
@@ -746,11 +747,12 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     size = routing.size_group(request['task'])
     store = _store(state_dir)
     kind, reviewing = request['work_kind'], request.get('reviewing')
-    author = review_author(reviewing, request['models'], state_dir=state_dir) if reviewing is not None else None
+    author = review_author(reviewing, request['models'], state_dir=state_dir, rules=rules) \
+        if reviewing is not None else None
     lab = author.lab if author is not None else None
     candidates = [_adjusted(pool, store, item, kind, size, anchor) for item in pool['candidates']]
     chosen, below, independent, group, qualifies, basis, peers = _choose(
-        candidates, level, anchor, pool, reviewing, author)
+        candidates, level, anchor, pool, reviewing, author, strict_lab=strict_lab)
     if held and (not chosen or below or reviewing is not None and not independent):
         withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
         floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
@@ -784,7 +786,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                 candidates = [item for item in candidates if item['route'] not in drifted] + additions
                 pool['candidates'] = candidates
                 chosen, below, independent, group, qualifies, basis, peers = _choose(
-                    candidates, level, anchor, pool, reviewing, author)
+                    candidates, level, anchor, pool, reviewing, author, strict_lab=strict_lab)
     reason = None if chosen else pool['reason'] or _empty_reason(pool)
     details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), _clock(pool),
                                                          pool['excluded'], chosen))
@@ -811,9 +813,10 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     return _refresh_flag(answer, pool)
 
 
-def _entry_identity(entry, state_dir):
-    """(creator, key) of a routable model entry, or None."""
-    found = routing_paths.routes([entry])
+def _entry_identity(entry, state_dir, rules=None):
+    """(creator, key) of a routable model entry, or None. Given rules come first, so the default rules keep a provider
+    both sets name (a subscription's own model keeps its fixed lab)."""
+    found = routing_paths.routes([entry], list(rules or []) + routing_paths.load_rules()['paths'])
     if len(found) != 1:
         return None
     return _identify(found[0]['path'], found[0]['model'], found[0]['model_id'], state_dir)
@@ -831,10 +834,10 @@ def _model_identity(model, state_dir):
     return _identify(path, model['id'], model['id'], state_dir)
 
 
-def _identity(entry, model, state_dir):
+def _identity(entry, model, state_dir, rules=None):
     """The rater's one identity: the routed entry's when it routes, else the one derived from the session model."""
     try:
-        named = _entry_identity(entry, state_dir) if entry is not None else None
+        named = _entry_identity(entry, state_dir, rules) if entry is not None else None
     except Exception:
         named = None
     if named is None and model is not None:
@@ -865,7 +868,7 @@ def _claude_known(model_id, key, state_dir):
         return False
 
 
-def review_author(reviewing, models, *, state_dir):
+def review_author(reviewing, models, *, state_dir, rules=None):
     """The author of the work a review names: its canonical lab (leading ~ dropped), version key and route ref.
     provider/creator/model names its creator and key; provider/model resolves through the one identity rule.
     Never raises."""
@@ -877,7 +880,7 @@ def review_author(reviewing, models, *, state_dir):
         provider, model_id = parts
         entry = next((item for item in models if type(item) is dict and item.get('provider') == provider
                       and item.get('id') == model_id), None)
-        creator, key = _identity(entry, dict(provider=provider, id=model_id), state_dir) or (None, None)
+        creator, key = _identity(entry, dict(provider=provider, id=model_id), state_dir, rules) or (None, None)
         if provider == 'claude-agent' and not _claude_known(model_id, key, state_dir):
             key = None
         return review.Author(_known_lab(creator), scores.version_key(key) if key else None, ref)
