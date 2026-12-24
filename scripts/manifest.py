@@ -1,6 +1,6 @@
 """Exact runtime export boundary. Development tools never enter the package."""
 RUNTIME = (  # paths under runtime/, without .py
-    "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
+    "__init__", "storage", "processes", "https_reader", "private_folder", "selection/__init__", "selection/selector",
     "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
     "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
     "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",

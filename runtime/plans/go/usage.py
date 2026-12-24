@@ -1,108 +1,39 @@
 """Go workspace meters and their private, bounded usage exchange."""
-from contextlib import closing, contextmanager
 from datetime import datetime
-import http.client
-import json
-import os
 from pathlib import Path
-import subprocess
-import sys
+import subprocess  # noqa: F401  Kept importable: tests intercept the child start through this module's name.
 import time
 
-from runtime.accounts import continuity
-from runtime import processes, storage
+from runtime import https_reader, processes, storage
 from runtime.selection import routing, usage_balance
 
 WINDOWS = dict(rolling=5 * 3600, weekly=7 * 86400, monthly=31 * 86400)
 ALIAS = dict(rolling='5h', weekly='7d')
 NATIVE = {ALIAS.get(name, name): name for name in WINDOWS}
 MAX_BODY = 32 << 10
-REFUSED = 3
 ATTEMPTS = 'go-quota-attempts.json'
 LOCK = '.go-quota-usage.lock'
-MAX_ACCOUNTS = 8
 SPACING = 60
 
 
 def http_usage(key, timeout):
     """Only the disposable child uses the key in one fixed-host TLS GET."""
-    try:
-        with closing(http.client.HTTPSConnection('opencode.ai', timeout=timeout)) as conn:
-            conn.request('GET', '/inference/go/v1/usage', headers={'Authorization': 'Bearer ' + key,
-                         'Accept': 'application/json', 'Cache-Control': 'no-cache, no-store'})
-            with conn.getresponse() as response:
-                if response.getheader('Age') not in (None, '0'):
-                    return None
-                if response.status in (401, 403):
-                    raise processes.ReadError('opencode_go_unsupported')
-                if response.status != 200:
-                    return None
-                raw = bytearray()
-                while len(raw) <= MAX_BODY:
-                    chunk = response.read1(MAX_BODY + 1 - len(raw))
-                    if not chunk:
-                        return bytes(raw) if response.length in (None, 0) else None
-                    raw.extend(chunk)
-    except (OSError, ValueError, http.client.HTTPException):
-        return None
-    return None
+    return https_reader.fetch('opencode.ai', '/inference/go/v1/usage', {
+        'Authorization': 'Bearer ' + key, 'Accept': 'application/json', 'Cache-Control': 'no-cache, no-store'},
+        timeout, max_body=MAX_BODY, refused=(401, 403))
 
 
 def child(timeout):
-    key = sys.stdin.buffer.read(routing.MAX_ID + 1).decode('ascii')
-    try:
-        body = http_usage(key, timeout)
-    except processes.ReadError:
-        return REFUSED
-    if body is not None:
-        sys.stdout.buffer.write(body)
-    return 0
-
-
-def _unique_pairs(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError('duplicate_go_usage_field')
-        value[key] = item
-    return value
+    return https_reader.serve(http_usage, timeout, max_secret=routing.MAX_ID)
 
 
 def request(key, deadline, *, env, cancelled=lambda: False):
     """Place the key on stdin, with the whole exchange including DNS inside the deadline."""
-    left = deadline - time.monotonic()
-    if cancelled() or left <= 0 or os.environ.get('VCW_TEST_HOME') or not routing._text(key) or not key.isascii() \
-            or any(c.isspace() for c in key):
-        return None
-    boot = 'import sys; sys.path.insert(0, sys.argv[1]); from runtime.plans.go.usage import child; ' \
-           'sys.exit(child(float(sys.argv[2])))'
     try:
-        with subprocess.Popen([sys.executable, '-I', '-B', '-c', boot, str(Path(__file__).resolve().parents[3]),
-                               str(left)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              env=env, cwd='/') as worker:
-            data = key.encode('ascii')
-            try:
-                while not cancelled() and (left := deadline - time.monotonic()) > 0:
-                    try:
-                        raw, _ = worker.communicate(data, timeout=min(left, 0.1))
-                        break
-                    except subprocess.TimeoutExpired:
-                        data = None
-                else:
-                    return None
-            finally:
-                if worker.poll() is None:
-                    worker.kill()
-                    worker.wait()
-        if cancelled() or time.monotonic() >= deadline:
-            return None
-        if worker.returncode == REFUSED:
-            raise processes.ReadError('opencode_go_unsupported')
-        if worker.returncode == 0 and 0 < len(raw) <= MAX_BODY:
-            return json.loads(raw, object_pairs_hook=_unique_pairs)
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        pass
-    return None
+        return https_reader.request(key, deadline, env=env, module=__name__, max_secret=routing.MAX_ID,
+                                    max_body=MAX_BODY, cancelled=cancelled)
+    except processes.ReadError:  # The only one it raises is the child's refusal.
+        raise processes.ReadError('opencode_go_unsupported') from None
 
 
 def valid(name, entry):
@@ -206,86 +137,18 @@ def active(meters, now, *, original=None):
     return remaining
 
 
+def _store(settings_path):
+    return Path(settings_path).parent / ATTEMPTS
+
+
 def _attempts(path):
-    if not os.path.lexists(path):
-        return {}, False
-    record = storage._read(path)
-    accounts = record.get('accounts')
-    overflow = record.get('overflow', False)
-    if set(record) - {'version', 'accounts', 'overflow'} or type(overflow) is not bool \
-            or type(accounts) is not dict or len(accounts) > MAX_ACCOUNTS \
-             or any(not continuity._hex(key) or type(value) is not dict or set(value) != {'at', 'ok', 'refused'}
-                    or not routing._amount(value['at']) or type(value['ok']) is not bool
-                    or type(value['refused']) is not bool or value['refused'] and value['ok']
-                    for key, value in accounts.items()):
-        raise storage.StorageError('observation_store_invalid')
-    return accounts, overflow
+    return https_reader.attempts(path)
 
 
 def refused(settings_path, key):
-    accounts, overflow = _attempts(Path(settings_path).parent / ATTEMPTS)
-    return accounts.get(key, {}).get('refused', overflow)
+    return https_reader.refused(_store(settings_path), key)
 
 
-@contextmanager
 def guard(settings_path, key, deadline, *, cancelled):
     """One reader per store. A reserved but unfinished read starts the failure backoff."""
-    with storage._locked(Path(settings_path).parent / ATTEMPTS, block=False, lock=LOCK) as path:
-        if path is None or cancelled() or time.monotonic() >= deadline:
-            yield None
-            return
-        now = int(time.time())
-        def waiting(value):
-            return now - value['at'] < (SPACING if value['ok'] else processes.FAILURE_BACKOFF)
-
-        accounts, overflow = _attempts(path)
-        previous = accounts.get(key)
-        if previous is not None and waiting(previous):
-            yield None
-            return
-        if previous is None and len(accounts) >= MAX_ACCOUNTS:
-            expired = {k: entry for k, entry in accounts.items() if not waiting(entry)}
-            if not expired:
-                yield None
-                return
-            oldest = min(expired, key=lambda k: (expired[k]['refused'], expired[k]['at']))
-            # An evicted refusal makes an untracked binding require fresh entitlement proof.
-            evicted = accounts.pop(oldest)
-            overflow = overflow or evicted['refused']
-
-        def persist(**options):
-            storage._write(path, dict(version=1, accounts=accounts, overflow=overflow), **options)
-
-        @contextmanager
-        def reserve():
-            def verify():
-                if cancelled() or time.monotonic() >= deadline:
-                    raise storage.StorageError('go_recheck_expired')
-
-            started = int(time.time())
-            denied = previous['refused'] if previous is not None else overflow
-            accounts[key] = dict(at=started, ok=False, refused=denied)
-            persist(before_replace=verify)
-
-            completed_start = None
-
-            def finish(read_started):
-                nonlocal completed_start
-                completed_start = max(started, read_started)
-
-            def refuse():
-                nonlocal denied
-                denied = True
-
-            try:
-                yield finish, refuse
-            finally:
-                ok = completed_start is not None
-                accounts[key] = dict(at=completed_start if ok else max(started, int(time.time())), ok=ok,
-                                     refused=denied and not ok)
-                try:
-                    persist()
-                except (OSError, ValueError):
-                    pass  # The failed-by-default reservation still holds.
-
-        yield reserve
+    return https_reader.guard(_store(settings_path), LOCK, key, deadline, cancelled=cancelled, spacing=SPACING)

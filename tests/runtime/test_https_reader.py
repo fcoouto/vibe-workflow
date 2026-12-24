@@ -1,0 +1,92 @@
+"""The shared stdin-secret HTTPS reader and its per-account attempt guard."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from runtime import https_reader, processes
+
+ROOT = Path(__file__).resolve().parents[2]
+STUB = "tests.runtime.https_child_stub"
+NOW = 1_800_000_000
+ARITY = ("import sys, inspect; sys.path.insert(0, sys.argv[1]); from importlib import import_module; "
+         "f = import_module(sys.argv[2]).child; "
+         "assert len(inspect.signature(f).parameters) == 1 + int(sys.argv[3])")
+
+
+class RequestTest(unittest.TestCase):
+    def request(self, secret, **options):
+        options = dict(dict(module=STUB, max_secret=4096, max_body=1024), **options)
+        with mock.patch.dict(os.environ, {"VCW_TEST_HOME": ""}):
+            return https_reader.request(secret, time.monotonic() + 30, env=dict(os.environ), **options)
+
+    def test_real_child_boots_and_returns_the_body(self):
+        # 264 characters is the observed Google token length, past Go's 256-character cap.
+        self.assertEqual(self.request("S" * 264), {"ok": 1})
+
+    def test_plan_children_boot(self):
+        # The child discards stderr, so a wrong module name or `child` arity would otherwise fail silently.
+        for module, extra in (("runtime.plans.go.usage", 0),):
+            with self.subTest(module=module):
+                done = subprocess.run([sys.executable, "-I", "-B", "-c", ARITY, str(ROOT), module, str(extra)],
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_secret_over_the_cap_is_never_sent(self):
+        with mock.patch.object(https_reader.subprocess, "Popen") as start:
+            self.assertIsNone(self.request("S" * 257, max_secret=256))
+            start.assert_not_called()
+
+    def test_refused_exit_raises_refused(self):
+        with self.assertRaises(processes.ReadError) as caught:
+            self.request("R")
+        self.assertEqual(str(caught.exception), "refused")
+
+
+class FetchTest(unittest.TestCase):
+    def test_fetch_maps_listed_statuses_to_refused(self):
+        def fetch(status):
+            with mock.patch("http.client.HTTPSConnection") as connect:
+                reply = connect.return_value.getresponse.return_value.__enter__.return_value
+                reply.status = status
+                reply.getheader.return_value = None
+                try:
+                    return https_reader.fetch("example.invalid", "/usage", {"Accept": "application/json"}, 5,
+                                              max_body=1024, refused=(401, 403, 404))
+                finally:
+                    reply.read1.assert_not_called()
+
+        with self.assertRaises(processes.ReadError) as caught:
+            fetch(404)
+        self.assertEqual(str(caught.exception), "refused")
+        self.assertIsNone(fetch(500))
+
+
+class GuardTest(unittest.TestCase):
+    def test_guard_refused_backoff_waits_a_day_and_is_not_sticky(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("time.time") as clock:
+            store, key = Path(folder).resolve() / "state" / "attempts.json", "a" * 32
+
+            def guard(after):
+                clock.return_value = NOW + after
+                return https_reader.guard(store, ".attempts.lock", key, time.monotonic() + 10, cancelled=lambda: False,
+                                          spacing=60, refused_backoff=86400, sticky_refusal=False)
+
+            with guard(0) as reserve, reserve() as (_, refuse):
+                refuse()
+            self.assertIs(https_reader.refused(store, key), True)
+            with guard(301) as reserve:
+                self.assertIsNone(reserve)
+            with guard(86401) as reserve, reserve():
+                pass  # A plain failure: neither finished nor refused.
+            self.assertIs(https_reader.refused(store, key), False)
+            with guard(86401 + 301) as reserve:
+                self.assertIsNotNone(reserve)
+
+
+if __name__ == "__main__":
+    unittest.main()
