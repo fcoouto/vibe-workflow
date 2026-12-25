@@ -152,6 +152,29 @@ test("a failing connection lookup or resolve reads as signed_out", async () => {
     { state: "signed_out", version: "0.9.0" })
 })
 
+test("a strict status reads a failing sign-in as unknown, and the default status is unchanged", async () => {
+  const throwingActive = {
+    plugin: { list: async () => plugin() },
+    integration: { connection: { active: async () => { throw new Error("boom") } } },
+  }
+  const client = createAgyClient(throwingActive, { env: {} })
+  assert.deepEqual(await client.status({ strict: true }), { state: "unknown", version: "0.9.0" })
+  assert.deepEqual(await client.status(), { state: "signed_out", version: "0.9.0" })
+  const throwingResolve = {
+    plugin: { list: async () => plugin() },
+    integration: { connection: {
+      active: async () => ({ type: "credential", id: "conn_1", label: "Google", method: "external" }),
+      resolve: async () => { throw new Error("boom") },
+    } },
+  }
+  assert.deepEqual(await createAgyClient(throwingResolve, { env: {} }).status({ strict: true }),
+    { state: "unknown", version: "0.9.0" })
+  // A real sign-out is a settled answer even when strict.
+  assert.deepEqual(await harness({ env: {} }).client.status({ strict: true }), { state: "signed_out", version: "0.9.0" })
+  assert.deepEqual(await harness({ env: { ANTIGRAVITY_ACP_AUTH_METHOD: "oauth-personal" } }).client.status({ strict: true }),
+    { state: "available", version: "0.9.0" })
+})
+
 test("orchestrator models are recognised case-insensitively", () => {
   assert.equal(isOrchestrator("agy/Orchestrator-pro"), true)
   assert.equal(isOrchestrator("agy/gemini-2.5-pro"), false)

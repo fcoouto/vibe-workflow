@@ -38,6 +38,28 @@ class RenameTest(unittest.TestCase):
                 live_check.rename_plugin_id(text)
 
 
+class LauncherTest(unittest.TestCase):
+    """The clone's plugin copy runs against the user's real state folder, so it must never install the launcher there."""
+    def test_the_import_becomes_a_no_op_once(self):
+        text = 'import { x } from "./x.js"\nimport { ensureLauncher } from "./src/launcher.js"\nensureLauncher(state, src)\n'
+        self.assertEqual(live_check.without_launcher(text),
+                         'import { x } from "./x.js"\nconst ensureLauncher = () => {}\nensureLauncher(state, src)\n')
+
+    def test_refuses_zero_or_several_launcher_imports(self):
+        for text in ("ensureLauncher(state, src)", 'import { ensureLauncher } from "./src/launcher.js"\n' * 2):
+            with self.assertRaises(ValueError):
+                live_check.without_launcher(text)
+
+    def test_the_prepared_clone_cannot_install_the_launcher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = live_check.prepare(Path(folder).resolve())
+            copied = (project / ".opencode" / "plugins" / "live-check" / "index.js").read_text()
+        self.assertNotIn('from "./src/launcher.js"', copied)
+        self.assertIn("const ensureLauncher = () => {}", copied)
+        # This checkout's own plugin still installs it for real users.
+        self.assertIn('import { ensureLauncher } from "./src/launcher.js"', (ROOT / "index.js").read_text())
+
+
 class SummarizeTest(unittest.TestCase):
     def test_lists_tool_calls_with_notes_and_replies_in_order(self):
         messages = [
@@ -469,6 +491,11 @@ class PathTest(unittest.TestCase):
             live_check.authorized_paths(billing)
         self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
         self.assertEqual(self.calls, [])
+
+    def test_live_check_ignores_metered_file(self):
+        self.assertEqual(live_check.ROUTES.name, "routes.json")
+        self.assertEqual(live_check.PATHS, live_check.authorized_paths(json.loads(live_check.ROUTES.read_text())))
+        self.assertNotIn("metered-routes", (ROOT / "scripts" / "live_check.py").read_text())
 
     def test_extra_included_subscription_route_is_accepted_but_not_run_by_injection(self):
         config = json.loads(live_check.ROUTES.read_text())

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "paths": [
+    {"path": "metered-anthropic-api", "provider": "anthropic", "harness": "anthropic api", "billing_class": "metered", "paid_tier": "api", "account": "anthropic-api", "pool": "anthropic-api-metered", "windows": [], "window_unit": "utilization_thousandths"},
+    {"path": "metered-openai-api", "provider": "openai", "harness": "openai api", "billing_class": "metered", "paid_tier": "api", "account": "openai-api", "pool": "openai-api-metered", "windows": [], "window_unit": "utilization_thousandths", "subscription_family": "chatgpt"},
+    {"path": "metered-openrouter", "provider": "openrouter", "harness": "openrouter api", "billing_class": "metered", "paid_tier": "aggregator", "account": "openrouter-api", "pool": "openrouter-metered", "windows": [], "window_unit": "utilization_thousandths"}
+  ]
+}

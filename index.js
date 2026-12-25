@@ -10,6 +10,10 @@ import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/o
 import { appendNote, registerAdvice } from "./src/advice.js"
 import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
+import { createHeadlessPicks } from "./src/headless-picks.js"
+import { registerHeadlessRpc } from "./src/headless-rpc.js"
+import { checkRequest } from "./src/request-check.js"
+import { ensureLauncher } from "./src/launcher.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
 import { noteLayoutAwareness, registerLayoutWatcher } from "./src/layout-watcher.js"
@@ -448,6 +452,17 @@ export default {
       if (!Array.isArray(rules)) rules = []
     } catch {}
     const routable = makeRoutable(rules)
+    // The headless path alone reads the metered rules: one predicate per paid tier.
+    let meteredRules = []
+    try {
+      meteredRules = JSON.parse(await readFile(join(ROOT, "config", "metered-routes.json"), "utf8")).paths
+      if (!Array.isArray(meteredRules)) meteredRules = []
+    } catch {}
+    const headlessRoutable = { subscription: routable,
+      api: makeRoutable(meteredRules.filter((rule) => rule?.paid_tier === "api")),
+      aggregator: makeRoutable(meteredRules.filter((rule) => rule?.paid_tier === "aggregator")) }
+    // Every account gets the launcher, whatever plugins are installed. The RPC it calls needs no endpoint.
+    try { ensureLauncher(state, await readFile(join(ROOT, "scripts", "vibe-select.py"), "utf8")) } catch {}
     let refreshing = false
     // One background score refresh at a time, never awaited by the answer it came with.
     function refreshLater(refresh) {
@@ -520,7 +535,8 @@ export default {
     }
     // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
     // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
-    async function models({ signal, wait = true } = {}) {
+    // `accepts` replaces the fixed predicate for the headless call, which lists every tier's models at once.
+    async function models({ signal, wait = true, routable: accepts = routable } = {}) {
       if (!ctx.model) return []
       try {
         // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
@@ -534,10 +550,16 @@ export default {
           const waited = await awaitCold(read, signal)
           if (waited) list = waited
         }
-        return list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
+        const kept = list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
           && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
           && text(m.id) && !m.id.includes("#")
-          && routable(m.providerID, m.id)).slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+          && accepts(m.providerID, m.id))
+        // The headless call lists every tier: subscription first, then api, then aggregator, so the cap never cuts an
+        // earlier tier for a long later one. A model in two tiers sorts with the first; the sort is stable.
+        const tiers = [routable, headlessRoutable.api, headlessRoutable.aggregator]
+        const rank = (m) => { const at = tiers.findIndex((tier) => tier(m.providerID, m.id)); return at === -1 ? tiers.length : at }
+        const ordered = accepts === routable ? kept : [...kept].sort((a, b) => rank(a) - rank(b))
+        return ordered.slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
             .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
@@ -546,7 +568,7 @@ export default {
             : Math.floor(m.time.released / 1000) }))
       } catch { return [] }
     }
-    async function runRouter(request, { directory, stateDir, signal, operation, allowFetch }) {
+    async function runRouter(request, { directory, stateDir, signal, operation, allowFetch, flags = [] }) {
       const setup = operation === "check_setup", council = operation === "council", pick = operation === "council_pick"
       const refresh = operation === "refresh", mark = operation === "mark", rate = operation === "feedback"
       const claude = operation === "claude_limit", usage = operation === "usage_refresh"
@@ -582,6 +604,7 @@ export default {
           if (pick) args.push("--council-pick")
           if (rate) args.push("--feedback")
           if (usage) args.push("--usage-refresh")
+          args.push(...flags)
           child = spawn("python3", args, { cwd: directory, stdio: ["pipe", "pipe", "ignore"] })
         } catch { resolve(fallback()); return }
         active.add(stop)
@@ -1072,6 +1095,24 @@ export default {
         return null
       }
     }
+    // The headless RPC: picks of its own, no session needed. A host without rpc.register skips it.
+    const headless = await registerHeadlessRpc(ctx, { stateDir: state, schemas: endpointSchemas, routable: headlessRoutable,
+      picks: createHeadlessPicks({ store, enqueue, ttlMs: PICK_TTL_MS, parse: pickFromRecord }),
+      models,
+      run: (request, { signal, flags }) => runRouter(request, { directory, stateDir: state, signal, operation: "select", flags }),
+      finish: (answer, fields) => boundedAnswer({ ...withModelRef(answer), ...fields }),
+      noModels, pickRefs, SIZE_GROUPS, sessionHash, checkRequest,
+      // A paid pass may follow only when AGY's answer is settled for the list it is judged on: a status read that failed
+      // is not one, and neither is an available AGY whose models are still missing from the list.
+      agySettled: async (list) => {
+        const { state } = await agy.status({ strict: true })
+        if (state === "unknown") return false
+        return state !== "available" || hasAgy(list.map((m) => ({ providerID: m.provider })))
+      },
+      sessionExists: async (sessionID) => Boolean(await ctx.session.get({ sessionID })),
+      feedback: (card, { signal }) => runRouter(card, { directory, stateDir: state, signal, operation: "feedback" }),
+      settle: (signal) => googleLimit.settle(signal),
+      background: (refresh, usageRefresh, signal) => { refreshLater(refresh); void usageLater(usageRefresh, signal) } })
     // Every reader the notes use is declared by now, so a waiting notes refresh may run.
     markSetupReady()
     // The ready-to-rate line for the step's session's pending picks, or null. Never throws, so it cannot stop the model
@@ -1188,6 +1229,7 @@ export default {
       for (const stop of active) stop()
       endpoint?.close()
       endpoint = null
+      headless?.close()
     }
   },
 }

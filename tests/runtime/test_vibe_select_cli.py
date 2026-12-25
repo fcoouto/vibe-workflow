@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from unittest import mock
 import unittest
 import urllib.error
@@ -84,6 +85,58 @@ class VibeSelectTest(unittest.TestCase):
         self.endpoints = self.folder / "endpoints"
         self.work = self.root / "work"
         self.work.mkdir()
+        # The only PATH a launcher test sees, so no test reaches a real `opencode` or the account's service.
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.stub = self.bin / ".stub"
+
+    def install_stub(self, *replies, stderr="", sleep=None):
+        """An `opencode` stub on self.bin. Each reply is (exit code, stdout); the last one repeats.
+
+        It records its calls, argv and environment under self.stub, and prints each reply verbatim.
+        """
+        self.stub.mkdir(exist_ok=True)
+        for number, (code, stdout) in enumerate(replies, 1):
+            (self.stub / f"out.{number}").write_text(stdout)
+            (self.stub / f"code.{number}").write_text(str(code))
+        (self.stub / "last").write_text(str(len(replies)))
+        (self.stub / "stderr").write_text(stderr)
+        if sleep is not None:
+            (self.stub / "sleep").write_text(str(sleep))
+        script = self.bin / "opencode"
+        script.write_text("""#!/bin/sh
+d="${0%/*}/.stub"
+echo x >> "$d/calls"
+n=$(/usr/bin/wc -l < "$d/calls" | /usr/bin/tr -d ' ')
+/usr/bin/env > "$d/env.$n"
+PATH=/usr/bin:/bin
+printf '%s\\n' "$@" > "$d/argv.$n"
+echo $$ > "$d/pid"
+cat "$d/stderr" >&2
+if [ -f "$d/sleep" ]; then exec sleep "$(cat "$d/sleep")"; fi
+[ -f "$d/out.$n" ] || n=$(cat "$d/last")
+cat "$d/out.$n"
+exit "$(cat "$d/code.$n")"
+""")
+        script.chmod(0o755)
+
+    def stub_calls(self):
+        try:
+            return len((self.stub / "calls").read_text().splitlines())
+        except OSError:
+            return 0
+
+    def stub_argv(self, number=1):
+        return (self.stub / f"argv.{number}").read_text().splitlines()
+
+    @staticmethod
+    def rpc_output(answer):
+        """The stdout line `opencode api` prints for a successful RPC whose answer is the given object."""
+        return json.dumps({"output": {"answer": json.dumps(answer)}}) + "\n"
+
+    @staticmethod
+    def rpc_error(kind):
+        return json.dumps({"_tag": "RpcError", "type": kind, "message": "no"}) + "\n"
 
     def serve(self, status=200, body=b'{"ok":true}', location=None):
         endpoint = Endpoint(status, body, location)
@@ -108,7 +161,7 @@ class VibeSelectTest(unittest.TestCase):
         shutil.rmtree(self.endpoints, ignore_errors=True)
 
     def run_launcher(self, *args, session="ses_test", env=None):
-        environ = {"PATH": os.environ.get("PATH", "")}
+        environ = {"PATH": str(self.bin)}
         if session is not None:
             environ["OPENCODE_SESSION_ID"] = session
         environ.update(env or {})
@@ -250,12 +303,290 @@ class VibeSelectTest(unittest.TestCase):
     def test_missing_session_is_refused_without_a_request(self):
         server = self.serve()
         self.publish(server.port, order=0)
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
         for session in (None, ""):
-            with self.subTest(session=session):
-                run = self.run_launcher("{}", session=session)
-                self.assertEqual((run.returncode, self.answer(run)),
-                                 (2, {"state": "refused", "reason": "no_session"}))
+            for command in ("council", "onboard"):
+                with self.subTest(session=session, command=command):
+                    run = self.run_launcher(command, "{}", session=session)
+                    self.assertEqual((run.returncode, self.answer(run)),
+                                     (2, {"state": "refused", "reason": "no_session"}))
+        self.assertEqual((server.requests, self.stub_calls()), ([], 0))
+
+    def test_missing_session_answers_select_and_rate_headless(self):
+        server = self.serve()
+        self.publish(server.port, order=0)
+        for session in (None, ""):
+            for command in ("select", "rate"):
+                with self.subTest(session=session, command=command):
+                    self.install_stub((0, self.rpc_output({"state": command})))
+                    argv = ["{}"] if command == "select" else ["rate", "{}"]
+                    run = self.run_launcher(*argv, session=session)
+                    self.assertEqual((run.returncode, self.answer(run)), (0, {"state": command}))
         self.assertEqual(server.requests, [])
+
+    def test_headless_runs_opencode_api_with_the_request_as_input(self):
+        self.install_stub((0, self.rpc_output({"state": "selected", "pick_id": "p1"})))
+        request = {"v": 2, "work_kind": "review", "note": "caf\u00e9"}
+        for path, argv in (("select", [json.dumps(request)]), ("rate", ["rate", json.dumps(request)])):
+            with self.subTest(path=path):
+                (self.stub / "calls").unlink(missing_ok=True)
+                run = self.run_launcher(*argv, session=None)
+                self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "selected", "pick_id": "p1"}))
+                command = self.stub_argv()
+                self.assertEqual(command[:4], ["api", "post", f"/api/rpc/vibe-workflow/{path}", "--data"])
+                self.assertEqual(len(command), 5)
+                self.assertEqual(json.loads(command[4]), {"input": {"request": request}})
+        self.assertNotIn("session_id", json.loads(command[4])["input"]["request"])
+
+    def test_headless_moves_the_request_session_id_to_the_input(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        request = {"v": 2, "session_id": "ses_worker", "work_kind": "edit"}
+        run = self.run_launcher(json.dumps(request), session=None)
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "selected"}))
+        self.assertEqual(json.loads(self.stub_argv()[4]),
+                         {"input": {"request": {"v": 2, "work_kind": "edit"}, "session_id": "ses_worker"}})
+        (self.stub / "calls").unlink()
+        run = self.run_launcher('{"session_id":"","v":2}', session=None)
+        self.assertEqual(run.returncode, 0)
+        self.assertEqual(json.loads(self.stub_argv()[4]), {"input": {"request": {"v": 2}}})
+
+    def test_headless_runs_when_a_session_has_no_endpoint(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        for setup in ("missing folder", "empty folder", "refused connection"):
+            with self.subTest(setup=setup):
+                self.reset_endpoints()
+                if setup == "empty folder":
+                    self.endpoints.mkdir()
+                elif setup == "refused connection":
+                    self.publish(closed_port(), 0)
+                (self.stub / "calls").unlink(missing_ok=True)
+                run = self.run_launcher("{}")
+                self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "selected"}))
+                self.assertEqual(self.stub_calls(), 1)
+
+    def test_a_refused_session_never_goes_headless(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        cases = [(403, b'{"state":"refused","reason":"foreign_session"}', 2, "foreign_session"),
+                 (403, b'{"state":"refused","reason":"not_agy_session"}', 1, "not_agy_session")]
+        for status, body, code, reason in cases:
+            with self.subTest(reason=reason):
+                self.reset_endpoints()
+                self.publish(self.serve(status, body).port, 0)
+                run = self.run_launcher("{}")
+                self.assertEqual((run.returncode, self.answer(run)), (code, {"state": "refused", "reason": reason}))
+        self.assertEqual(self.stub_calls(), 0)
+
+    def test_a_forwarded_answer_never_goes_headless(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        self.publish(self.serve(500, b'{"state":"failed"}').port, 0)
+        run = self.run_launcher("{}")
+        self.assertEqual((run.returncode, self.answer(run)), (1, {"state": "failed"}))
+        self.assertEqual(self.stub_calls(), 0)
+
+    def test_headless_child_environment(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        secret = {"OPENCODE_PASSWORD": "pw-secret", "OPENCODE_SESSION_ID": "ses_x", "AWS_SECRET": "aws-secret",
+                  "XDG_CONFIG_HOME": "/xdg/config", "XDG_STATE_HOME": "/xdg/state", "HOME": "/home/x", "LANG": "C"}
+        run = self.run_launcher("{}", session=None, env=secret)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        seen = dict(line.partition("=")[::2] for line in (self.stub / "env.1").read_text().splitlines())
+        self.assertEqual(seen["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+        self.assertEqual((seen["XDG_CONFIG_HOME"], seen["XDG_STATE_HOME"], seen["HOME"], seen["LANG"]),
+                         ("/xdg/config", "/xdg/state", "/home/x", "C"))
+        for name in ("OPENCODE_PASSWORD", "OPENCODE_SESSION_ID", "AWS_SECRET"):
+            self.assertNotIn(name, seen)
+
+    def test_headless_env_keeps_only_the_allowed_variables(self):
+        launcher = load_launcher()
+        environ = {"PATH": "/p", "HOME": "/h", "USER": "u", "LOGNAME": "l", "LANG": "C", "LC_ALL": "C", "TMPDIR": "/t",
+                   "SHELL": "/bin/sh", "XDG_DATA_HOME": "/d", "XDG_RUNTIME_DIR": "/r", "OPENCODE_PASSWORD": "x",
+                   "OPENCODE_DISABLE_AUTOUPDATE": "0", "TERM": "xterm"}
+        with mock.patch.dict(os.environ, environ, clear=True):
+            kept = launcher.headless_env()
+        self.assertEqual(kept, {**{k: v for k, v in environ.items() if k not in ("OPENCODE_PASSWORD", "TERM")},
+                                "OPENCODE_DISABLE_AUTOUPDATE": "1"})
+
+    def test_opencode_binary_prefers_a_valid_opencode_bin(self):
+        launcher = load_launcher()
+        self.install_stub((0, ""))
+        stub = str(self.bin / "opencode")
+        cases = [({"OPENCODE_BIN": stub, "PATH": ""}, stub), ({"PATH": str(self.bin)}, stub),
+                 ({"OPENCODE_BIN": "opencode", "PATH": str(self.bin)}, stub),
+                 ({"OPENCODE_BIN": str(self.root / "missing"), "PATH": str(self.bin)}, stub),
+                 ({"OPENCODE_BIN": str(self.work), "PATH": ""}, None), ({"PATH": str(self.work)}, None)]
+        for environ, expected in cases:
+            with self.subTest(environ=environ), mock.patch.dict(os.environ, environ, clear=True):
+                self.assertEqual(launcher.opencode_binary(), expected)
+
+    def test_opencode_binary_ignores_empty_and_relative_path_entries(self):
+        launcher = load_launcher()
+        self.install_stub((0, ""))
+        stub = str(self.bin / "opencode")
+        # A planted `opencode` in the working directory and in a relative entry must never run or be chosen.
+        marker = self.root / "planted-ran"
+        planted = self.work / "rel"
+        planted.mkdir()
+        for folder in (planted, self.work):
+            script = folder / "opencode"
+            script.write_text('#!/bin/sh\ntouch "%s"\n' % marker)
+            script.chmod(0o755)
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, cwd)
+        for path, expected in (("rel", None), ("", None), (":", None), (".", None), ("rel::" + str(self.bin), stub),
+                               (str(self.bin) + ":rel", stub)):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"PATH": path}, clear=True):
+                self.assertEqual(launcher.opencode_binary(), expected)
+        self.assertFalse(marker.exists())
+
+    def test_a_missing_opencode_is_service_unavailable(self):
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)),
+                         (0, {"state": "failed", "reason": "service_unavailable"}))
+
+    def test_headless_failures_map_to_fixed_reasons(self):
+        cases = [("no stdout", (1, ""), "service_unavailable"),
+                 ("blank stdout", (1, "\n"), "service_unavailable"),
+                 ("unavailable after retries", (1, self.rpc_error("rpc.unavailable")), "plugin_unavailable"),
+                 ("no such method", (1, self.rpc_error("rpc.method_not_found")), "plugin_unavailable"),
+                 ("invalid input", (1, self.rpc_error("rpc.invalid_input")), "invalid_answer"),
+                 ("other rpc error", (1, self.rpc_error("rpc.boom")), "invalid_answer"),
+                 ("failure with a non-rpc body", (1, '{"error":"x"}\n'), "invalid_answer"),
+                 ("success with no stdout", (0, ""), "invalid_answer"),
+                 ("not json", (0, "hello\n"), "invalid_answer"),
+                 ("no output", (0, '{"x":1}\n'), "invalid_answer"),
+                 ("output not an object", (0, '{"output":"x"}\n'), "invalid_answer"),
+                 ("answer not a string", (0, '{"output":{"answer":{"state":"x"}}}\n'), "invalid_answer"),
+                 ("answer not json", (0, '{"output":{"answer":"nope"}}\n'), "invalid_answer"),
+                 ("answer not an object", (0, '{"output":{"answer":"[1]"}}\n'), "invalid_answer"),
+                 ("answer has no state", (0, self.rpc_output({"reason": "x"})), "invalid_answer"),
+                 ("answer state not a string", (0, self.rpc_output({"state": 1})), "invalid_answer"),
+                 ("invalid utf-8", (0, None), "invalid_answer")]
+        launcher = load_launcher()
+        for name, reply, reason in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.stub, ignore_errors=True)
+                code, stdout = reply
+                self.install_stub((code, "" if stdout is None else stdout))
+                if stdout is None:
+                    (self.stub / "out.1").write_bytes(b'{"output":\xff}\n')
+                with mock.patch.object(launcher, "HEADLESS_RETRY_SECONDS", 0.2), \
+                        mock.patch.object(launcher, "HEADLESS_RETRY_INTERVAL", 0.05), \
+                        mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = launcher.main(["{}"])
+                self.assertEqual((code, json.loads(out.getvalue())), (0, {"state": "failed", "reason": reason}))
+                self.assertEqual(out.getvalue().count("\n"), 1)
+
+    def test_an_unregistered_rpc_is_retried_until_it_loads(self):
+        launcher = load_launcher()
+        self.install_stub((1, self.rpc_error("rpc.unavailable")), (1, self.rpc_error("rpc.unavailable")),
+                          (0, self.rpc_output({"state": "selected"})))
+        with mock.patch.object(launcher, "HEADLESS_RETRY_INTERVAL", 0.01), \
+                mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertEqual((code, json.loads(out.getvalue())), (0, {"state": "selected"}))
+        self.assertEqual(self.stub_calls(), 3)
+
+    def test_retries_stop_at_the_retry_window(self):
+        launcher = load_launcher()
+        self.install_stub((1, self.rpc_error("rpc.unavailable")))
+        self.assertEqual((launcher.HEADLESS_RETRY_SECONDS, launcher.HEADLESS_RETRY_INTERVAL), (5, 0.25))
+        with mock.patch.object(launcher, "HEADLESS_RETRY_SECONDS", 0.3), \
+                mock.patch.object(launcher, "HEADLESS_RETRY_INTERVAL", 0.1), \
+                mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertEqual((code, json.loads(out.getvalue())), (0, {"state": "failed", "reason": "plugin_unavailable"}))
+        self.assertTrue(2 <= self.stub_calls() <= 5, self.stub_calls())
+
+    def test_a_method_not_found_is_not_retried(self):
+        self.install_stub((1, self.rpc_error("rpc.method_not_found")))
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)),
+                         (0, {"state": "failed", "reason": "plugin_unavailable"}))
+        self.assertEqual(self.stub_calls(), 1)
+
+    def test_a_warning_before_the_json_is_an_invalid_answer(self):
+        warning = "warning: update available\n" + self.rpc_output({"state": "selected"})
+        self.install_stub((0, warning))
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "failed", "reason": "invalid_answer"}))
+
+    def test_two_json_lines_are_an_invalid_answer(self):
+        line = self.rpc_output({"state": "selected"})
+        self.install_stub((0, line + line))
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "failed", "reason": "invalid_answer"}))
+
+    def test_stderr_never_reaches_stdout(self):
+        secret = "sk-live-" + "a1b2c3" * 6
+        self.install_stub((0, self.rpc_output({"state": "selected"})), stderr=f"token {secret}\n")
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "selected"}))
+        self.assertNotIn(secret, run.stdout)
+        self.install_stub((1, ""), stderr=f"token {secret}\n")
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual(self.answer(run), {"state": "failed", "reason": "service_unavailable"})
+        self.assertNotIn(secret, run.stdout)
+
+    def test_an_oversized_stdout_is_an_invalid_answer(self):
+        self.install_stub((0, self.rpc_output({"state": "selected", "pad": "a" * MAX_BYTES})))
+        run = self.run_launcher("{}", session=None)
+        self.assertEqual((run.returncode, self.answer(run)), (0, {"state": "failed", "reason": "invalid_answer"}))
+
+    def test_an_answer_at_the_stdout_cap_is_kept(self):
+        launcher = load_launcher()
+        answer = {"state": "selected", "pad": ""}
+        envelope = len(self.rpc_output(answer).encode()) - 1  # without the newline
+        spare = MAX_BYTES - envelope
+        # Escaped quotes in the answer string grow the line, so pad the inner answer until the line is exactly at the cap.
+        answer["pad"] = "a" * spare
+        line = self.rpc_output(answer)
+        self.assertEqual(len(line.encode()), MAX_BYTES + 1)
+        self.install_stub((0, line.rstrip("\n")))  # exactly MAX_BYTES, no newline
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertEqual((code, json.loads(out.getvalue())), (0, answer))
+
+    def test_a_stalled_child_times_out_and_is_killed(self):
+        launcher = load_launcher()
+        self.install_stub((0, self.rpc_output({"state": "selected"})), sleep=30)
+        self.assertEqual(launcher.HEADLESS_TIMEOUT_SECONDS, 25)
+        with mock.patch.object(launcher, "HEADLESS_TIMEOUT_SECONDS", 0.5), \
+                mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertEqual((code, json.loads(out.getvalue())), (0, {"state": "failed", "reason": "timeout"}))
+        self.assertEqual(out.getvalue().count("\n"), 1)
+        pid = int((self.stub / "pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_the_budget_covers_every_try(self):
+        launcher = load_launcher()
+        self.install_stub((1, self.rpc_error("rpc.unavailable")))
+        started = time.monotonic()
+        with mock.patch.object(launcher, "HEADLESS_TIMEOUT_SECONDS", 0.3), \
+                mock.patch.object(launcher, "HEADLESS_RETRY_SECONDS", 5), \
+                mock.patch.object(launcher, "HEADLESS_RETRY_INTERVAL", 0.05), \
+                mock.patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = launcher.main(["{}"])
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(code, 0)
+        self.assertIn(json.loads(out.getvalue())["reason"], ("timeout", "plugin_unavailable"))
+
+    def test_an_unrepresentable_request_is_refused_before_any_child(self):
+        self.install_stub((0, self.rpc_output({"state": "selected"})))
+        for argument in ('{"x": 1e999}', '{"x": "\\ud800"}'):
+            with self.subTest(argument=argument):
+                run = self.run_launcher(argument, session=None)
+                self.assertEqual((run.returncode, self.answer(run)),
+                                 (2, {"state": "refused", "reason": "invalid_request"}))
+        self.assertEqual(self.stub_calls(), 0)
 
     def test_dead_or_invalid_endpoint_files_are_skipped(self):
         bad = self.serve(body=b'{"bad":true}')
@@ -370,16 +701,18 @@ class VibeSelectTest(unittest.TestCase):
         self.assertEqual((len(nearest.requests), len(ancestor.requests), far.requests), (1, 1, []))
 
     def test_no_usable_endpoint_is_reported(self):
-        for setup in ("missing folder", "empty folder", "refused connection"):
-            with self.subTest(setup=setup):
-                self.reset_endpoints()
-                if setup == "empty folder":
-                    self.endpoints.mkdir()
-                elif setup == "refused connection":
-                    self.publish(closed_port(), 0)
-                run = self.run_launcher("{}")
-                self.assertEqual((run.returncode, self.answer(run)),
-                                 (1, {"state": "refused", "reason": "no_endpoint"}))
+        # Select and rate fall back to headless (tested above); council and onboard still need an instance.
+        for command in ("council", "onboard"):
+            for setup in ("missing folder", "empty folder", "refused connection"):
+                with self.subTest(command=command, setup=setup):
+                    self.reset_endpoints()
+                    if setup == "empty folder":
+                        self.endpoints.mkdir()
+                    elif setup == "refused connection":
+                        self.publish(closed_port(), 0)
+                    run = self.run_launcher(command, "{}")
+                    self.assertEqual((run.returncode, self.answer(run)),
+                                     (1, {"state": "refused", "reason": "no_endpoint"}))
 
 
 if __name__ == "__main__":

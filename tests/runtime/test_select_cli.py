@@ -486,5 +486,37 @@ class GoogleLimitValidationTest(unittest.TestCase):
             select_mod.google_limit_clear(self.state, self.clear_payload(observed_at_ms=FUTURE_MS))
 
 
+class HeadlessFlagsCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.request = json.dumps(dict(v=2, work_kind="implementation", task=dict(files="1-2", spec="exact", risk="reversible"),
+                                       models=[])).encode()
+
+    def call(self, flags, raw):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--state-dir", str(self.root), *flags], input=raw,
+                              capture_output=True, timeout=60)
+
+    def test_usage_refresh_refuses_headless_flags(self):
+        done = self.call(["--usage-refresh", "--headless"], b'{"plans": ["chatgpt"]}')
+        self.assertEqual(json.loads(done.stdout), {"state": "failed"})
+
+    def test_cli_headless_flags(self):
+        bare = self.call(["--metered", "aggregator"], self.request)
+        self.assertEqual(bare.returncode, 2)
+        self.assertIn(b"--metered needs --headless", bare.stderr)
+        subscription = self.call(["--headless"], self.request)
+        self.assertEqual(subscription.returncode, 0)
+        self.assertEqual(len(subscription.stdout.splitlines()), 1)
+        answer = json.loads(subscription.stdout)
+        self.assertEqual((answer["state"], answer["reason"], answer["paid_eligible"]),
+                         ("no_selection", "no_models", False))
+        metered = self.call(["--headless", "--metered", "aggregator"], self.request)
+        self.assertEqual(metered.returncode, 0)
+        self.assertEqual(len(metered.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(metered.stdout)["reason"], "no_models")
+
+
 if __name__ == "__main__":
     unittest.main()

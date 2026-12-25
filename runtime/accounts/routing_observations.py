@@ -283,3 +283,47 @@ def cooldown_details(source, state_dir, now, excluded, chosen):
         return {'chatgpt_cooldown': detail} if detail and (refused or detail.get('source') == 'codex') else {}
     except Exception:
         return {}  # A diagnostic reread must not change eligibility.
+
+
+def signed_in_families(settings_path):
+    """The OpenCode families the account store shows as signed in: a stored account record (complete, or one that has
+    aged out or is pending) or a stored failure that is not a settled refusal. A family never recorded, or whose last
+    failure is a settled "not this subscription" refusal, is absent. Raises OSError or ValueError on a failed read."""
+    from runtime.accounts import opencode_account
+    state = _read(opencode_account._store(settings_path))
+    found = set()
+    for family in opencode_account.FAMILIES:
+        part = opencode_account._part(state, family)
+        failure = part.get('failure')
+        refused = type(failure) is dict and failure.get('reason') in opencode_account.REFUSED
+        if not refused and (type(part.get('account')) is dict or type(failure) is dict):
+            found.add(family)
+    return found
+
+
+def refusal_reason(settings_path, family):
+    """The settled refusal `refused` finds for the family (its stored failure reason), or None."""
+    from runtime.accounts import opencode_account
+    try:
+        part = opencode_account._part(_read(opencode_account._store(settings_path)), family) \
+            if settings_path is not None else {}
+    except (OSError, ValueError):
+        return None
+    failure = part.get('failure')
+    if opencode_account._complete(part, int(time.time())) is None and type(failure) is dict \
+            and failure.get('reason') in opencode_account.REFUSED:
+        return failure['reason']
+    return None
+
+
+def refused(settings_path, family):
+    """True when the family's stored part has no complete record and its last failure is a settled refusal."""
+    from runtime.accounts import opencode_account
+    try:
+        part = opencode_account._part(_read(opencode_account._store(settings_path)), family) \
+            if settings_path is not None else {}
+    except (OSError, ValueError):
+        return False
+    failure = part.get('failure')
+    return opencode_account._complete(part, int(time.time())) is None and type(failure) is dict \
+        and failure.get('reason') in opencode_account.REFUSED

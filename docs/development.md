@@ -1180,7 +1180,8 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   exits `0`, others (such as `not_agy_session`) exit `1`. A forward that times out (`TimeoutError`, caught
   before `OSError`, which it subclasses) ends the search at once with `{"state":"failed","reason":"timeout"}`
   and exit `1`; it never falls through to `no_endpoint`. When no endpoint answers usefully, it reports
-  `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`).
+  `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`) for
+  `onboard` and `council`. `select` and `rate` go to the headless branch instead (see "The launcher" below) and exit `0`.
   `vibe-select onboard '<json>'` and `vibe-select council '<json>'` use the same launcher.
   It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
   (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
@@ -1785,3 +1786,171 @@ high "until rotated"; every finding in the `Security` section was location, clas
 only. Still unobserved: a reviewer meeting a secret the coordinator has not already reported, its stop,
 resuming it by session, and the fallback to a fresh reviewer. With the secret inside the diff the
 coordinator always reads it first, so that needs a different fixture.
+
+## Headless select: what is known
+
+`vibe-select` and `vibe-select rate` answer with no session and no window, for a worker that runs OpenCode under its own
+account. Spec: `docs/superpowers/specs/2026-12-24-headless-select-design.md`. Interactive behaviour is unchanged: the
+loopback endpoint, its wire reasons (`foreign_session`, `not_agy_session`), `config/routes.json`, the council roster and
+`scripts/live_check.py`.
+
+### The gate file
+
+`<state>/headless.json`, where `<state>` is the Smart Router state folder (`$XDG_STATE_HOME or ~/.local/state` +
+`/vibe-workflow/smart-router`). It is written by hand; no setup command and no onboarding question write it.
+
+```json
+{"v": 1, "enabled": true, "paid_tiers": false}
+```
+
+`src/headless-gate.js` reads it on every call, and any failure leaves headless off:
+
+- the file must be a regular file, not a symlink, owned by the user the service runs as, with mode exactly 0600;
+- it is opened with `O_NOFOLLOW`, then the opened inode must match the checked one, so a swap between check and read
+  fails;
+- it is at most 4096 bytes and holds exactly the keys `v`, `enabled`, `paid_tiers`, with `v` equal to 1, `enabled`
+  literal `true` and `paid_tiers` a boolean. Any other key or shape is off;
+- only the literal `true` opens paid tiers.
+
+Off answers `{"state":"no_selection","reason":"headless_disabled"}`. A `select` that finds the gate off also clears the
+headless picks. `rate` with the gate off answers `{"state":"ignored","reason":"headless_disabled"}` and clears them too.
+
+### The passes
+
+The plugin registers the RPC `vibe-workflow` (methods `select`, `rate`) in `src/headless-rpc.js`, whether or not a
+CLI-provider plugin is installed. A `select` runs up to three passes through `scripts/select.py`; each handler has a
+20 s deadline (`HEADLESS_DEADLINE_MS`).
+
+1. **Subscription.** The default routes, with the strict review order (below). A `no_selection` answer also carries
+   `paid_eligible`. A `selected` answer, including `below_level`, ends the call: a weaker subscription beats paid.
+2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run only when `paid_tiers`
+   is true in the gate file **and** the subscription answer says `paid_eligible`. Rules live in
+   `config/metered-routes.json`, which only this path reads: `anthropic` and `openai` (tier `api`) and `openrouter`
+   (tier `aggregator`). Plain `google` is not listed. The `openai` rule counts only after the ChatGPT subscription
+   is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
+   `spend_permit` stay `false`.
+
+The first model list does not wait for the AGY models (`wait: false`), so before any paid pass the handler lists again
+with the bounded wait and runs pass 1 again on that list. Its answer replaces the first one; a `selected` answer ends
+the call. The paid passes still stay shut when:
+
+- the subscription list sent to pass 1 (or its re-run) was trimmed to fit the 64 KiB request limit: a route cut off
+  could still have quota;
+- the agy-client plugin is installed and its status is not a settled answer for the re-listed models: the sign-in read
+  threw (`agy-client.status({ strict: true })` answers `unknown`; the default answer stays `signed_out` for every
+  other caller), or AGY reads as available but no agy-client model is listed yet;
+- the call's 20 s deadline has passed (it is checked before each pass).
+
+A paid pass replaces the answer only when it is `selected`. When both paid passes fail or find nothing, the call
+returns the subscription answer, with its excluded list and retry time.
+
+`paid_eligible` (`runtime/selection/headless.py`) is true only when all of these hold:
+
+- the reason is `no_eligible_route` or `no_recommendation` (`no_models` never qualifies, so a failed model list opens
+  nothing);
+- every routed subscription model is in the excluded list;
+- every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a ChatGPT route
+  whose stored settled failure is `opencode_chatgpt_unsupported`;
+- every subscription family signed in on this account lists at least one model in the judged list. The account store
+  decides: a family counts as signed in when it has a stored account record (even an aged-out or pending one) or a
+  stored failure that is not a settled refusal (`REFUSED`); a family never recorded, or one refused as not this
+  subscription (for example a ChatGPT sign-in stored as `opencode_chatgpt_unsupported`), does not need a model. This
+  shuts the gate while a provider catalog (Claude, ChatGPT, Google AI plan, OpenCode Go, Antigravity) has not loaded.
+  A failed store read shuts it too;
+- every `quota_exhausted` exclusion is confirmed by a fresh local read of the quota state. Paid tiers open only when that read still refuses every
+  such route for quota; a read that raises, or that finds any route with quota left, shuts the gate.
+
+`unscored` is not a passing reason: an unscored subscription model still has quota. Unknown, failed or unverified
+readings, `reader_busy` and stale facts never open paid tiers; the answer is the selector's `no_selection` with its
+reason. With `included_models`, the routes it does not name are dropped from the excluded list (`selector.py:284-285`), so
+condition 2 fails and the paid pass stays shut unless the filter names every routed model.
+
+An unprovable Claude sign-in keeps paid tiers shut. A `claude-agent` sign-in with no `external`/`claude-login`
+credential row is read as `opencode_claude_unsupported` (or `opencode_claude_unproved`), and a Claude route excluded as
+`billing_unverified` never passes the gate, even once that refusal is stored. Antigravity unavailable
+(`agy_unavailable`) and every other refusal keep it shut too: only a ChatGPT sign-in OpenCode cannot serve is taken as
+proof that the subscription is out of reach.
+
+### The strict-lab rule
+
+Headless calls pass `strict_lab` to the runner; it is not in the public tool schema. The author model and
+`excluded_models` are never returned, and the author fallback is off: when only the author is left, the answer is
+`no_selection` with reason `only_author`. The price band does not apply. Among routes with quota the order is other lab
+at level, same lab at level, other lab below level, same lab below level. A same-lab pick carries
+`reviewer_independent: false` and `reviewer_basis: "quota"`. The same order applies in each metered tier.
+
+### Picks and ratings
+
+- Picks are stored under `headless-pick/<id>`, capped at 500 (`HEADLESS_MAX_PICKS`), oldest evicted first. They never
+  use `pick/`, never enter the in-memory book that feeds interactive reminders, and add no notices or pending ratings.
+  An interactive rate naming a headless ID, or the reverse, answers `unknown_pick`.
+- A pick is stored under the hash of the confirmed session (`ctx.session.get`), or under the fixed `headless` bucket
+  when none was given or confirmed. `rate` accepts a pick stored under either the bucket or the confirmed session.
+  An expired pick answers `unknown_pick`.
+- The worker rates as a program, so a headless card has `rater_model: null`. The rated run's session is the rated
+  model's own, so using it as rater would refuse every rating as `self_rating`.
+- The bucket counts as one session: a second rating of the same model and work kind with no confirmed session answers
+  `already_rated`.
+- One bucket pick gets one vote. Once a rating of a pick stored under the bucket answers `recorded` (with a confirmed
+  session or not), the pick is removed, so another session cannot rate it again (`unknown_pick`). A refused rating
+  keeps the pick. Two ratings that run together record once.
+- The handlers check their input before any storage or session lookup, with the same `checkRequest` and endpoint
+  schemas as the loopback endpoint: the request must match its schema, `session_id` (when present) must match
+  `^ses[A-Za-z0-9_]{1,253}$`, and `pick_id` must be 16 lowercase hex digits. A miss answers
+  `{"state":"refused","reason":"invalid_request"}`, the shape the loopback endpoint and the launcher use. Without the
+  endpoint schemas (or the request check) nothing is registered, so the RPC fails closed.
+
+### The launcher
+
+`scripts/vibe-select.py` keeps interactive forwarding first when `OPENCODE_SESSION_ID` is set. The headless branch runs
+when the variable is unset or empty, or when forwarding ended in `no_endpoint`. `foreign_session` and `not_agy_session`
+are returned as today, with no fallback.
+
+The headless branch runs `opencode api post /api/rpc/vibe-workflow/<method> --data {"input":{…}}` as a child. On each
+`rpc.unavailable` it runs the child again, every 250 ms for at most 5 s, inside the 25 s total. It finds
+`opencode` from `OPENCODE_BIN` (absolute and executable) or the absolute entries of `PATH`. The child keeps the scrubbed account
+environment plus every `XDG_*` variable (so `opencode api` finds the service and its `service.json`) and
+`OPENCODE_DISABLE_AUTOUPDATE=1`. Its output is capped at 65536 bytes and must be one JSON envelope whose
+`output.answer` parses to one object with a string `state`. The launcher prints exactly that answer, or one fixed
+refusal, and exits 0; it never echoes stderr or unvalidated output, and never reads the service password.
+
+| Situation | stdout |
+|---|---|
+| no `opencode`, spawn failure, any non-zero exit with empty stdout | `{"state":"failed","reason":"service_unavailable"}` |
+| `rpc.unavailable` for 5 s (retried every 250 ms), or `rpc.method_not_found` | `{"state":"failed","reason":"plugin_unavailable"}` |
+| child past 25 s (`HEADLESS_TIMEOUT_SECONDS`) | `{"state":"failed","reason":"timeout"}` |
+| oversize, non-UTF-8, extra lines, another `RpcError`, a malformed envelope | `{"state":"failed","reason":"invalid_answer"}` |
+
+The plugin installs the launcher for every account at setup, in the private `orchestrator` folder.
+
+### Observed (2026-12-25, OpenCode 2.6.7, spike)
+
+A throwaway plugin ran in a private `opencode serve` on loopback with an isolated `XDG_CONFIG_HOME`; no model call.
+
+- `ctx.rpc.register(def, handlers)` takes a plain object `{ id, methods, events }` with no plugin import. The server
+  loads the plugin at startup for one location and lazily for any location a request names, so registration runs once
+  per location.
+- Success prints `{"output":{…}}` on one stdout line, exit 0. Every RPC error is exit 1 with one `RpcError` line
+  (`rpc.unavailable`, `rpc.method_not_found`, `rpc.invalid_input`). The first call after a server start answered
+  `rpc.unavailable` once; the second, 0.7 s after spawn, succeeded.
+- With no `--server`, `opencode api` found the account's background service and authenticated by itself under
+  `env -i HOME PATH USER`. A `--server` call to a service that needs a password, with none set, exits 1 with empty
+  stdout.
+- A real cold `scripts/select.py` review (36 routed models, account facts aged out) took 0.3 s; the warm repeat 0.13 s.
+- `ctx.storage` survives a server restart. A session from another server is visible to `ctx.session.get`; an unknown ID
+  throws `SessionNotFoundError`.
+- `/api/credential` rows carry `integrationID`, `active` and `value.type`, enough to tell a key from an OAuth login
+  without reading the secret.
+
+### Not observed
+
+- A run as the worker account itself (`sudo` needs the user's password); the acceptance run covers it.
+- Whether a killed `opencode api` client aborts the handler; the 20 s internal deadline covers it.
+- Antigravity reader time.
+- Whether a `--standalone --archived` run's session is visible to the service's `ctx.session.get`; until it is, ratings
+  fall into the one bucket.
+- A Claude sign-in with no `claude-login` credential row; no proof exists, so no pick uses it and paid tiers stay shut.
+- A live paid pick on a real account; the metered passes are covered by tests only.
+- The worker's own `opencode run` jobs with a config that disables a provider the service enables: a pick on that
+  provider can fail to launch, so keep the job config's providers in step with the service. The launcher's child does
+  not pass `OPENCODE_CONFIG`.

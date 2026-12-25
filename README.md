@@ -65,6 +65,10 @@ Claude, ChatGPT, Google AI, Antigravity, or OpenCode Go plan you already have.
 
 - Name a model yourself, and your choice wins.
 - Getting a suggestion is free. It makes no extra AI call.
+- **Unattended use.** A background worker can ask for picks with no chat open.
+  It stays off until a private file in that account turns it on. Picks from pay-per-use
+  providers are a separate opt-in, and a paid pick is still only a suggestion.
+  [How to turn it on](https://github.com/fcoouto/vibe-workflow/blob/main/docs/development.md#headless-select-what-is-known)
 
 **Antigravity (AGY) models run through `opencode-agy-client`.** Install
 `opencode-agy-client` and sign in with Google through `/connect`. Smart Router

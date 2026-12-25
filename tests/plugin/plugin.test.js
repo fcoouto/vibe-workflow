@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { ChildProcess, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync } from "node:fs"
-import { mkdtemp, mkdir, writeFile, readFile, readdir, copyFile, realpath, rm, symlink } from "node:fs/promises"
+import { chmod, mkdtemp, mkdir, writeFile, readFile, readdir, copyFile, realpath, rm, stat, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -324,7 +324,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/layout-watcher.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "config/metered-routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/layout-watcher.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/launcher.js", "src/headless-gate.js", "src/headless-picks.js", "src/headless-rpc.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -4538,5 +4538,169 @@ test("a prompt reads its session once when the session reports no location", asy
     await f.h.hooks.get("prompt")({ sessionID: "ses_nolocation", prompt: { text: "hi" } })
     assert.equal(putsOf(entries).length, 1, "the prompt still writes its notes")
     assert.deepEqual(gets, ["ses_nolocation"])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+// The headless RPC: registered at setup when the host has rpc.register, and the launcher is installed for every account.
+const HEADLESS_PICK = `import json, sys
+if "--feedback" in sys.argv:
+    json.load(sys.stdin)
+    print(json.dumps({"state": "recorded"}))
+else:
+    request = json.load(sys.stdin)
+    print(json.dumps({"state": "selected", "route": {"provider": "openai", "model": "gpt-x", "effort": "high",
+        "catalog_id": {"key": "gpt-x", "creator": "openai", "family": "gpt"}}, "alternatives": [], "size_group": "short",
+        "admission": False, "reservation": False, "spend_permit": False, "argv": sys.argv[1:],
+        "providers": [entry["provider"] for entry in request["models"]]}))
+`
+
+test("setup registers the headless RPC when the host has rpc.register, and loads without it", async () => {
+  const registered = []
+  const rpc = { register: async (definition, handlers) => { registered.push({ definition, handlers }) } }
+  const f = await fixture(HEADLESS_PICK, listed(info()), { rpc })
+  try {
+    assert.equal(registered.length, 1)
+    assert.equal(registered[0].definition.id, "vibe-workflow")
+    assert.deepEqual(Object.keys(registered[0].definition.methods), ["select", "rate"])
+    assert.deepEqual(Object.keys(registered[0].handlers), ["select", "rate"])
+    assert.equal(registered[0].definition.methods.select.input.properties.request.properties.work_kind.type, "string")
+    assert.deepEqual([...f.h.tools.keys()], ["subagent", "smart_router_select", "smart_router_feedback",
+      "vibe_workflow_onboard", "vibe_council_roster"])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+  const bare = await fixture(HEADLESS_PICK, listed(info()))
+  try {
+    assert.ok(bare.h.tools.has("smart_router_select"))
+  } finally { await bare.cleanup?.(); await rm(bare.root, { recursive: true }) }
+})
+
+test("the launcher is installed at setup with no CLI-provider plugin listed", async () => {
+  const f = await fixture(HEADLESS_PICK, listed(info()), { plugin: { list: async () => [] } })
+  try {
+    const launcher = join(f.root, "state", "orchestrator", "vibe-select")
+    assert.equal((await readFile(launcher, "utf8")), await readFile(new URL("../../scripts/vibe-select.py", import.meta.url), "utf8"))
+    assert.equal((await stat(launcher)).mode & 0o7777, 0o700)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a headless select runs the runner with --headless over routable models only, and the pick is rateable", async () => {
+  const registered = []
+  const storage = memoryStorage()
+  const other = [info({ id: "vendor/z", modelID: "vendor/z", providerID: "openrouter" }),
+    info({ id: "mistral-large", modelID: "mistral-large", providerID: "mistral" })]
+  const f = await fixture(HEADLESS_PICK, listed(info(), ...other),
+    { storage, rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+  try {
+    const gate = join(f.root, "state", "headless.json")
+    await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: false }))
+    await chmod(gate, 0o600)
+    const request = { v: 2, work_kind: "implementation", task }
+    const answer = JSON.parse((await registered[0].select({ request }, { signal: new AbortController().signal })).answer)
+    assert.equal(answer.state, "selected")
+    assert.deepEqual(answer.argv.slice(-1), ["--headless"])
+    assert.deepEqual(answer.providers, ["openai"])
+    assert.equal(answer.route.model_ref, "openai/gpt-x#high")
+    assert.match(answer.pick_id, /^[0-9a-f]{16}$/)
+    assert.deepEqual([...storage.entries.keys()].filter((key) => key.startsWith("headless-pick/")), [`headless-pick/${answer.pick_id}`])
+    assert.deepEqual(storedKeys(storage), [])
+    const rated = await registered[0].rate({ request: { pick_id: answer.pick_id, model_ref: "openai/gpt-x#high", rating: 4 } },
+      { signal: new AbortController().signal })
+    assert.deepEqual(JSON.parse(rated.answer), { state: "recorded" })
+    // The bucket pick is consumed by its rating: a second rating finds nothing.
+    assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: answer.pick_id,
+      model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
+    { state: "ignored", reason: "unknown_pick" })
+    assert.deepEqual([...storage.entries.keys()].filter((key) => key.startsWith("headless-pick/")), [])
+    // An id that is not a pick id never reaches storage.
+    assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: `pick/${answer.pick_id}`,
+      model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
+    { state: "refused", reason: "invalid_request" })
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("interactive and headless picks never cross over, in either direction", async () => {
+  const registered = []
+  const storage = memoryStorage()
+  const f = await fixture(HEADLESS_PICK, listed(info()),
+    { storage, rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+  try {
+    const gate = join(f.root, "state", "headless.json")
+    await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: false }))
+    await chmod(gate, 0o600)
+    const signal = new AbortController().signal
+    const headless = async (method, input) => JSON.parse((await registered[0][method](input, { signal })).answer)
+    // Interactive pick, stored by index.js under pick/, rated through the headless rate.
+    const interactive = JSON.parse((await f.execute()).content).pick_id
+    assert.deepEqual(storedKeys(storage), [`pick/${interactive}`])
+    const card = { model_ref: "openai/gpt-x#high", rating: 4 }
+    for (const extra of [{}, { session_id: "ses_test" }]) {
+      assert.deepEqual(await headless("rate", { request: { pick_id: interactive, ...card }, ...extra }),
+        { state: "ignored", reason: "unknown_pick" })
+    }
+    // Headless pick rated through the interactive feedback tool.
+    const bucket = (await headless("select", { request: { v: 2, work_kind: "implementation", task } })).pick_id
+    assert.match(bucket, /^[0-9a-f]{16}$/)
+    assert.deepEqual(await rate(f, { pick_id: bucket, ...card }), { state: "ignored", reason: "unknown_pick" })
+    assert.deepEqual(await headless("rate", { request: { pick_id: bucket, ...card } }), { state: "recorded" })
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a headless paid pass needs a settled AGY status: a failed read keeps it shut, a real sign-out does not", async (t) => {
+  withoutAgyEnv(t)
+  const script = `import json, sys
+request = json.load(sys.stdin)
+open("runs.log", "a").write(" ".join(sys.argv[1:]) + "\\n")
+if "api" in sys.argv:
+    print(json.dumps({"state": "selected", "route": {"provider": "anthropic", "model": "claude-api-x", "effort": "high",
+        "catalog_id": {"key": "claude-api-x", "creator": "anthropic", "family": "claude"}}, "alternatives": [],
+        "size_group": "short", "admission": False, "reservation": False, "spend_permit": False}))
+else:
+    print(json.dumps({"state": "no_selection", "reason": "no_eligible_route", "route": None, "paid_eligible": True,
+        "admission": False, "reservation": False, "spend_permit": False}))
+`
+  const models = listed(info(), info({ id: "claude-api-x", modelID: "claude-api-x", providerID: "anthropic" }))
+  const thrown = { ...agyHost("available"), integration: { connection: {
+    active: async () => { throw new Error("host down") }, resolve: async () => ({}) } } }
+  for (const [name, host, paid] of [["a failed status read", thrown, false], ["a real sign-out", agyHost("signed_out"), true]]) {
+    const registered = []
+    const f = await fixture(script, models, { ...host, rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+    try {
+      const gate = join(f.root, "state", "headless.json")
+      await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: true }))
+      await chmod(gate, 0o600)
+      const answer = JSON.parse((await registered[0].select({ request: { v: 2, work_kind: "implementation", task } },
+        { signal: new AbortController().signal })).answer)
+      const runs = (await readFile(join(f.root, "runs.log"), "utf8")).trim().split("\n")
+      assert.equal(runs.some((line) => line.includes("--metered")), paid, name)
+      assert.equal(answer.state, paid ? "selected" : "no_selection", name)
+    } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+  }
+})
+
+test("a headless select lists api models before a long aggregator list reaches the 512 cap", async () => {
+  const registered = []
+  const aggregator = Array.from({ length: 600 }, (_, index) =>
+    info({ id: `vendor/m-${index}`, modelID: `vendor/m-${index}`, providerID: "openrouter" }))
+  const apiModel = info({ id: "claude-api-x", modelID: "claude-api-x", providerID: "anthropic" })
+  const script = `import json, sys
+request = json.load(sys.stdin)
+common = {"admission": False, "reservation": False, "spend_permit": False, "argv": sys.argv[1:],
+    "providers": [entry["provider"] for entry in request["models"]]}
+if "api" in sys.argv:
+    print(json.dumps({"state": "selected", "route": {"provider": "anthropic", "model": "claude-api-x", "effort": "high",
+        "catalog_id": {"key": "claude-api-x", "creator": "anthropic", "family": "claude"}}, "alternatives": [],
+        "size_group": "short", **common}))
+else:
+    print(json.dumps({"state": "no_selection", "reason": "no_eligible_route", "route": None, "paid_eligible": True, **common}))
+`
+  const f = await fixture(script, listed(...aggregator, info(), apiModel),
+    { storage: memoryStorage(), rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+  try {
+    const gate = join(f.root, "state", "headless.json")
+    await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: true }))
+    await chmod(gate, 0o600)
+    const answer = JSON.parse((await registered[0].select({ request: { v: 2, work_kind: "implementation", task } },
+      { signal: new AbortController().signal })).answer)
+    assert.deepEqual(answer.argv.slice(-3), ["--headless", "--metered", "api"])
+    assert.ok(answer.providers.includes("anthropic"), "the api model was cut by the cap")
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

@@ -15,7 +15,7 @@ if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == os.path.dirname
     del sys.path[0]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime.accounts import continuity, opencode_account
-from runtime.selection import council
+from runtime.selection import council, headless
 from runtime.plans.antigravity import agy
 from runtime.plans.chatgpt import reading_pause
 from runtime.plans.google import limit as google_limit
@@ -141,7 +141,7 @@ def agy_limit_mark(state_dir, raw):
 USAGE_STATES = ("stored", "busy", "not_due", "unbound", "failed")
 USAGE_PLANS = ("chatgpt", "antigravity")  # the order the reads run in
 OTHER_MODES = ("check_setup", "allow_fetch", "refresh", "chatgpt_limit", "claude_limit", "council_roster",
-               "council_pick", "feedback", "google_limit", "google_limit_clear", "agy_limit")
+               "council_pick", "feedback", "google_limit", "google_limit_clear", "agy_limit", "headless", "metered")
 
 
 def _members(pairs):
@@ -178,6 +178,13 @@ def usage_refresh(args, raw):
     return dict(states=states)
 
 
+def headless_answer(args, request, cancelled):
+    """The headless pass: `--metered` names one paid tier, otherwise the subscription pass runs."""
+    if args.metered:
+        return headless.select_metered(request, args.metered, state_dir=Path(args.state_dir), cancelled=cancelled)
+    return headless.select_subscription(request, state_dir=Path(args.state_dir), cancelled=cancelled)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True)
@@ -193,15 +200,24 @@ def main():
     parser.add_argument("--google-limit", action="store_true")
     parser.add_argument("--google-limit-clear", action="store_true")
     parser.add_argument("--agy-limit", action="store_true")
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--metered", choices=("api", "aggregator"))
     args = parser.parse_args()
     # The worker mode reports its own fixed state for conflicting flags.
     if args.allow_fetch and not (args.check_setup or args.usage_refresh):
         parser.error("--allow-fetch needs --check-setup")
+    if args.metered and not args.headless:
+        parser.error("--metered needs --headless")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
         if args.usage_refresh:  # first: a combined invocation fails here, before any other mode's work
             answer = usage_refresh(args, sys.stdin.buffer.read(MAX_BYTES + 1))
+        elif args.headless:
+            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError()
+            answer = headless_answer(args, json.loads(raw), lambda: _cancelled)
         elif args.chatgpt_limit:
             answer = chatgpt_limit(Path(args.state_dir), sys.stdin.buffer.read(MAX_BYTES + 1))
         elif args.claude_limit:

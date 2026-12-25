@@ -108,7 +108,9 @@ export function createAgyClient(ctx, { env = process.env } = {}) {
 
   return {
     installed,
-    async status() {
+    // `strict` reads a failing sign-in as "unknown" instead of "signed_out", so a caller can tell a read that failed
+    // from a real sign-out. The default answer is what every interactive caller sees.
+    async status({ strict = false } = {}) {
       const entry = await installed()
       if (!entry) return { state: "missing", version: null }
       // OpenCode 2.6.3 lists an npm plugin's version on its source; a top-level version is accepted as well.
@@ -119,7 +121,7 @@ export function createAgyClient(ctx, { env = process.env } = {}) {
       try {
         state = await signIn()
       } catch {
-        state = "signed_out"
+        state = strict ? "unknown" : "signed_out"
       }
       return { state, version }
     },

@@ -2,6 +2,7 @@
 clear the price band. The selector supplies candidates, labs, prices and multipliers; nothing here reads or calls."""
 from collections import namedtuple
 from fractions import Fraction
+import math
 
 from runtime.selection import scores, usage_balance
 
@@ -31,15 +32,29 @@ def effective(price, multiplier):
     return Fraction(usage_balance._price_units(price)) / multiplier
 
 
-def split(peers, labs, author_lab, prices):
-    """(qualified_other, other): peers from a lab other than the author's, and those of them priced within BAND of the
-    cheapest peer. Unknown author lab means no independence to prove: both empty."""
+def _in_band(price, cheapest, band):
+    """True when `price` is within `band` times `cheapest`; `math.inf` admits every price, free ones included."""
+    return band == math.inf or price <= band * cheapest
+
+
+def split(peers, labs, author_lab, prices, *, band=usage_balance.BAND):
+    """(qualified_other, other): peers from a lab other than the author's, and those of them priced within `band` of the
+    cheapest peer (`math.inf` keeps them all). Unknown author lab means no independence to prove: both empty."""
     if author_lab is None or not peers:
         return [], []
     qualified_other = [item for item in peers if labs.get(item['route']) not in (None, author_lab)]
-    bound = usage_balance.BAND * min(prices[item['route']] for item in peers)
-    other = [item for item in qualified_other if prices[item['route']] <= bound]
+    cheapest = min(prices[item['route']] for item in peers)
+    other = [item for item in qualified_other if _in_band(prices[item['route']], cheapest, band)]
     return qualified_other, other
+
+
+def strict_order(items, labs, author_lab):
+    """Items of a known lab other than the author's first, then the rest; each group keeps its order. Without an author
+    lab nothing is known to differ, so the order is kept."""
+    if author_lab is None:
+        return list(items)
+    other = [item for item in items if labs.get(item['route']) not in (None, author_lab)]
+    return other + [item for item in items if labs.get(item['route']) in (None, author_lab)]
 
 
 def paused_price(item):
@@ -47,15 +62,15 @@ def paused_price(item):
     return effective(item['price'], Fraction(1))
 
 
-def held_preferred(non_author, labs, author_lab, peer_prices):
+def held_preferred(non_author, labs, author_lab, peer_prices, *, band=usage_balance.BAND):
     """Route ids of clearing paused non-author routes preferred for reopening under the review rule."""
     prices = {item['route']: paused_price(item) for item in non_author}
     cheap = min(peer_prices.values()) if peer_prices else min(prices.values(), default=None)
     preferred = set()
     if cheap is not None and author_lab is not None:
-        bound = usage_balance.BAND * cheap
         preferred = {item['route'] for item in non_author
-                     if labs.get(item['route']) not in (None, author_lab) and prices[item['route']] <= bound}
+                     if labs.get(item['route']) not in (None, author_lab)
+                     and _in_band(prices[item['route']], cheap, band)}
     if not peer_prices and not preferred:
         return set(prices)
     return preferred

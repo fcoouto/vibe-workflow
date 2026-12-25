@@ -1,15 +1,14 @@
 // Loopback listener that serves Smart Router picks to AGY sessions through the vibe-select launcher.
 // Every request is untrusted: the token, Host, session and body are each checked before a handler runs.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
-import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
-  unlinkSync, writeFileSync } from "node:fs"
+import { readdirSync, unlinkSync } from "node:fs"
 import { createServer } from "node:http"
 import { isAbsolute, join } from "node:path"
 import { isCliProvider } from "./cli-providers.js"
+import { installLauncher, LAUNCHER_NAME, orchestratorFolder, privateFolder, writeAtomic } from "./launcher.js"
 import { checkRequest } from "./request-check.js"
 
-export const LAUNCHER_DIR = "orchestrator"
-const LAUNCHER_NAME = "vibe-select"
+export { LAUNCHER_DIR } from "./launcher.js"
 const ENDPOINT_FILE = /^(\d+)-[0-9a-f]{16}-[0-9a-f]{16}\.json$/
 const SESSION_ID = /^ses[A-Za-z0-9_]{1,253}$/
 const MAX_BYTES = 65536
@@ -20,7 +19,6 @@ const FAILED = JSON.stringify({ state: "failed" })
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const sha256 = (text) => createHash("sha256").update(text)
 const refusal = (reason) => JSON.stringify({ state: "refused", reason })
-const ownedByUser = (stat) => typeof process.getuid !== "function" || stat.uid === process.getuid()
 
 function removeQuietly(path) {
   try { unlinkSync(path) } catch {}
@@ -34,42 +32,6 @@ function alive(pid) {
   } catch (error) {
     return error?.code !== "ESRCH"
   }
-}
-
-// The folder is trusted only as a real directory this user owns, with no group or other access.
-function privateFolder(path) {
-  try {
-    mkdirSync(path, { mode: 0o700 })
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error
-  }
-  const stat = lstatSync(path)
-  return stat.isDirectory() && ownedByUser(stat) && (stat.mode & 0o077) === 0
-}
-
-// Writes under a temp name opened with `wx`, sets the mode before any byte is written, then renames over the target.
-function writeAtomic(folder, name, content, mode) {
-  const temp = join(folder, `.${name}.${randomBytes(8).toString("hex")}.tmp`)
-  let fd
-  try {
-    fd = openSync(temp, "wx", 0o600)
-    fchmodSync(fd, mode)
-    writeFileSync(fd, content)
-    closeSync(fd)
-    fd = undefined
-    renameSync(temp, join(folder, name))
-  } catch (error) {
-    if (fd !== undefined) try { closeSync(fd) } catch {}
-    removeQuietly(temp)
-    throw error
-  }
-}
-
-function installLauncher(folder, source) {
-  const target = join(folder, LAUNCHER_NAME)
-  const info = lstatSync(target, { throwIfNoEntry: false })
-  if (info?.isFile() && ownedByUser(info) && (info.mode & 0o7777) === 0o700 && readFileSync(target, "utf8") === source) return
-  writeAtomic(folder, LAUNCHER_NAME, source, 0o700)
 }
 
 function pruneDead(folder) {
@@ -118,14 +80,11 @@ export async function startEndpoint({ stateDir, directory, schemas, session, han
   let server = null
   try {
     if (typeof directory !== "string" || !isAbsolute(directory)) return null
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
-    const base = realpathSync(stateDir)
-    // The state folder itself must be this user's, with no group or other write access; its children are checked below.
-    const baseInfo = lstatSync(base)
-    if (!baseInfo.isDirectory() || !ownedByUser(baseInfo) || (baseInfo.mode & 0o022) !== 0) return null
-    const orchestrator = join(base, LAUNCHER_DIR)
+    // Checks the state folder first; the launcher is installed only after the endpoints folder passes too.
+    const orchestrator = orchestratorFolder(stateDir)
+    if (orchestrator === null) return null
     const endpoints = join(orchestrator, "endpoints")
-    if (!privateFolder(orchestrator) || !privateFolder(endpoints)) return null
+    if (!privateFolder(endpoints)) return null
     installLauncher(orchestrator, launcherSource)
     pruneDead(endpoints)
 

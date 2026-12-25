@@ -2,10 +2,10 @@
 RUNTIME = (  # paths under runtime/, without .py
     "__init__", "storage", "processes", "https_reader", "private_folder", "selection/__init__", "selection/selector",
     "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
-    "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
+    "selection/review", "selection/scores", "selection/feedback", "selection/headless", "accounts/__init__",
     "accounts/opencode_account", "accounts/opencode_cli", "accounts/opencode_credentials",
     "accounts/subscription_billing", "accounts/continuity",
-    "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
+    "accounts/routing_observations", "accounts/metered_source", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
     "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
     "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/chatgpt/reading_pause", "plans/go/__init__", "plans/go/usage",
     "plans/google/__init__",
@@ -14,7 +14,7 @@ RUNTIME = (  # paths under runtime/, without .py
 )
 FILES = (
     "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/skill-advice.js", "src/merged-worktrees.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/council.js",
-    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/layout-watcher.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/request-check.js", "src/orchestrator-endpoint.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
+    "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/layout-watcher.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/request-check.js", "src/orchestrator-endpoint.js", "src/launcher.js", "src/headless-gate.js", "src/headless-picks.js", "src/headless-rpc.js", "package.json", "README.md", "LICENSE", "assets/logo.png",
     "skills/vibe-onboard-project/SKILL.md", "skills/vibe-onboard-project/references/procedure.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-prepare-my-workspace/references/procedure.md",
     "skills/vibe-prepare-my-workspace/scripts/check.py", "skills/vibe-prepare-my-workspace/partners.json",
@@ -33,5 +33,6 @@ FILES = (
     "skills/vibe-security-review/scripts/store_report.py",
     "skills/smart-router/SKILL.md",
     "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json",
+    "config/metered-routes.json",
     *(f"runtime/{name}.py" for name in RUNTIME),
 )
