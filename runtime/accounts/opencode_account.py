@@ -41,8 +41,9 @@ from runtime.accounts import continuity, routing_observations as observations, s
 from runtime.plans.go import usage as opencode_go
 from runtime import processes as lifecycle, storage
 from runtime.selection import routing, routing_paths, usage_balance
-from runtime.plans.google import limit as google_limit
+from runtime.plans.google import limit as google_limit, usage as google_usage
 from runtime.accounts import opencode_credentials as credentials
+# Moved to `opencode_cli` and re-exported for callers: a patch for that code belongs on `opencode_cli`, not here.
 from runtime.accounts.opencode_cli import (ENV_ALLOWLIST, LAUNCH_FLAGS, MAX_OUTPUT, child_env, read_catalog,  # noqa: F401
                                            _catalog_child, _read_command, _remaining, _wait_readable)
 
@@ -194,8 +195,9 @@ def _storable(value):
     for name, part in value.items():
         if type(part) is dict:
             part = kept[name] = dict(part)
-            if 'go_quota' in part:
-                part['go_quota'] = usage_balance.storable_ranking(part['go_quota'])
+            for field in ('go_quota', 'google_usage'):
+                if field in part:
+                    part[field] = usage_balance.storable_ranking(part[field])
             if 'chatgpt_usage' in part:
                 part['chatgpt_usage'] = _storable_usage(part['chatgpt_usage'])
             if agy.FIELD in part:
@@ -331,6 +333,14 @@ def ranking_meters(settings_path, route, now, *, marker):
         usage = _usage(part, record)
         return usage_balance.batch_meters(usage.get('ranking'), now=now,
                                           keep=lambda key: CHATGPT_KEY.fullmatch(key) is not None) if usage else {}
+    if name == 'google':  # only the batch stored for this binding, and only a reset inside the parser's horizon
+        usage = part.get('google_usage')
+        if type(usage) is not dict or usage.get('key') != record['key'] \
+                or usage.get('generation') != record['generation']:
+            return {}
+        hints = usage_balance.batch_meters(usage.get('ranking'), now=now, keep=lambda key: key == 'monthly')
+        return {key: value for key, value in hints.items()
+                if google_usage.within_horizon(value['reset_at'], value['latest'])}
     quota = part.get('go_quota')
     if name != 'go' or record.get('go_usage') is not True or type(quota) is not dict \
             or quota.get('key') != record['key'] or quota.get('generation') != record['generation']:
@@ -721,8 +731,9 @@ def _observe(rows, name, settings_path, command, environ, deadline, observed):
 
 
 def refresh(settings_path, *, families=FAMILIES, force=False, command=None, environ=None, timeout=TIMEOUT, need=(),
-            agy_command=None):
+            agy_command=None, usage=False):
     """At most one bounded credential read (and Go's provider read) for the wanted families that are not current.
+    `usage` (only a pick asks) also lets a newly proved Google account read its allowance once, within the deadline.
 
     Returns `{state, reason, families}` with fixed reasons only. An observed refusal ends that family's continuity;
     a transport failure brings back only proved continuity, pending; an interrupted read leaves an unprovable fence.
@@ -780,7 +791,8 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
                         return dict(state='failed', reason=reason, families=outcome)
                 else:
                     for name in opencode_wanted:
-                        outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline)
+                        outcome[name] = _record(settings_path, name, rows, held[name], command, environ, deadline,
+                                                read_usage=usage)
             if 'antigravity' in wanted:
                 outcome['antigravity'] = agy.record_account(settings_path, held['antigravity'], environ, timeout,
                                                             agy_command=agy_command)
@@ -793,8 +805,27 @@ def refresh(settings_path, *, families=FAMILIES, force=False, command=None, envi
         return dict(state='failed', reason=reason, families={})
 
 
-def _record(settings_path, name, rows, held, command, environ, deadline):
-    """Record one family's observation (its complete account) or its refusal; returns the fixed reason or None."""
+def _read_google_usage(settings_path, rows, key, generation, command, environ, deadline):
+    """One allowance read for the Google account just published, outside the account write lock. The reading is
+    stored, and then pauses or releases, only while the store still proves this key and generation."""
+    reading = google_usage.read_after_proof(settings_path, rows, key, command=command, environ=environ,
+                                            deadline=deadline)
+    if reading is None:
+        return
+
+    def step(part):
+        if continuity._proved(part, key) != generation:
+            raise ValueError('observation_store_invalid')
+        return dict(google_usage=google_usage.stored(part.get('google_usage'), key, generation, reading))
+
+    _transition(settings_path, 'google', step)
+    google_usage.apply_pause(Path(settings_path).parent, (key, generation), reading,
+                             verify=lambda: google_limit._still_proved(settings_path, (key, generation)))
+
+
+def _record(settings_path, name, rows, held, command, environ, deadline, *, read_usage=False):
+    """Record one family's observation (its complete account) or its refusal; returns the fixed reason or None.
+    `read_usage` then lets a published Google account read its allowance; nothing that read does changes the result."""
     observed = []
     try:
         with ExitStack() as usage:
@@ -829,7 +860,6 @@ def _record(settings_path, name, rows, held, command, environ, deadline):
             _transition(settings_path, name, publish)
             if finish is not None and sample[1]:
                 finish(sample[0])
-            return None
     except (ReadError, OSError, ValueError) as error:
         reason = str(error) if str(error) in REASONS else 'observation_store_invalid'
         ended = dict(account=None, identity=None) if reason in REFUSED else None
@@ -838,6 +868,12 @@ def _record(settings_path, name, rows, held, command, environ, deadline):
         _transition(settings_path, name, lambda part: dict(
             ended if ended is not None else kept(part), failure=dict(at=int(time.time()), reason=reason)))
         return reason
+    if name == 'google' and read_usage:
+        try:  # after the handler above: the account proof stands whatever the optional allowance read does
+            _read_google_usage(settings_path, rows, key, generation, command, environ, deadline)
+        except Exception:
+            pass
+    return None
 
 
 def probe_claude_limit(settings_path, *, reset_at, command=None, environ=None, timeout=claude_usage.TIMEOUT):

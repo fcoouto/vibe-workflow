@@ -799,7 +799,10 @@ reading-based part of rule 4.
 Claude applies limits to account windows, families or models. Go applies
 workspace windows across models. Antigravity uses a zero per quota group and
 window from `agy usage` or a group limit from `session.step.failed` events on
-`agy-client` turns. Google AI uses its limit events and has no usage reading.
+`agy-client` turns. Google AI uses its limit events and a reading of its monthly
+allowance: a reading at 0% pauses until Google's reset or lengthens an active
+quota pause, and a later reading with allowance left releases only a pause that
+a reading started, never one from a limit event or an ineligible account.
 ChatGPT uses its limit event and a complete Codex reading that shows a window
 at 100%. Google's queued-event comparisons use the
 same four hours; account ineligibility is a separate one-hour pause.
@@ -1059,6 +1062,19 @@ was only tested synthetically.
 - This machine has 2.3.2 on `PATH`, and 2.3.2 does not register these models under
   `--standalone`.
 
+**Observed live on 24 December 2026** (one authorized read, OpenCode 2.6.7 CLI; shapes only,
+no token and no account data recorded):
+
+- Credential row: `value` has `type` `oauth`, `methodID` `google`, `access` (264 characters,
+  over Go's 256-character cap), `refresh`, `expires` (integer epoch milliseconds) and
+  `metadata`. The token had about six minutes left.
+- `GET https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota` with
+  `User-Agent: opencode/2.6.7`: HTTP 200, `application/json`, no `Age` header. Body:
+  `remainingPercentage` (integer, `0` present at exhaustion), `resetTime`
+  (`2027-01-01T08:00:00Z`) and `modelUsages`, a list of `{modelId, usedPercentage}` that
+  omits `usedPercentage` when it is zero. So a missing `remainingPercentage` is no reading,
+  never 0%. `modelUsages` is not used.
+
 **From Google's pilot documentation (not observed):** `google-ai-plan` draws from one monthly
 account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 `google-ai-plan`: reading it would produce false blocks and false clearances.
@@ -1072,6 +1088,16 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
 - Pauses for 1 hour as `billing_unverified` on an ineligible `402`.
 - Clears an active pause early on any live HTTP `200` from `google-ai-plan`, including a
   pause left by a previously connected Google account.
+- Reads the allowance (`runtime/plans/google/usage.py`) only after an account proof that a pick
+  asked for, never from a limit event and never on a timer. The token comes from the
+  credential rows that proof already read, goes only to a disposable child's stdin, and is
+  never refreshed or stored. A token with 60 seconds or less left is not sent.
+- A reading at 0% pauses `google-ai-plan` until `resetTime`; a reading with allowance left
+  becomes the `monthly` ranking meter and releases only a pause a reading started. The
+  reading and its pause are dropped when the account changed during the read.
+- Reads are spaced 60 seconds after a success and 5 minutes after a failure. A `401`, `403`
+  or `404` waits 24 hours, so a retired pilot endpoint costs one request a day. No outcome
+  of the read changes the account proof, billing or routing.
 - Selection, feedback, council three-lab seat picks and cross-lab review with `google` as the
   third lab. Fake transports, stub processes and isolated homes only.
 
@@ -1081,7 +1107,8 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
   `google-ai-plan` is accepted in `config/routes.json` and excluded from `check_injection`.
 - `scripts/live_check.py` `AUTHORIZED` holds only `claude-agent` and `openai`, so `google-ai-plan`,
   `opencode-go` and `agy-client` are never probed. Adding `google-ai-plan` needs the user's authorization.
-- Google's own usage meter (it is "coming soon") is unobserved.
+- The allowance read beyond the single 24 December reply: a reply with allowance left, a
+  refusal and the reset rollover were tested synthetically only.
 - Other OpenCode versions.
 
 ## Google Antigravity (`agy-client`): what is known

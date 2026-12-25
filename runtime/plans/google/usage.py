@@ -88,6 +88,11 @@ def _reset(value):
         return None
 
 
+def within_horizon(reset_at, received):
+    """Whether a reset lies after `received` and at most `limit.MAX_PAUSE` ahead of it."""
+    return received < reset_at <= received + limit.MAX_PAUSE
+
+
 def parse(answer, started, received):
     """The reading of one reply fetched between `started` and `received` (epoch seconds), or None. A missing
     `remainingPercentage` is no reading, never 0%. `modelUsages` is ignored."""
@@ -99,7 +104,7 @@ def parse(answer, started, received):
     if type(remaining) not in (int, float) or not 0 <= remaining <= 100:
         return None
     reset_at = _reset(answer.get('resetTime'))
-    if reset_at is None or not received < reset_at <= received + limit.MAX_PAUSE:
+    if reset_at is None or not within_horizon(reset_at, received):
         return None
     return dict(remaining=remaining, reset_at=reset_at, started=started, received=received)
 

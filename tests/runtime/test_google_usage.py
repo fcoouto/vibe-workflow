@@ -1,8 +1,10 @@
-"""The Google AI plan allowance reader: token gate, request, parse, backoff, version cache, meter and pause."""
+"""The Google AI plan allowance reader: token gate, request, parse, backoff, version cache, meter and pause, and its
+wiring into the pick-driven account proof."""
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,7 +13,8 @@ import unittest
 from unittest import mock
 
 from runtime import https_reader, processes
-from runtime.accounts import opencode_cli, opencode_credentials
+from runtime.accounts import continuity, opencode_account, opencode_cli, opencode_credentials, routing_observations
+from runtime.accounts import subscription_billing
 from runtime.plans.google import limit as google_limit
 from runtime.plans.google import usage as google_usage
 
@@ -35,6 +38,9 @@ def rows(access=TOKEN, expires=(NOW + 10 * DAY) * 1000):
 
 KEY = opencode_credentials.google(rows())
 BINDING = (KEY, "b" * 32)
+ROUTE = dict(route="opencode-google-subscription:first", provider="google-ai-plan", model="gemini-4-neon",
+             effort="medium", billing_class="included_subscription", pool="google-ai-subscription",
+             account="google-ai-plan")
 
 
 class Harness(unittest.TestCase):
@@ -355,6 +361,213 @@ class StoreTest(Harness):
         self.assertEqual(google_limit.status(self.state, NOW + 60, binding=BINDING), ("quota", DAY - 60))
         google_usage.apply_pause(self.state, BINDING, reading(60, 40))
         self.assertEqual(google_limit.status(self.state, NOW + 60, binding=BINDING), (None, None))
+
+
+class WiringTest(Harness):
+    """The reader inside `opencode_account.refresh`: a fake `opencode` answers the credential read, and the HTTPS
+    request and the version read are replaced."""
+    def setUp(self):
+        super().setUp()
+        self.fixture = self.root / "transport.json"
+        self.command = [sys.executable, str(Path(__file__).with_name("native_reader.py")), str(self.fixture)]
+        self.environ = dict(PATH="/usr/bin:/bin", HOME=str(self.root))
+
+    def proof(self, *, usage=True, force=False, **outcome):
+        """One Google account proof; `usage=False` is the limit-event form, which passes no `usage` at all."""
+        self.fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
+                                                answers={"/api/credential": dict(data=rows())})))
+        options = dict(usage=True) if usage else {}
+        with mock.patch.object(https_reader, "request", **outcome) as request, \
+                mock.patch.object(google_usage, "opencode_version", return_value="2.6.7"):
+            result = opencode_account.refresh(self.settings, families=("google",), command=self.command,
+                                              environ=self.environ, force=force, **options)
+        return result, request
+
+    def account(self):
+        return opencode_account._account(self.settings, "google", NOW)
+
+    def part(self):
+        return json.loads((self.state / opencode_account.STORE_FILE).read_text())["google"]
+
+    def hints(self):
+        fact = opencode_account.billing_fact(self.settings, ROUTE, NOW)
+        return opencode_account.ranking_meters(self.settings, ROUTE, NOW,
+                                               marker=subscription_billing.marker(fact, ROUTE, NOW))
+
+    def test_pick_proof_stores_a_reading_and_ranking_uses_it(self):
+        result, request = self.proof(return_value=dict(LEFT))
+        self.assertEqual(result["state"], "stored")
+        request.assert_called_once()
+        account = self.account()
+        self.assertEqual(self.part()["google_usage"], dict(
+            key=account["key"], generation=account["generation"], ranking=dict(earliest=NOW, latest=NOW, meters={
+                "monthly": dict(used_percent=63, earliest=NOW, latest=NOW, reset_at=RESET, duration=None,
+                                discrete=True)})))
+        self.assertEqual(self.hints()["monthly"]["used_percent"], 63)
+        self.assertEqual(list(self.hints()), ["monthly"])
+        self.assertEqual(opencode_account._quota_gate(self.settings, ROUTE, NOW), (None, None))
+
+    def test_ranking_drops_a_hint_of_another_binding_or_past_the_horizon(self):
+        self.proof(return_value=dict(LEFT))
+        store = self.state / opencode_account.STORE_FILE
+
+        def rewrite(change):
+            value = json.loads(store.read_text())
+            change(value["google"]["google_usage"])
+            store.write_text(json.dumps(value))
+
+        self.assertEqual(list(self.hints()), ["monthly"])
+        horizon = NOW + google_limit.MAX_PAUSE
+        rewrite(lambda usage: usage["ranking"]["meters"]["monthly"].update(reset_at=horizon))
+        self.assertEqual(self.hints()["monthly"]["reset_at"], horizon)
+        rewrite(lambda usage: usage["ranking"]["meters"]["monthly"].update(reset_at=horizon + 1))
+        self.assertEqual(self.hints(), {})
+        rewrite(lambda usage: usage["ranking"]["meters"]["monthly"].update(reset_at=RESET))
+        rewrite(lambda usage: usage["ranking"]["meters"].update(weekly=usage["ranking"]["meters"]["monthly"]))
+        self.assertEqual(list(self.hints()), ["monthly"])
+        rewrite(lambda usage: usage.update(generation="c" * 32))
+        self.assertEqual(self.hints(), {})
+        rewrite(lambda usage: usage.update(generation=self.account()["generation"], key="c" * 32))
+        self.assertEqual(self.hints(), {})
+
+    def test_an_unstorable_hint_is_dropped_and_the_account_is_still_recorded(self):
+        self.proof(return_value=dict(LEFT))
+        store = self.state / opencode_account.STORE_FILE
+        value = json.loads(store.read_text())
+        value["google"]["google_usage"]["ranking"]["meters"]["monthly"]["used_percent"] = "UNSTORABLE"
+        store.write_text(json.dumps(value).replace('"UNSTORABLE"', "1e400"))  # decodes as infinity
+        result, _ = self.proof(usage=False, force=True)
+        self.assertEqual(result["state"], "stored")
+        self.assertIsNotNone(self.account())
+        self.assertIsNone(self.part()["google_usage"]["ranking"])
+        self.assertEqual(self.hints(), {})
+
+    def test_limit_event_proof_does_not_read(self):
+        result, request = self.proof(usage=False, return_value=dict(OBSERVED))
+        self.assertEqual(result["state"], "stored")
+        request.assert_not_called()
+        with mock.patch.object(https_reader, "request", return_value=dict(OBSERVED)) as request, \
+                mock.patch.object(google_usage, "opencode_version", return_value="2.6.7") as asked, \
+                mock.patch.object(opencode_account, "_account", return_value=None):  # no proof: the event asks for one
+            google_limit.record_for_account(self.settings, kind="quota", observed_at_ms=NOW * 1000, event_id="1" * 32,
+                                            command=self.command, environ=self.environ)
+        request.assert_not_called()
+        asked.assert_not_called()
+        self.assertFalse(self.attempts.exists())
+        self.assertNotIn("google_usage", self.part())
+
+    def test_only_a_pick_asks_for_the_reading(self):
+        with mock.patch.object(opencode_account, "refresh") as refresh:
+            routing_observations.LocalSource(self.settings).acquire_billing([ROUTE], NOW)
+        refresh.assert_called_once_with(self.settings, families=("google",), usage=True)
+        with mock.patch.object(https_reader, "request", return_value=dict(LEFT)) as request, \
+                mock.patch.object(google_usage, "opencode_version", return_value="2.6.7"), \
+                mock.patch.object(opencode_account, "default_command", return_value=self.command), \
+                mock.patch.dict(os.environ, self.environ, clear=True):
+            self.fixture.write_text(json.dumps(dict(mode="opencode", trace=str(self.root / "trace.jsonl"),
+                                                    answers={"/api/credential": dict(data=rows())})))
+            routing_observations.LocalSource(self.settings).acquire_billing([ROUTE], NOW)
+        request.assert_called_once()
+        self.assertEqual(self.hints()["monthly"]["used_percent"], 63)
+
+    def test_pick_proof_at_zero_pauses_google_routes(self):
+        result, _ = self.proof(return_value=dict(OBSERVED))
+        self.assertEqual(result["state"], "stored")
+        self.assertEqual(opencode_account._quota_gate(self.settings, ROUTE, NOW), ("quota_exhausted", RESET - NOW))
+        self.assertEqual(self.hints()["monthly"]["used_percent"], 100)
+        account = self.account()
+        saved = json.loads((self.state / google_limit.FILE).read_text())
+        self.assertEqual((saved["source"], saved["binding"]), ("reading", [account["key"], account["generation"]]))
+        self.clock.return_value = NOW + 61  # a later pick-driven proof reads allowance again: the pause is released
+        self.proof(force=True, return_value=dict(LEFT))
+        self.assertEqual(opencode_account._quota_gate(self.settings, ROUTE, NOW + 61), (None, None))
+
+    def test_failed_or_refused_read_keeps_the_proof(self):
+        state = self.state
+        failures = dict(transport=dict(side_effect=OSError("down")),
+                        refused=dict(side_effect=processes.ReadError("refused")),
+                        unexpected=dict(side_effect=RuntimeError("anything")),
+                        no_reply=dict(return_value=None), bad_shape=dict(return_value=dict(remainingPercentage="0")))
+        for name, outcome in failures.items():
+            with self.subTest(name):
+                self.state = state / name  # a fresh store, so no earlier failure's backoff skips this read
+                self.settings, self.attempts = self.state / "settings.json", self.state / name / google_usage.ATTEMPTS
+                result, request = self.proof(**outcome)
+                self.assertEqual(result, dict(state="stored", reason=None, families=dict(google=None)))
+                request.assert_called_once()
+                self.assertIsNotNone(self.account())
+                fact = opencode_account.billing_fact(self.settings, ROUTE, NOW)
+                self.assertIsNotNone(fact)
+                self.assertNotIn("google_usage", self.part())
+                self.assertIsNone(self.part()["failure"])
+                self.assertEqual(google_limit.status(
+                    self.state, NOW, binding=(self.account()["key"], self.account()["generation"])), (None, None))
+                self.assertEqual(self.proof(usage=False, force=True)[0]["state"], "stored")  # a proof with no read
+                self.assertEqual(opencode_account.billing_fact(self.settings, ROUTE, NOW), fact)
+
+    def test_an_error_while_storing_or_pausing_keeps_the_proof(self):
+        state = self.state
+        for name in ("read_after_proof", "stored", "apply_pause"):
+            with self.subTest(name):
+                self.state = state / name
+                self.settings = self.state / "settings.json"
+                with mock.patch.object(google_usage, name, side_effect=RuntimeError("anything")) as broken:
+                    result, _ = self.proof(return_value=dict(OBSERVED))
+                broken.assert_called_once()
+                self.assertEqual(result, dict(state="stored", reason=None, families=dict(google=None)))
+                self.assertIsNotNone(opencode_account.billing_fact(self.settings, ROUTE, NOW))
+                self.assertIsNone(self.part()["failure"])
+
+    def test_rotated_account_drops_the_reading_and_the_pause(self):
+        first = {}
+
+        def rotate(*_args, **_kwargs):  # another login is proved while the request is in flight
+            first.update(self.account())
+            opencode_account._transition(self.settings, "google", lambda part: dict(
+                identity=dict(key=KEY, generation="c" * 32), account=dict(part["account"], generation="c" * 32)))
+            return dict(OBSERVED)
+
+        with mock.patch.object(google_usage, "apply_pause", wraps=google_usage.apply_pause) as pause:
+            result, request = self.proof(side_effect=rotate)
+        request.assert_called_once()
+        pause.assert_not_called()
+        self.assertEqual(result["state"], "stored")
+        self.assertEqual(continuity._proved(self.part(), KEY), "c" * 32)  # the store disagrees at publication
+        self.assertNotIn("google_usage", self.part())
+        self.assertFalse((self.state / google_limit.FILE).exists())
+        for generation in (first["generation"], "c" * 32):
+            self.assertEqual(google_limit.status(self.state, NOW, binding=(KEY, generation)), (None, None))
+        self.assertEqual(self.hints(), {})
+
+    def test_account_rotated_before_the_pause_write_is_not_paused(self):
+        with mock.patch.object(google_limit, "_still_proved", return_value=False) as proved:
+            result, _ = self.proof(return_value=dict(OBSERVED))
+        account = self.account()
+        proved.assert_called_once_with(self.settings, (account["key"], account["generation"]))
+        self.assertEqual(result["state"], "stored")
+        self.assertFalse((self.state / google_limit.FILE).exists())
+        self.assertEqual(google_limit.status(self.state, NOW, binding=(account["key"], account["generation"])),
+                         (None, None))
+        self.assertEqual(opencode_account._quota_gate(self.settings, ROUTE, NOW), (None, None))
+
+    def test_token_is_never_stored_or_passed_outside_stdin(self):
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start:
+            result, request = self.proof(return_value=dict(OBSERVED))
+        self.assertEqual(result["state"], "stored")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], TOKEN)  # the secret argument, which goes to the child's stdin
+        self.assertNotIn(TOKEN, repr((request.call_args.args[1:], request.call_args.kwargs)))
+        self.assertTrue(start.call_args_list)  # the credential read ran through the patched `Popen`
+        for call in start.call_args_list:
+            self.assertNotIn(TOKEN, repr(call.args))
+            self.assertNotIn(TOKEN, " ".join((call.kwargs.get("env") or os.environ).values()))
+        stored = [path for path in self.state.rglob("*") if path.is_file()]
+        self.assertIn(self.state / opencode_account.STORE_FILE, stored)
+        self.assertIn(self.state / google_limit.FILE, stored)
+        self.assertIn(self.attempts, stored)
+        for path in stored:
+            for secret in (TOKEN, "SYNTHETIC-REFRESH", "1234567890"):
+                self.assertNotIn(secret.encode(), path.read_bytes(), path.name)
 
 
 if __name__ == "__main__":
