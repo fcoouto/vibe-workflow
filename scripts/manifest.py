@@ -3,7 +3,7 @@ RUNTIME = (  # paths under runtime/, without .py
     "__init__", "storage", "processes", "https_reader", "private_folder", "selection/__init__", "selection/selector",
     "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
     "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
-    "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
+    "accounts/opencode_account", "accounts/opencode_cli", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
     "accounts/routing_observations", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
     "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
     "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/chatgpt/reading_pause", "plans/go/__init__", "plans/go/usage",

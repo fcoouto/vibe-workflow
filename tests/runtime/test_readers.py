@@ -745,8 +745,9 @@ class ReaderTest(unittest.TestCase):
                 reached = ready.exists()
             return child
 
-        with mock.patch.object(self.openc, "time", wraps=time) as clock, \
-                mock.patch.object(self.openc.subprocess, "Popen", side_effect=spawn):
+        opencode_cli = importlib.import_module("runtime.accounts.opencode_cli")
+        with mock.patch.object(opencode_cli, "time", wraps=time) as clock, \
+                mock.patch.object(opencode_cli.subprocess, "Popen", side_effect=spawn):
             clock.monotonic.side_effect = lambda: time.monotonic() + (deadline if reached else 0)
             result = self.opencode("go", catalog_fault=fault, timeout=deadline)
         self.assertTrue(reached, f"synthetic transport did not reach {marker}")

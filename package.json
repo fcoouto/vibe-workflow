@@ -111,6 +111,7 @@
     "runtime/selection/feedback.py",
     "runtime/accounts/__init__.py",
     "runtime/accounts/opencode_account.py",
+    "runtime/accounts/opencode_cli.py",
     "runtime/accounts/opencode_credentials.py",
     "runtime/accounts/subscription_billing.py",
     "runtime/accounts/continuity.py",

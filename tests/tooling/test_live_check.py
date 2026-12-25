@@ -399,7 +399,7 @@ class HostModelDiscoveryTest(unittest.TestCase):
         answers = [b"", json.dumps(cold).encode(), json.dumps(fixture).encode()]
 
         with mock.patch.object(live_check.subprocess, "Popen", return_value=host) as spawn, \
-                mock.patch.object(live_check.opencode_account, "_read_command", side_effect=answers) as read:
+                mock.patch("runtime.accounts.opencode_cli._read_command", side_effect=answers) as read:
             self.assertEqual(live_check.read_host_models({"PWD": project}), fixture)
         spawn.assert_called_once()
         self.assertEqual(spawn.call_args.args[0],
@@ -421,7 +421,7 @@ class HostModelDiscoveryTest(unittest.TestCase):
     def test_refuses_a_non_loopback_ready_address_and_closes_the_lease(self):
         host = self.private_server("https://example.invalid:49123")
         with mock.patch.object(live_check.subprocess, "Popen", return_value=host), \
-                mock.patch.object(live_check.opencode_account, "_read_command") as read:
+                mock.patch("runtime.accounts.opencode_cli._read_command") as read:
             with self.assertRaisesRegex(ValueError, "opencode_output_invalid"):
                 live_check.read_host_models({"PWD": "/isolated"})
         read.assert_not_called()
