@@ -15,7 +15,7 @@ class DiscoveryTest(unittest.TestCase):
         # A helper process or rules file found through Path(__file__).parents[n] breaks silently when a module moves.
         import ast
         import importlib
-        for name in ("runtime.accounts.opencode_account", "runtime.plans.go.usage", "runtime.selection.routing_paths"):
+        for name in ("runtime.accounts.opencode_cli", "runtime.https_reader", "runtime.selection.routing_paths"):
             with self.subTest(module=name):
                 source = Path(importlib.import_module(name).__file__)
                 depths = {node.slice.value for node in ast.walk(ast.parse(source.read_text()))

@@ -64,7 +64,10 @@ def read_json(path):
             raw = source.read(MAX_FILE + 1)
         if len(raw) > MAX_FILE:
             raise StorageError('observation_store_unsafe')
-        return json.loads(raw)
+        try:
+            return json.loads(raw)
+        except RecursionError:  # nested too deep to decode
+            raise StorageError('observation_store_invalid') from None
     raise StorageError('observation_store_unsafe')
 
 

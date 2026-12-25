@@ -1,5 +1,6 @@
 """Every shipped subscription must exercise its real unknown-reset gate."""
 from pathlib import Path
+import secrets
 import tempfile
 import time
 import unittest
@@ -10,13 +11,14 @@ from runtime.plans.chatgpt import limit as chatgpt
 from runtime.plans.claude import quota as claude
 from runtime.plans.go import usage as go
 from runtime.plans.google import limit as google
+from runtime.plans.google import usage as google_usage
 from runtime.selection import routing_paths
 from tests.runtime.test_claude_quota import stamp, usage, window
 
 NOW, DAY = 1_800_000_000, 86_400
 BINDING = ("a" * 32, "b" * 32)
 ACCOUNT = dict(key=BINDING[0], generation=BINDING[1])
-EXEMPT = {"opencode-google-subscription": "no usage reading exists"}
+EXEMPT = {}
 
 
 class Plans:
@@ -58,12 +60,23 @@ class Plans:
                 chatgpt.apply(self.state, original, BINDING, batch["meters"], at, time.monotonic() + 5)
         return self.state
 
+    def google(self, at, percent, reset, previous=None):
+        with mock.patch("time.time", return_value=at):
+            if reset is None:  # Google's fallback starts from its limit event, not from a reading
+                google.record(self.state, at, kind="quota", observed_at_ms=at * 1000, event_id=secrets.token_hex(16),
+                              binding=BINDING)
+            else:
+                reading = google_usage.parse(dict(remainingPercentage=100 - percent, resetTime=stamp(reset)), at, at)
+                google_usage.apply_pause(self.state, BINDING, reading)
+        return self.state
+
     BLOCKED = {
         "opencode-claude-subscription": ("claude", lambda s, at: claude.remaining(s, "example", [], now=at) is not None),
         "opencode-go-subscription": ("go", lambda s, at: bool(go.active(s, at))),
         "agy-acp-subscription": ("antigravity", lambda s, at: agy.gate(
             s, ACCOUNT, dict(model_id="claude-example"), at)[0] == "quota_exhausted"),
         "opencode-chatgpt-subscription": ("chatgpt", lambda s, at: chatgpt.remaining(s, at, binding=BINDING) is not None),
+        "opencode-google-subscription": ("google", lambda s, at: google.status(s, at, binding=BINDING)[0] == "quota"),
     }
 
 
