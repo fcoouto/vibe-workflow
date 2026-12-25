@@ -130,6 +130,7 @@
     "runtime/plans/go/usage.py",
     "runtime/plans/google/__init__.py",
     "runtime/plans/google/limit.py",
+    "runtime/plans/google/usage.py",
     "runtime/plans/antigravity/__init__.py",
     "runtime/plans/antigravity/route.py",
     "runtime/plans/antigravity/agy.py"

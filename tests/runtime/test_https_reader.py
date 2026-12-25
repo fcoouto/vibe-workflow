@@ -33,7 +33,7 @@ class RequestTest(unittest.TestCase):
 
     def test_plan_children_boot(self):
         # The child discards stderr, so a wrong module name or `child` arity would otherwise fail silently.
-        for module, extra in (("runtime.plans.go.usage", 0),):
+        for module, extra in (("runtime.plans.go.usage", 0), ("runtime.plans.google.usage", 1)):
             with self.subTest(module=module):
                 done = subprocess.run([sys.executable, "-I", "-B", "-c", ARITY, str(ROOT), module, str(extra)],
                                       capture_output=True, text=True, timeout=60)

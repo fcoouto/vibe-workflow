@@ -2,7 +2,7 @@
 
 `opencode_account` reads the selected connections once and passes their rows here. Each parser proves one account
 from the row fields and returns a domain-separated digest, never a token; an unproved row raises `ReadError` with a
-fixed reason.
+fixed reason. One named function, `google_token`, returns the Google token, only to the usage reader.
 """
 import base64
 import hashlib
@@ -62,6 +62,19 @@ def google(rows):
     if not routing._text(sub) or not sub.strip():
         raise ReadError('opencode_google_unsupported')
     return digest('google', sub, row['id'])
+
+
+def google_token(rows, key, now_ms):
+    """The active `google-ai-plan` access token, for the usage reader alone: only while the row still proves the
+    account `key` and the token is unexpired (`expires` is epoch milliseconds), else None. Raises what `google` does."""
+    if google(rows) != key:
+        return None
+    value = selected(rows, 'google-ai-plan')['value']
+    access, expires = value.get('access'), value.get('expires')
+    if type(access) is not str or not access or not access.isascii() or not access.isprintable() \
+            or any(c.isspace() for c in access) or type(expires) is not int or expires <= now_ms:
+        return None
+    return access
 
 
 def chatgpt(rows):
