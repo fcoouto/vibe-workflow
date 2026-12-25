@@ -180,11 +180,13 @@ def judge(status, raw):
 
 
 def opencode_binary():
-    """OPENCODE_BIN when it is an absolute executable file, else `opencode` on PATH, else None."""
+    """OPENCODE_BIN when it is an absolute executable file, else `opencode` on the absolute PATH entries, else None."""
     chosen = os.environ.get("OPENCODE_BIN", "")
     if chosen and os.path.isabs(chosen) and os.path.isfile(chosen) and os.access(chosen, os.X_OK):
         return chosen
-    return shutil.which("opencode")
+    # Only absolute PATH entries count: an empty or relative one would resolve against the working directory.
+    absolute = ":".join(entry for entry in os.environ.get("PATH", "").split(":") if entry.startswith("/"))
+    return shutil.which("opencode", path=absolute)
 
 
 def headless_env():

@@ -418,6 +418,27 @@ exit "$(cat "$d/code.$n")"
             with self.subTest(environ=environ), mock.patch.dict(os.environ, environ, clear=True):
                 self.assertEqual(launcher.opencode_binary(), expected)
 
+    def test_opencode_binary_ignores_empty_and_relative_path_entries(self):
+        launcher = load_launcher()
+        self.install_stub((0, ""))
+        stub = str(self.bin / "opencode")
+        # A planted `opencode` in the working directory and in a relative entry must never run or be chosen.
+        marker = self.root / "planted-ran"
+        planted = self.work / "rel"
+        planted.mkdir()
+        for folder in (planted, self.work):
+            script = folder / "opencode"
+            script.write_text('#!/bin/sh\ntouch "%s"\n' % marker)
+            script.chmod(0o755)
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, cwd)
+        for path, expected in (("rel", None), ("", None), (":", None), (".", None), ("rel::" + str(self.bin), stub),
+                               (str(self.bin) + ":rel", stub)):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"PATH": path}, clear=True):
+                self.assertEqual(launcher.opencode_binary(), expected)
+        self.assertFalse(marker.exists())
+
     def test_a_missing_opencode_is_service_unavailable(self):
         run = self.run_launcher("{}", session=None)
         self.assertEqual((run.returncode, self.answer(run)),
