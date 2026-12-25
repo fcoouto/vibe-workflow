@@ -43,6 +43,16 @@ def rename_plugin_id(text):
     return text.replace(PLUGIN_ID, LIVE_ID)
 
 
+LAUNCHER_IMPORT = 'import { ensureLauncher } from "./src/launcher.js"'
+
+
+def without_launcher(text):
+    """The plugin copy runs against the user's real state folder: it must not install this checkout's launcher there."""
+    if text.count(LAUNCHER_IMPORT) != 1:
+        raise ValueError("expected exactly one launcher import")
+    return text.replace(LAUNCHER_IMPORT, "const ensureLauncher = () => {}")
+
+
 def parse_version(text):
     match = re.fullmatch(r"opencode v(\d+\.\d+\.\d+)\s*", text or "")
     return match.group(1) if match else None
@@ -557,7 +567,7 @@ def prepare(work, settings=None, origin=None):
     plugin = project / ".opencode" / "plugins" / "live-check"
     shutil.copytree(package, plugin)
     index = plugin / "index.js"
-    index.write_text(rename_plugin_id(index.read_text()))
+    index.write_text(without_launcher(rename_plugin_id(index.read_text())))
     if settings is not None:
         (project / ".vibe-workflow").mkdir(exist_ok=True)
         (project / ".vibe-workflow" / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")

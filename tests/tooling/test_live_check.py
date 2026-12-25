@@ -38,6 +38,28 @@ class RenameTest(unittest.TestCase):
                 live_check.rename_plugin_id(text)
 
 
+class LauncherTest(unittest.TestCase):
+    """The clone's plugin copy runs against the user's real state folder, so it must never install the launcher there."""
+    def test_the_import_becomes_a_no_op_once(self):
+        text = 'import { x } from "./x.js"\nimport { ensureLauncher } from "./src/launcher.js"\nensureLauncher(state, src)\n'
+        self.assertEqual(live_check.without_launcher(text),
+                         'import { x } from "./x.js"\nconst ensureLauncher = () => {}\nensureLauncher(state, src)\n')
+
+    def test_refuses_zero_or_several_launcher_imports(self):
+        for text in ("ensureLauncher(state, src)", 'import { ensureLauncher } from "./src/launcher.js"\n' * 2):
+            with self.assertRaises(ValueError):
+                live_check.without_launcher(text)
+
+    def test_the_prepared_clone_cannot_install_the_launcher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = live_check.prepare(Path(folder).resolve())
+            copied = (project / ".opencode" / "plugins" / "live-check" / "index.js").read_text()
+        self.assertNotIn('from "./src/launcher.js"', copied)
+        self.assertIn("const ensureLauncher = () => {}", copied)
+        # This checkout's own plugin still installs it for real users.
+        self.assertIn('import { ensureLauncher } from "./src/launcher.js"', (ROOT / "index.js").read_text())
+
+
 class SummarizeTest(unittest.TestCase):
     def test_lists_tool_calls_with_notes_and_replies_in_order(self):
         messages = [
