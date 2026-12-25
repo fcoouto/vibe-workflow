@@ -103,6 +103,7 @@
     "runtime/__init__.py",
     "runtime/storage.py",
     "runtime/processes.py",
+    "runtime/https_reader.py",
     "runtime/private_folder.py",
     "runtime/selection/__init__.py",
     "runtime/selection/selector.py",
@@ -116,6 +117,7 @@
     "runtime/selection/headless.py",
     "runtime/accounts/__init__.py",
     "runtime/accounts/opencode_account.py",
+    "runtime/accounts/opencode_cli.py",
     "runtime/accounts/opencode_credentials.py",
     "runtime/accounts/subscription_billing.py",
     "runtime/accounts/continuity.py",
@@ -135,6 +137,7 @@
     "runtime/plans/go/usage.py",
     "runtime/plans/google/__init__.py",
     "runtime/plans/google/limit.py",
+    "runtime/plans/google/usage.py",
     "runtime/plans/antigravity/__init__.py",
     "runtime/plans/antigravity/route.py",
     "runtime/plans/antigravity/agy.py"

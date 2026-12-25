@@ -140,14 +140,14 @@ class PackageTest(unittest.TestCase):
                     "scripts/select.py", "scripts/run_queued.py", "scripts/vibe-select.py", "config/routes.json",
                     "config/metered-routes.json"}
         expected |= {"runtime/" + name + ".py" for name in [
-            "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
+            "__init__", "storage", "processes", "https_reader", "private_folder", "selection/__init__", "selection/selector",
             "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
             "selection/review", "selection/scores", "selection/feedback", "selection/headless", "accounts/__init__",
-            "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
+            "accounts/opencode_account", "accounts/opencode_cli", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
             "accounts/routing_observations", "accounts/metered_source", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
             "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",
             "plans/chatgpt/codex", "plans/chatgpt/limit", "plans/chatgpt/reading_pause", "plans/go/__init__",
-            "plans/go/usage", "plans/google/__init__", "plans/google/limit", "plans/antigravity/__init__", "plans/antigravity/route", "plans/antigravity/agy"]}
+            "plans/go/usage", "plans/google/__init__", "plans/google/limit", "plans/google/usage", "plans/antigravity/__init__", "plans/antigravity/route", "plans/antigravity/agy"]}
         self.assertEqual(files, expected)
         self.assertEqual(json.loads((output / "package.json").read_text())["name"], "@fcoouto/vibe-workflow")
         self.assertEqual((output / "assets/logo.png").read_bytes(), (ROOT / "assets/logo.png").read_bytes())

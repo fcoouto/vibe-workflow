@@ -82,6 +82,20 @@ class StorageTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.storage._read(target)
 
+    def test_a_file_nested_too_deep_to_decode_is_an_invalid_store(self):
+        target = self.root / "cache.json"
+        target.write_text("[" * 500000 + "]" * 500000)  # within the size cap
+        target.chmod(0o600)
+        self.assertLessEqual(target.stat().st_size, self.storage.MAX_FILE)
+        with self.assertRaises(self.storage.StorageError) as caught:  # never a RecursionError
+            self.storage._read(target)
+        self.assertEqual(str(caught.exception), "observation_store_invalid")
+        # Whatever depth this interpreter's decoder tolerates, its refusal is the same fixed error.
+        with mock.patch.object(self.storage.json, "loads", side_effect=RecursionError("synthetic")), \
+                self.assertRaises(self.storage.StorageError) as caught:
+            self.storage.read_json(target)
+        self.assertEqual(str(caught.exception), "observation_store_invalid")
+
     def racing_open(self, target, action, *, before, times=1):
         """Patch `os.open` so `action` runs around the first `times` read-only opens of `target`: before the open (the
         file checked by name is no longer the one opened) or right after it (the opened file is already unlinked)."""
