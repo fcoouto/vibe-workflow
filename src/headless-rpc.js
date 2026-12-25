@@ -11,6 +11,8 @@ const MAX_BYTES = 65536
 const BUCKET = "headless"
 
 const SESSION_ID = { type: "string", pattern: "^ses[A-Za-z0-9_]{1,253}$" }
+const SESSION_ID_RE = new RegExp(SESSION_ID.pattern)
+const PICK_ID_RE = /^[0-9a-f]{16}$/
 const OUTPUT = { type: "object", properties: { answer: { type: "string" } }, required: ["answer"],
   additionalProperties: false }
 const method = (request) => ({
@@ -30,9 +32,15 @@ const DISABLED = { state: "no_selection", reason: "headless_disabled" }
 const TIMEOUT = { state: "failed", reason: "timeout" }
 const UNAVAILABLE = { state: "failed", reason: "service_unavailable" }
 const ignored = (reason) => ({ state: "ignored", reason })
+// The loopback endpoint and the launcher answer an invalid request this way.
+const INVALID = { state: "refused", reason: "invalid_request" }
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 
 export async function registerHeadlessRpc(ctx, deps) {
   if (typeof ctx?.rpc?.register !== "function") return null
+  // Without the endpoint's schemas and its request check the handlers cannot vet input: register nothing.
+  if (!isObject(deps?.schemas) || !isObject(deps.schemas.select) || !isObject(deps.schemas.rate)
+    || typeof deps.checkRequest !== "function") return null
   const deadlineMs = deps.deadlineMs ?? HEADLESS_DEADLINE_MS
   const active = new Set()
   let closed = false
@@ -44,6 +52,8 @@ export async function registerHeadlessRpc(ctx, deps) {
     pending.finally(() => clearing.delete(pending))
   }
   const settled = () => Promise.all([...clearing])
+  // Bucket picks being rated now or already rated: one vote each, even for two ratings that run together.
+  const claimed = new Set()
   const hashOf = (sessionID) => deps.sessionHash(sessionID)
   // The confirmed session's ID, or null when none was given or the host does not know it.
   async function confirmed(sessionID) {
@@ -87,43 +97,71 @@ export async function registerHeadlessRpc(ctx, deps) {
     }
     return entries.slice(0, low)
   }
+  // Request, session ID and (for rate) pick ID all pass before any storage or session lookup.
+  const valid = (route, input) => isObject(input) && deps.checkRequest(deps.schemas[route], input.request)
+    && (input.session_id === undefined || (typeof input.session_id === "string" && SESSION_ID_RE.test(input.session_id)))
+    && (route !== "rate" || (typeof input.request.pick_id === "string" && PICK_ID_RE.test(input.request.pick_id)))
 
   async function select({ request, session_id: sessionID }, signal) {
     const gate = await readGate(deps.stateDir)
     if (!gate.enabled) { clear(); return reply(DISABLED) }
     await settled()
     if (signal.aborted) return reply(TIMEOUT)
-    const list = await deps.models({ signal, wait: false,
-      routable: (provider, id) => ["subscription", "api", "aggregator"].some((tier) => deps.routable[tier](provider, id)) })
+    const accepts = (provider, id) => ["subscription", "api", "aggregator"].some((tier) => deps.routable[tier](provider, id))
+    let list = await deps.models({ signal, wait: false, routable: accepts })
     if (signal.aborted) return reply(TIMEOUT)
     const part = (tier) => list.filter((entry) => deps.routable[tier](entry.provider, entry.id))
-    const subscription = part("subscription")
+    let subscription = part("subscription")
     // A failed or empty list never opens a paid pass.
     if (!subscription.length) return text(await deps.finish(deps.noModels(), null))
     const { models: _ignored, ...own } = request ?? {}
     const included = own.constraints?.included_models
     const body = (entries) => ({ ...own, models: included ? entries : entries.map(({ name, ...entry }) => entry) })
     await deps.settle?.(signal)
+    // Resolves to { answer, trimmed }, null at an abort, or undefined with nothing to send.
     const pass = async (flags, entries) => {
       if (signal.aborted) return null
       const sent = fits(body, entries)
       if (!sent.length) return undefined
       const answer = await deps.run(body(sent), { signal, flags })
-      return signal.aborted ? null : answer
+      return signal.aborted ? null : { answer, trimmed: sent.length < entries.length }
     }
-    let answer = await pass(["--headless"], subscription)
-    if (answer === null) return reply(TIMEOUT)
-    answer ??= deps.noModels()
-    const eligible = answer.paid_eligible === true
+    // Only an untrimmed subscription pass may open a paid one: what was cut off could still hold a live route.
+    const first = await pass(["--headless"], subscription)
+    if (first === null) return reply(TIMEOUT)
+    let answer = first?.answer ?? deps.noModels()
+    let eligible = answer.paid_eligible === true && first?.trimmed !== true
     deps.background?.(answer.refresh, answer.usage_refresh, signal)
+    if (answer.state === "no_selection" && gate.paid_tiers && eligible) {
+      // The first list did not wait for the AGY models. Before any paid pass, list again with the bounded wait and
+      // run pass 1 on that list; the gate stays shut when AGY's status is not a settled answer for that list.
+      const again = await deps.models({ signal, routable: accepts })
+      if (signal.aborted) return reply(TIMEOUT)
+      const second = again.length ? again.filter((entry) => deps.routable.subscription(entry.provider, entry.id)) : []
+      eligible = false
+      if (second.length) {
+        list = again
+        subscription = second
+        const rerun = await pass(["--headless"], subscription)
+        if (rerun === null) return reply(TIMEOUT)
+        if (rerun) {
+          answer = rerun.answer
+          deps.background?.(answer.refresh, answer.usage_refresh, signal)
+          let settled = false
+          try { settled = (await deps.agySettled?.(list, signal)) === true } catch {}
+          if (signal.aborted) return reply(TIMEOUT)
+          eligible = settled && rerun.trimmed !== true && answer.state === "no_selection" && answer.paid_eligible === true
+        }
+      }
+    }
     if (answer.state === "no_selection" && gate.paid_tiers && eligible) {
       for (const tier of ["api", "aggregator"]) {
         const next = await pass(["--headless", "--metered", tier], part(tier))
         if (next === null) return reply(TIMEOUT)
         if (next === undefined) continue
-        deps.background?.(next.refresh, next.usage_refresh, signal)
-        answer = next
-        if (answer.state === "selected") break
+        deps.background?.(next.answer.refresh, next.answer.usage_refresh, signal)
+        // A failed or empty paid pass leaves the subscription answer, with its excluded list and retry time.
+        if (next.answer.state === "selected") { answer = next.answer; break }
       }
     }
     const { refresh: _refresh, usage_refresh: _usage, paid_eligible: _eligible, ...rest } = answer
@@ -148,9 +186,9 @@ export async function registerHeadlessRpc(ctx, deps) {
   async function rate({ request, session_id: sessionID }, signal) {
     const gate = await readGate(deps.stateDir)
     if (!gate.enabled) { clear(); return reply(ignored("headless_disabled")) }
-    const pickID = typeof request?.pick_id === "string" ? request.pick_id : null
+    const pickID = request.pick_id
     const unknown = () => reply(ignored("unknown_pick"))
-    if (pickID === null || clearing.size) return unknown()
+    if (clearing.size) return unknown()
     const session = await confirmed(sessionID)
     const pick = await deps.picks.get(pickID)
     // A clear queued during the lookup forgets this pick.
@@ -160,18 +198,36 @@ export async function registerHeadlessRpc(ctx, deps) {
     if (!pick.rateable) return reply(ignored("not_rateable"))
     const ref = typeof request.model_ref === "string" ? pick.refs.get(request.model_ref.split("#")[0]) : undefined
     if (!ref) return reply({ state: "refused", reason: "not_offered" })
+    const bucket = pick.s === hashOf(BUCKET)
+    // One vote per bucket pick: a second rating, even from another session, finds it taken.
+    if (bucket && claimed.has(pickID)) return unknown()
     const { key, creator, family } = ref.catalog_id
     // The worker rates as a program, and the session it passes is the rated model's own run: no rater.
     const card = { v: 1, rated: { key, creator, family }, rater_entry: null, rater_model: null,
       work_kind: pick.work_kind, size_group: pick.size_group, rating: request.rating,
       session: session === null ? hashOf(BUCKET) : hashOf(session),
       ...(typeof request.comment === "string" && { comment: request.comment }) }
-    return reply(await deps.feedback(card, { signal }))
+    if (bucket) claimed.add(pickID)
+    let result
+    try {
+      result = await deps.feedback(card, { signal })
+    } catch (error) {
+      claimed.delete(pickID)
+      throw error
+    }
+    if (bucket && result?.state === "recorded") {
+      // Consumed: remove it so no other session can rate it again.
+      try { await deps.picks.remove(pickID) } catch {}
+    }
+    if (bucket) claimed.delete(pickID)
+    return reply(result)
   }
 
   const handlers = {
-    select: (input, context) => guarded(context, (signal) => select(input ?? {}, signal)),
-    rate: (input, context) => guarded(context, (signal) => rate(input ?? {}, signal)),
+    select: (input, context) => valid("select", input) ? guarded(context, (signal) => select(input, signal))
+      : Promise.resolve(reply(INVALID)),
+    rate: (input, context) => valid("rate", input) ? guarded(context, (signal) => rate(input, signal))
+      : Promise.resolve(reply(INVALID)),
   }
   try {
     await ctx.rpc.register(rpcDefinition(deps.schemas), handlers)

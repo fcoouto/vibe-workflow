@@ -12,6 +12,7 @@ import { createDispatchNotes } from "./src/dispatch-note.js"
 import { makeRoutable } from "./src/routes.js"
 import { createHeadlessPicks } from "./src/headless-picks.js"
 import { registerHeadlessRpc } from "./src/headless-rpc.js"
+import { checkRequest } from "./src/request-check.js"
 import { ensureLauncher } from "./src/launcher.js"
 import { defaultCheckout } from "./src/pr-advice.js"
 import { createPrimaryCheckoutNote, hasEditTools, noteEditTools } from "./src/primary-checkout-note.js"
@@ -1100,7 +1101,14 @@ export default {
       models,
       run: (request, { signal, flags }) => runRouter(request, { directory, stateDir: state, signal, operation: "select", flags }),
       finish: (answer, fields) => boundedAnswer({ ...withModelRef(answer), ...fields }),
-      noModels, pickRefs, SIZE_GROUPS, sessionHash,
+      noModels, pickRefs, SIZE_GROUPS, sessionHash, checkRequest,
+      // A paid pass may follow only when AGY's answer is settled for the list it is judged on: a status read that failed
+      // is not one, and neither is an available AGY whose models are still missing from the list.
+      agySettled: async (list) => {
+        const { state } = await agy.status({ strict: true })
+        if (state === "unknown") return false
+        return state !== "available" || hasAgy(list.map((m) => ({ providerID: m.provider })))
+      },
       sessionExists: async (sessionID) => Boolean(await ctx.session.get({ sessionID })),
       feedback: (card, { signal }) => runRouter(card, { directory, stateDir: state, signal, operation: "feedback" }),
       settle: (signal) => googleLimit.settle(signal),

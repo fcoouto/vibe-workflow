@@ -4605,10 +4605,75 @@ test("a headless select runs the runner with --headless over routable models onl
     const rated = await registered[0].rate({ request: { pick_id: answer.pick_id, model_ref: "openai/gpt-x#high", rating: 4 } },
       { signal: new AbortController().signal })
     assert.deepEqual(JSON.parse(rated.answer), { state: "recorded" })
-    assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: `pick/${answer.pick_id}`,
+    // The bucket pick is consumed by its rating: a second rating finds nothing.
+    assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: answer.pick_id,
       model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
     { state: "ignored", reason: "unknown_pick" })
+    assert.deepEqual([...storage.entries.keys()].filter((key) => key.startsWith("headless-pick/")), [])
+    // An id that is not a pick id never reaches storage.
+    assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: `pick/${answer.pick_id}`,
+      model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
+    { state: "refused", reason: "invalid_request" })
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("interactive and headless picks never cross over, in either direction", async () => {
+  const registered = []
+  const storage = memoryStorage()
+  const f = await fixture(HEADLESS_PICK, listed(info()),
+    { storage, rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+  try {
+    const gate = join(f.root, "state", "headless.json")
+    await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: false }))
+    await chmod(gate, 0o600)
+    const signal = new AbortController().signal
+    const headless = async (method, input) => JSON.parse((await registered[0][method](input, { signal })).answer)
+    // Interactive pick, stored by index.js under pick/, rated through the headless rate.
+    const interactive = JSON.parse((await f.execute()).content).pick_id
+    assert.deepEqual(storedKeys(storage), [`pick/${interactive}`])
+    const card = { model_ref: "openai/gpt-x#high", rating: 4 }
+    for (const extra of [{}, { session_id: "ses_test" }]) {
+      assert.deepEqual(await headless("rate", { request: { pick_id: interactive, ...card }, ...extra }),
+        { state: "ignored", reason: "unknown_pick" })
+    }
+    // Headless pick rated through the interactive feedback tool.
+    const bucket = (await headless("select", { request: { v: 2, work_kind: "implementation", task } })).pick_id
+    assert.match(bucket, /^[0-9a-f]{16}$/)
+    assert.deepEqual(await rate(f, { pick_id: bucket, ...card }), { state: "ignored", reason: "unknown_pick" })
+    assert.deepEqual(await headless("rate", { request: { pick_id: bucket, ...card } }), { state: "recorded" })
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a headless paid pass needs a settled AGY status: a failed read keeps it shut, a real sign-out does not", async (t) => {
+  withoutAgyEnv(t)
+  const script = `import json, sys
+request = json.load(sys.stdin)
+open("runs.log", "a").write(" ".join(sys.argv[1:]) + "\\n")
+if "api" in sys.argv:
+    print(json.dumps({"state": "selected", "route": {"provider": "anthropic", "model": "claude-api-x", "effort": "high",
+        "catalog_id": {"key": "claude-api-x", "creator": "anthropic", "family": "claude"}}, "alternatives": [],
+        "size_group": "short", "admission": False, "reservation": False, "spend_permit": False}))
+else:
+    print(json.dumps({"state": "no_selection", "reason": "no_eligible_route", "route": None, "paid_eligible": True,
+        "admission": False, "reservation": False, "spend_permit": False}))
+`
+  const models = listed(info(), info({ id: "claude-api-x", modelID: "claude-api-x", providerID: "anthropic" }))
+  const thrown = { ...agyHost("available"), integration: { connection: {
+    active: async () => { throw new Error("host down") }, resolve: async () => ({}) } } }
+  for (const [name, host, paid] of [["a failed status read", thrown, false], ["a real sign-out", agyHost("signed_out"), true]]) {
+    const registered = []
+    const f = await fixture(script, models, { ...host, rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+    try {
+      const gate = join(f.root, "state", "headless.json")
+      await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: true }))
+      await chmod(gate, 0o600)
+      const answer = JSON.parse((await registered[0].select({ request: { v: 2, work_kind: "implementation", task } },
+        { signal: new AbortController().signal })).answer)
+      const runs = (await readFile(join(f.root, "runs.log"), "utf8")).trim().split("\n")
+      assert.equal(runs.some((line) => line.includes("--metered")), paid, name)
+      assert.equal(answer.state, paid ? "selected" : "no_selection", name)
+    } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+  }
 })
 
 test("a headless select lists api models before a long aggregator list reaches the 512 cap", async () => {

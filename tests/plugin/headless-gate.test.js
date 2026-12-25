@@ -59,6 +59,23 @@ test("a gate file readable by group or others, or executable, keeps headless off
   }
 })
 
+test("a gate file owned by another user keeps headless off", async (t) => {
+  const root = gate(sandbox(t), text(VALID))
+  assert.deepEqual(await readGate(root), { enabled: true, paid_tiers: false })
+  const real = process.getuid
+  process.getuid = () => real.call(process) + 1
+  t.after(() => { process.getuid = real })
+  assert.deepEqual(await readGate(root), OFF)
+})
+
+test("a host with no getuid keeps headless off", async (t) => {
+  const root = gate(sandbox(t), text(VALID))
+  const real = process.getuid
+  process.getuid = undefined
+  t.after(() => { process.getuid = real })
+  assert.deepEqual(await readGate(root), OFF)
+})
+
 test("a gate file with an extra key keeps headless off", async (t) => {
   const root = gate(sandbox(t), text({ ...VALID, note: "x" }))
   assert.deepEqual(await readGate(root), OFF)

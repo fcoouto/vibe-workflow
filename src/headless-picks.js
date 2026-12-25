@@ -61,6 +61,11 @@ export function createHeadlessPicks({ store, enqueue, ttlMs, now = Date.now, par
         return null
       }
     },
+    // Queues the removal of one pick, so it cannot be read again. Settles once the removal has run.
+    remove(pickID) {
+      if (!live) return Promise.resolve(false)
+      return enqueue(() => store.remove(keyOf(pickID)))
+    },
     // Queues the removal of every headless pick key and leaves other keys alone.
     clear() {
       if (!live) return Promise.resolve(false)

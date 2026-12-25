@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { HEADLESS_DEADLINE_MS, HEADLESS_RPC, registerHeadlessRpc } from "../../src/headless-rpc.js"
 import { createHeadlessPicks } from "../../src/headless-picks.js"
 import { makeRoutable } from "../../src/routes.js"
+import { checkRequest } from "../../src/request-check.js"
 
 const hash = (id) => createHash("sha256").update(id).digest("hex").slice(0, 32)
 const HEADLESS = hash("headless")
@@ -30,6 +31,15 @@ const refsOf = (answer) => new Map([[`${answer.route.provider}/${answer.route.mo
 const parse = (value) => value?.v === 1 && typeof value.s === "string"
   ? { ...value, refs: new Map(value.refs) } : null
 
+// Small stand-ins for the endpoint's schemas: the handler only runs them through checkRequest.
+const schemas = {
+  select: { type: "object", required: ["work_kind"], properties: { work_kind: { type: "string" },
+    constraints: { type: "object" } } },
+  rate: { type: "object", required: ["pick_id", "model_ref", "rating"], properties: {
+    pick_id: { type: "string", minLength: 1, maxLength: 256 }, model_ref: { type: "string", maxLength: 256 },
+    rating: { type: "integer" }, comment: { type: "string" } } },
+}
+
 function memoryStore() {
   const map = new Map()
   return { map, set: async (key, value) => { map.set(key, value) }, get: async (key) => map.get(key),
@@ -39,7 +49,7 @@ function memoryStore() {
 }
 
 async function fixture(t, { gate = { v: 1, enabled: true, paid_tiers: false }, list = MODELS, answers = [],
-  run, deadlineMs, sessions = [], feedback, ttlMs = 1000 * 3600, now } = {}) {
+  run, deadlineMs, sessions = [], feedback, ttlMs = 1000 * 3600, now, agySettled = async () => true } = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), "headless-rpc-"))
   t.after(() => rm(stateDir, { recursive: true, force: true }))
   if (gate) {
@@ -51,14 +61,15 @@ async function fixture(t, { gate = { v: 1, enabled: true, paid_tiers: false }, l
   const real = createHeadlessPicks({ store, enqueue, ttlMs, parse, ...(now && { now }) })
   const log = { runs: [], models: [], clears: 0, puts: 0, cards: [] }
   const picks = { put: (id, record) => { log.puts += 1; return real.put(id, record) }, get: (id) => real.get(id),
+    remove: (id) => real.remove(id),
     clear: () => { log.clears += 1; return real.clear() } }
   const queue = [...answers]
   const votes = new Set()
   let captured
   const ctx = { rpc: { register: async (def, handlers) => { captured = { def, handlers } } } }
   const deps = {
-    stateDir, picks, routable, deadlineMs,
-    models: async (options) => { log.models.push(options); return list },
+    stateDir, picks, routable, deadlineMs, schemas, checkRequest, agySettled,
+    models: async (options) => { log.models.push(options); return typeof list === "function" ? list(log.models.length) : list },
     run: run ?? (async (body, options) => { log.runs.push({ body, flags: options.flags }); return queue.shift() ?? none() }),
     finish: (answer, fields) => JSON.stringify({ ...answer, ...fields }),
     noModels: () => ({ state: "no_selection", reason: "no_models", route: null }),
@@ -105,13 +116,22 @@ test("a host without rpc.register skips registration", async () => {
 })
 
 test("registers the definition with the endpoint schemas when given", async (t) => {
-  const schemas = { select: { type: "object", title: "select" }, rate: { type: "object", title: "rate" } }
+  const titled = { select: { type: "object", title: "select" }, rate: { type: "object", title: "rate" } }
   let seen
   const ctx = { rpc: { register: async (def) => { seen = def } } }
-  const registration = await registerHeadlessRpc(ctx, { schemas })
+  const registration = await registerHeadlessRpc(ctx, { schemas: titled, checkRequest })
   assert.equal(typeof registration.close, "function")
   assert.equal(seen.methods.select.input.properties.request.title, "select")
   assert.equal(seen.methods.rate.input.properties.request.title, "rate")
+})
+
+test("without the endpoint schemas or the request check nothing is registered", async () => {
+  let registered = 0
+  const ctx = { rpc: { register: async () => { registered += 1 } } }
+  assert.equal(await registerHeadlessRpc(ctx, { checkRequest }), null)
+  assert.equal(await registerHeadlessRpc(ctx, { schemas: {}, checkRequest }), null)
+  assert.equal(await registerHeadlessRpc(ctx, { schemas: { select: schemas.select, rate: schemas.rate } }), null)
+  assert.equal(registered, 0)
 })
 
 test("gate off answers headless_disabled, clears picks and never runs", async (t) => {
@@ -120,7 +140,7 @@ test("gate off answers headless_disabled, clears picks and never runs", async (t
     assert.deepEqual(await select(f), { state: "no_selection", reason: "headless_disabled" })
     assert.equal(f.runs.length, 0)
     assert.equal(f.log.clears, 1)
-    assert.deepEqual(await rate(f, "abc"), { state: "ignored", reason: "headless_disabled" })
+    assert.deepEqual(await rate(f, "0123456789abcdef"), { state: "ignored", reason: "headless_disabled" })
     assert.equal(f.log.clears, 2)
   }
 })
@@ -176,20 +196,21 @@ test("paid_tiers true with paid_eligible false runs once", async (t) => {
 
 test("paid_tiers true and paid_eligible runs the api pass, then aggregator only if api is not selected", async (t) => {
   const paid = { v: 1, enabled: true, paid_tiers: true }
-  const first = await fixture(t, { gate: paid, answers: [none({ paid_eligible: true }),
+  const first = await fixture(t, { gate: paid, answers: [none({ paid_eligible: true }), none({ paid_eligible: true }),
     selected("anthropic", "claude-y", { billing: "metered", paid_tier: "api" })] })
   const answer = await select(first)
-  assert.deepEqual(first.runs.map((entry) => entry.flags), [["--headless"], ["--headless", "--metered", "api"]])
-  assert.deepEqual(first.runs[1].body.models.map((entry) => entry.provider), ["openai", "anthropic"])
+  assert.deepEqual(first.runs.map((entry) => entry.flags), [["--headless"], ["--headless"],
+    ["--headless", "--metered", "api"]])
+  assert.deepEqual(first.runs[2].body.models.map((entry) => entry.provider), ["openai", "anthropic"])
   assert.equal(answer.billing, "metered")
   assert.ok(first.store.map.has(`headless-pick/${answer.pick_id}`))
 
-  const second = await fixture(t, { gate: paid, answers: [none({ paid_eligible: true }), none(),
-    selected("openrouter", "vendor/z", { billing: "metered", paid_tier: "aggregator" })] })
+  const second = await fixture(t, { gate: paid, answers: [none({ paid_eligible: true }), none({ paid_eligible: true }),
+    none(), selected("openrouter", "vendor/z", { billing: "metered", paid_tier: "aggregator" })] })
   const viaAggregator = await select(second)
-  assert.deepEqual(second.runs.map((entry) => entry.flags), [["--headless"], ["--headless", "--metered", "api"],
-    ["--headless", "--metered", "aggregator"]])
-  assert.deepEqual(second.runs[2].body.models.map((entry) => entry.provider), ["openrouter"])
+  assert.deepEqual(second.runs.map((entry) => entry.flags), [["--headless"], ["--headless"],
+    ["--headless", "--metered", "api"], ["--headless", "--metered", "aggregator"]])
+  assert.deepEqual(second.runs[3].body.models.map((entry) => entry.provider), ["openrouter"])
   assert.equal(viaAggregator.paid_tier, "aggregator")
 })
 
@@ -205,12 +226,184 @@ test("a selected below_level subscription answer opens no paid pass", async (t) 
 test("an aggregator list over MAX_BYTES is trimmed from the end and the request fits", async (t) => {
   const many = Array.from({ length: 600 }, (_, index) => model("openrouter", `vendor/model-${index}-${"x".repeat(200)}`))
   const f = await fixture(t, { gate: { v: 1, enabled: true, paid_tiers: true }, list: [MODELS[0], ...many],
-    answers: [none({ paid_eligible: true }), none(), none()] })
+    answers: [none({ paid_eligible: true }), none({ paid_eligible: true }), none(), none()] })
   await select(f)
-  const body = f.runs[2].body
+  const body = f.runs[3].body
   assert.ok(Buffer.byteLength(JSON.stringify(body)) <= MAX_BYTES)
   assert.ok(body.models.length > 0 && body.models.length < 600)
   assert.equal(body.models[0].id, many[0].id)
+})
+
+const PAID = { v: 1, enabled: true, paid_tiers: true }
+const eligible = (extra = {}) => none({ paid_eligible: true, ...extra })
+
+test("a pass 1 list trimmed to fit opens no paid pass", async (t) => {
+  const many = Array.from({ length: 600 }, (_, index) => model("openai", `gpt-${index}-${"x".repeat(200)}`))
+  const f = await fixture(t, { gate: PAID, list: [...many, MODELS[1], MODELS[2]],
+    answers: [eligible(), eligible(), selected("anthropic", "claude-y")] })
+  const answer = await select(f)
+  assert.ok(f.runs[0].body.models.length < 600)
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"]])
+  assert.equal(answer.state, "no_selection")
+})
+
+test("a paid pass re-lists with the bounded wait and re-runs pass 1 on that list", async (t) => {
+  const agy = model("opencode-go", "agy-model")
+  const f = await fixture(t, { gate: PAID, list: (call) => call === 1 ? MODELS : [...MODELS, agy],
+    agySettled: async (list) => list.some((entry) => entry.provider === "opencode-go"),
+    answers: [eligible(), selected("opencode-go", "agy-model")] })
+  const answer = await select(f)
+  assert.equal(answer.state, "selected")
+  assert.equal(answer.route.provider, "opencode-go")
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"], ["--headless"]])
+  assert.equal(f.log.models[0].wait, false)
+  assert.notEqual(f.log.models[1].wait, false)
+  assert.ok(f.runs[1].body.models.some((entry) => entry.provider === "opencode-go"))
+  assert.ok(!f.runs[0].body.models.some((entry) => entry.provider === "opencode-go"))
+})
+
+test("a re-run that is no longer paid eligible opens no paid pass", async (t) => {
+  const f = await fixture(t, { gate: PAID, answers: [eligible(), none({ paid_eligible: false })] })
+  assert.equal((await select(f)).state, "no_selection")
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"], ["--headless"]])
+})
+
+test("an AGY status that is not settled keeps the paid gate shut, and the re-run answer is returned", async (t) => {
+  const seen = []
+  const f = await fixture(t, { gate: PAID, agySettled: async (list) => { seen.push(list); return false },
+    answers: [eligible(), eligible({ excluded: [{ route: "r", reason: "quota_exhausted" }] })] })
+  const answer = await select(f)
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"], ["--headless"]])
+  assert.equal(seen.length, 1)
+  assert.equal(answer.state, "no_selection")
+  assert.deepEqual(answer.excluded, [{ route: "r", reason: "quota_exhausted" }])
+})
+
+test("a status check that throws keeps the paid gate shut", async (t) => {
+  const f = await fixture(t, { gate: PAID, agySettled: async () => { throw new Error("no") },
+    answers: [eligible(), eligible()] })
+  assert.equal((await select(f)).state, "no_selection")
+  assert.equal(f.runs.length, 2)
+})
+
+test("a re-list that fails or loses the subscription models opens no paid pass", async (t) => {
+  const f = await fixture(t, { gate: PAID, list: (call) => call === 1 ? MODELS : [], answers: [eligible()] })
+  const answer = await select(f)
+  assert.equal(f.runs.length, 1)
+  assert.equal(answer.state, "no_selection")
+  assert.equal(answer.reason, "no_eligible_route")
+})
+
+test("no paid pass runs after the deadline passed during the re-list", async (t) => {
+  const f = await fixture(t, { gate: PAID, deadlineMs: 40, answers: [eligible(), eligible(), selected("anthropic", "claude-y")] })
+  const list = f.deps.models
+  f.deps.models = async (options) => { if (options.wait !== false) await new Promise((resolve) => setTimeout(resolve, 100)); return list(options) }
+  assert.deepEqual(await select(f), { state: "failed", reason: "timeout" })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"]])
+})
+
+test("a failed paid pass keeps the subscription answer with its excluded list and retry time", async (t) => {
+  const first = eligible({ excluded: [{ route: "openai/gpt-x", reason: "quota_exhausted" }], retry_at: 1234 })
+  const f = await fixture(t, { gate: PAID, answers: [first, first, { state: "failed", reason: "boom" },
+    { state: "no_selection", reason: "no_models", route: null }] })
+  const answer = await select(f)
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless"], ["--headless"],
+    ["--headless", "--metered", "api"], ["--headless", "--metered", "aggregator"]])
+  assert.equal(answer.state, "no_selection")
+  assert.equal(answer.reason, "no_eligible_route")
+  assert.deepEqual(answer.excluded, first.excluded)
+  assert.equal(answer.retry_at, 1234)
+})
+
+test("a paid pass that selects still replaces the subscription answer", async (t) => {
+  const f = await fixture(t, { gate: PAID, answers: [eligible(), eligible(), { state: "failed" },
+    selected("openrouter", "vendor/z", { billing: "metered", paid_tier: "aggregator" })] })
+  const answer = await select(f)
+  assert.equal(answer.state, "selected")
+  assert.equal(answer.paid_tier, "aggregator")
+})
+
+test("one bucket pick gets one vote: a second confirmed session finds it consumed", async (t) => {
+  const f = await fixture(t, { answers: [selected()], sessions: ["sesAAA", "sesBBB"] })
+  const { pick_id } = await select(f)
+  assert.deepEqual(await rate(f, pick_id, { session_id: "sesAAA" }), { state: "recorded" })
+  assert.deepEqual(await rate(f, pick_id, { session_id: "sesBBB" }), { state: "ignored", reason: "unknown_pick" })
+  assert.deepEqual(await rate(f, pick_id), { state: "ignored", reason: "unknown_pick" })
+  assert.equal(f.log.cards.length, 1)
+  assert.equal(f.store.map.has(`headless-pick/${pick_id}`), false)
+})
+
+test("a bucket pick rated with no session is consumed too, and a refused rating keeps it", async (t) => {
+  const f = await fixture(t, { answers: [selected(), selected()] })
+  const one = await select(f)
+  const two = await select(f)
+  assert.deepEqual(await rate(f, one.pick_id, {}, "openai/other"), { state: "refused", reason: "not_offered" })
+  assert.equal(f.store.map.has(`headless-pick/${one.pick_id}`), true)
+  assert.deepEqual(await rate(f, one.pick_id), { state: "recorded" })
+  assert.deepEqual(await rate(f, one.pick_id), { state: "ignored", reason: "unknown_pick" })
+  assert.deepEqual(await rate(f, two.pick_id), { state: "refused", reason: "already_rated" })
+  assert.equal(f.store.map.has(`headless-pick/${two.pick_id}`), true)
+})
+
+test("two concurrent ratings of one bucket pick record once", async (t) => {
+  const f = await fixture(t, { answers: [selected()], sessions: ["sesAAA", "sesBBB"] })
+  const { pick_id } = await select(f)
+  const answers = await Promise.all([rate(f, pick_id, { session_id: "sesAAA" }), rate(f, pick_id, { session_id: "sesBBB" })])
+  assert.deepEqual(answers.map((answer) => answer.state).sort(), ["ignored", "recorded"])
+  assert.equal(f.log.cards.length, 1)
+})
+
+test("a pick stored under a session is not consumed by its own rating", async (t) => {
+  const f = await fixture(t, { answers: [selected()], sessions: ["sesAAA"] })
+  const { pick_id } = await select(f, { session_id: "sesAAA" })
+  assert.equal((await rate(f, pick_id, { session_id: "sesAAA" })).state, "recorded")
+  assert.equal(f.store.map.has(`headless-pick/${pick_id}`), true)
+})
+
+test("select refuses an invalid request, session id or schema miss before any work", async (t) => {
+  const f = await fixture(t, { answers: [selected()], sessions: ["sesAAA"] })
+  const refused = { state: "refused", reason: "invalid_request" }
+  let looked = 0
+  f.deps.sessionExists = async () => { looked += 1; return true }
+  for (const input of [{ request: { ...request, work_kind: 7 } }, { request: null }, { request: "x" },
+    { request, session_id: 42 }, { request, session_id: "nope" }, { request, session_id: `ses${"a".repeat(300)}` },
+    { request, session_id: null }]) {
+    assert.deepEqual(await f.call("select", input), refused, JSON.stringify(input))
+  }
+  assert.deepEqual(await f.call("select", undefined), refused)
+  assert.equal(f.runs.length, 0)
+  assert.equal(f.log.models.length, 0)
+  assert.equal(looked, 0)
+})
+
+test("rate refuses an invalid request, session id or pick id before any storage or session lookup", async (t) => {
+  const f = await fixture(t, { answers: [selected()], sessions: ["sesAAA"] })
+  const refused = { state: "refused", reason: "invalid_request" }
+  let looked = 0
+  f.deps.sessionExists = async () => { looked += 1; return true }
+  const gets = []
+  f.deps.picks.get = async (id) => { gets.push(id); return null }
+  const good = { pick_id: "0123456789abcdef", model_ref: "openai/gpt-x", rating: 4 }
+  for (const input of [{ request: { ...good, pick_id: "0".repeat(300) } }, { request: { ...good, pick_id: "ABCDEF0123456789" } },
+    { request: { ...good, pick_id: "0123456789abcde" } }, { request: { ...good, pick_id: 5 } },
+    { request: { ...good, rating: "5" } }, { request: { model_ref: "x" } }, { request: null },
+    { request: good, session_id: 42 }, { request: good, session_id: "bad id" }]) {
+    assert.deepEqual(await f.call("rate", input), refused, JSON.stringify(input))
+  }
+  assert.deepEqual(await f.call("rate", undefined), refused)
+  assert.equal(looked, 0)
+  assert.deepEqual(gets, [])
+})
+
+test("an interactive pick/ record is never rateable through headless rate", async (t) => {
+  const f = await fixture(t, { sessions: ["sesAAA"] })
+  const id = "fedcba9876543210"
+  f.store.map.set(`pick/${id}`, { v: 1, s: HEADLESS, t: Date.now(), work_kind: "implementation", size_group: "short",
+    rateable: true, refs: [["openai/gpt-x", selected().route]] })
+  assert.deepEqual(await rate(f, id), { state: "ignored", reason: "unknown_pick" })
+  assert.deepEqual(await rate(f, id, { session_id: "sesAAA" }), { state: "ignored", reason: "unknown_pick" })
+  assert.equal(f.log.cards.length, 0)
 })
 
 test("models returning nothing answers no-models and never runs a pass", async (t) => {
@@ -256,14 +449,6 @@ test("two concurrent selects give distinct pick ids, both retrievable and rateab
   assert.notEqual(one.pick_id, two.pick_id)
   for (const answer of [one, two]) assert.equal((await f.deps.picks.get(answer.pick_id)).s, HEADLESS)
   assert.equal((await rate(f, one.pick_id)).state, "recorded")
-})
-
-test("rating an interactive pick/ id is unknown_pick", async (t) => {
-  const f = await fixture(t, { answers: [selected()] })
-  const answer = await select(f)
-  f.store.map.set(`pick/${answer.pick_id}`, { v: 1 })
-  assert.deepEqual(await rate(f, `pick/${answer.pick_id}`), { state: "ignored", reason: "unknown_pick" })
-  assert.deepEqual(await rate(f, "0000000000000000"), { state: "ignored", reason: "unknown_pick" })
 })
 
 test("included_models naming a metered model with paid_tiers false never reaches run", async (t) => {

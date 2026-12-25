@@ -53,6 +53,22 @@ test("put then get round-trips the record", async () => {
   assert.deepEqual(await picks.get("p1"), value)
 })
 
+test("remove drops one pick and leaves the others and the interactive keys", async () => {
+  const { picks, entries } = harness()
+  await picks.put("p1", record(NOW))
+  await picks.put("p2", record(NOW))
+  entries.set("pick/p1", JSON.stringify(record(NOW)))
+  assert.equal(await picks.remove("p1"), true)
+  assert.equal(await picks.get("p1"), null)
+  assert.notEqual(await picks.get("p2"), null)
+  assert.ok(entries.has("pick/p1"))
+})
+
+test("remove with no writable store answers false", async () => {
+  const picks = createHeadlessPicks({ store: { get: async () => undefined }, enqueue: async () => true, ttlMs: TTL_MS })
+  assert.equal(await picks.remove("p1"), false)
+})
+
 test("get returns null for a missing pick", async () => {
   const { picks } = harness()
   assert.equal(await picks.get("nope"), null)
