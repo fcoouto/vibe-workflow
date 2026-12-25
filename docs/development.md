@@ -1820,6 +1820,12 @@ returns the subscription answer, with its excluded list and retry time.
 - every routed subscription model is in the excluded list;
 - every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a ChatGPT route
   whose stored settled failure is `opencode_chatgpt_unsupported`;
+- every subscription family signed in on this account lists at least one model in the judged list. The account store
+  decides: a family counts as signed in when it has a stored account record (even an aged-out or pending one) or a
+  stored failure that is not a settled refusal (`REFUSED`); a family never recorded, or one refused as not this
+  subscription (for example a ChatGPT sign-in stored as `opencode_chatgpt_unsupported`), does not need a model. This
+  shuts the gate while a provider catalog (Claude, ChatGPT, Google AI plan, OpenCode Go, Antigravity) has not loaded.
+  A failed store read shuts it too;
 - every `quota_exhausted` exclusion is confirmed by a fresh local read of the quota state. Paid tiers open only when that read still refuses every
   such route for quota; a read that raises, or that finds any route with quota left, shuts the gate.
 

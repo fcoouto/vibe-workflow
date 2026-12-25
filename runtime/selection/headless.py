@@ -27,13 +27,18 @@ def _quota_confirmed(routes, settings):
 
 
 def _paid_eligible(request, answer, settings):
-    """True only when no live route went unchosen and every exclusion is one a paid pass may follow."""
+    """True only when no live route went unchosen, every signed-in subscription family lists a model, and every
+    exclusion is one a paid pass may follow."""
     try:
         if answer.get('reason') not in ELIGIBLE:
             return False
         built = {item['route']: item for item in routing_paths.routes(request.get('models', []))}
         excluded = answer.get('excluded', [])
         if not set(built) <= {entry['route'] for entry in excluded}:
+            return False
+        # A catalog that has not loaded lists no model for its subscription: every signed-in family must be listed.
+        listed = {opencode_account.family({'route': route}) for route in built}
+        if not routing_observations.signed_in_families(settings) <= listed:
             return False
         if not all(entry['reason'] in PASSING
                    or entry['reason'] == 'billing_unverified' and _chatgpt_unsupported(settings, entry['route'])

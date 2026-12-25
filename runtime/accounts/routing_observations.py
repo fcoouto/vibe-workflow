@@ -284,6 +284,22 @@ def cooldown_details(source, state_dir, now, excluded, chosen):
         return {}  # A diagnostic reread must not change eligibility.
 
 
+def signed_in_families(settings_path):
+    """The OpenCode families the account store shows as signed in: a stored account record (complete, or one that has
+    aged out or is pending) or a stored failure that is not a settled refusal. A family never recorded, or whose last
+    failure is a settled "not this subscription" refusal, is absent. Raises OSError or ValueError on a failed read."""
+    from runtime.accounts import opencode_account
+    state = _read(opencode_account._store(settings_path))
+    found = set()
+    for family in opencode_account.FAMILIES:
+        part = opencode_account._part(state, family)
+        failure = part.get('failure')
+        refused = type(failure) is dict and failure.get('reason') in opencode_account.REFUSED
+        if not refused and (type(part.get('account')) is dict or type(failure) is dict):
+            found.add(family)
+    return found
+
+
 def refusal_reason(settings_path, family):
     """The settled refusal `refused` finds for the family (its stored failure reason), or None."""
     from runtime.accounts import opencode_account

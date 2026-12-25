@@ -1,6 +1,7 @@
 """Headless passes: the subscription pass says when a paid pass may run; the metered passes name one tier only."""
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -169,6 +170,58 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         opencode_account._transition(self.settings, "chatgpt",
                                      lambda part: dict(part, failure=dict(at=NOW, reason="opencode_chatgpt_unsupported")))
         self.assertIs(self.answer(request([CLAUDE]), Unbilled(CLAUDE_PATH))["paid_eligible"], False)
+
+    def sign_in(self, family, **change):
+        """Store a complete, proved, fresh account record for `family`, as the account reader writes it."""
+        key, generation = "a" * 32, "b" * 32
+        record = dict(key=key, generation=generation, observed_at=int(time.time()))
+        opencode_account._transition(self.settings, family, lambda part: dict(
+            part, identity=dict(key=key, generation=generation), account=record, failure=None, **change))
+
+    def exhausted(self, *paths):
+        source = Facts()
+        source.exhausted.update(paths)
+        return source
+
+    def test_paid_eligible_false_when_a_signed_in_family_lists_no_model(self):
+        self.sign_in("claude")
+        found = self.answer(request([CHATGPT]), self.exhausted(CHATGPT_PATH))
+        self.assertEqual((found["reason"], found["paid_eligible"]), ("no_eligible_route", False))
+        # A failed (not refused) read still counts as signed in; so does a record that aged out.
+        aged = dict(key="a" * 32, generation="b" * 32, observed_at=1)
+        for family, change in (("claude", dict(failure=dict(at=NOW, reason="opencode_timeout"), account=None)),
+                               ("claude", dict(failure=None, account=aged))):
+            opencode_account._transition(self.settings, family, lambda part, change=change: dict(part, **change))
+            self.assertIs(self.answer(request([CHATGPT]), self.exhausted(CHATGPT_PATH))["paid_eligible"], False)
+
+    def test_paid_eligible_true_when_every_signed_in_family_lists_a_model(self):
+        self.sign_in("claude")
+        found = self.answer(request([CLAUDE, CHATGPT]), self.exhausted(CLAUDE_PATH, CHATGPT_PATH))
+        self.assertIs(found["paid_eligible"], True)
+
+    def test_a_family_the_store_never_recorded_does_not_block(self):
+        found = self.answer(request([CHATGPT]), self.exhausted(CHATGPT_PATH))
+        self.assertIs(found["paid_eligible"], True)
+        opencode_account._transition(self.settings, "google",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_google_unsupported")))
+        self.assertIs(self.answer(request([CHATGPT]), self.exhausted(CHATGPT_PATH))["paid_eligible"], True)
+
+    def test_a_google_account_with_no_listed_model_blocks(self):
+        self.sign_in("google")
+        found = self.answer(request([CHATGPT]), self.exhausted(CHATGPT_PATH))
+        self.assertIs(found["paid_eligible"], False)
+
+    def test_chatgpt_unsupported_needs_no_listed_openai_model(self):
+        opencode_account._transition(self.settings, "chatgpt",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_chatgpt_unsupported")))
+        found = self.answer(request([CLAUDE]), self.exhausted(CLAUDE_PATH))
+        self.assertEqual((found["state"], found["paid_eligible"]), ("no_selection", True))
+
+    def test_paid_eligible_false_when_the_account_store_read_raises(self):
+        self.sign_in("claude")
+        with mock.patch.object(routing_observations, "_read", side_effect=OSError("boom")):
+            self.assertIs(self.answer(request([CLAUDE, CHATGPT]), self.exhausted(CLAUDE_PATH, CHATGPT_PATH))
+                          ["paid_eligible"], False)
 
     def test_paid_eligible_false_on_scores_unavailable(self):
         (self.root / scores.CACHE).unlink()
