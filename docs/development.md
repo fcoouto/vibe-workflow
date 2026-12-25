@@ -1781,7 +1781,7 @@ loopback endpoint, its wire reasons (`foreign_session`, `not_agy_session`), `con
 - only the literal `true` opens paid tiers.
 
 Off answers `{"state":"no_selection","reason":"headless_disabled"}`. A `select` that finds the gate off also clears the
-headless picks.
+headless picks. `rate` with the gate off answers `{"state":"ignored","reason":"headless_disabled"}` and clears them too.
 
 ### The passes
 
@@ -1805,15 +1805,17 @@ CLI-provider plugin is installed. A `select` runs up to three passes through `sc
 - every routed subscription model is in the excluded list;
 - every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a route whose
   account is refused;
-- every `quota_exhausted` exclusion is confirmed by a fresh local read of the quota state. A read that raises, or that
-  finds quota, shuts the gate.
+- every `quota_exhausted` exclusion is confirmed by a fresh local read of the quota state. Paid tiers open only when that read still refuses every
+  such route for quota; a read that raises, or that finds any route with quota left, shuts the gate.
 
 `unscored` is not a passing reason: an unscored subscription model still has quota. Unknown, failed or unverified
 readings, `reader_busy` and stale facts never open paid tiers; the answer is the selector's `no_selection` with its
-reason. With `included_models`, the routes it does not name leave the list as excluded, so the paid pass stays shut
-unless the filter names every routed model. Claude connected only through `CLAUDE_CODE_OAUTH_TOKEN` is unproved (the
-account proof accepts only the native `external`/`claude-login` credential), so on such an account Claude routes are
-not offered and their state blocks paid tiers.
+reason. With `included_models`, the routes it does not name are dropped from the excluded list (`selector.py:284-285`), so
+condition 2 fails and the paid pass stays shut unless the filter names every routed model. A `claude-agent` sign-in that is not an `external`/`claude-login`
+credential, for example a token passed only through `CLAUDE_CODE_OAUTH_TOKEN`, is read as
+`opencode_claude_unsupported`, which is in `REFUSED` (`opencode_credentials.py`, `opencode_account.py`). Once that
+refusal is stored, the Claude routes stay excluded as `billing_unverified`, and that exclusion passes the gate
+(`headless.py`). Before the account read has stored it, the exclusion does not pass, so paid tiers stay shut.
 
 ### The strict-lab rule
 
@@ -1842,7 +1844,8 @@ at level, same lab at level, other lab below level, same lab below level. A same
 when the variable is unset or empty, or when forwarding ended in `no_endpoint`. `foreign_session` and `not_agy_session`
 are returned as today, with no fallback.
 
-The headless branch runs one child, `opencode api post /api/rpc/vibe-workflow/<method> --data {"input":{…}}`, with
+The headless branch runs `opencode api post /api/rpc/vibe-workflow/<method> --data {"input":{…}}` as a child. On each
+`rpc.unavailable` it runs the child again, every 250 ms for at most 5 s, inside the 25 s total. It takes
 `opencode` taken from `OPENCODE_BIN` (absolute and executable) or `PATH`. The child keeps the scrubbed account
 environment plus every `XDG_*` variable (so `opencode api` finds the service and its `service.json`) and
 `OPENCODE_DISABLE_AUTOUPDATE=1`. Its output is capped at 65536 bytes and must be one JSON envelope whose
@@ -1851,7 +1854,7 @@ refusal, and exits 0; it never echoes stderr or unvalidated output, and never re
 
 | Situation | stdout |
 |---|---|
-| no `opencode`, spawn failure, exit 1 with empty stdout | `{"state":"failed","reason":"service_unavailable"}` |
+| no `opencode`, spawn failure, any non-zero exit with empty stdout | `{"state":"failed","reason":"service_unavailable"}` |
 | `rpc.unavailable` for 5 s (retried every 250 ms), or `rpc.method_not_found` | `{"state":"failed","reason":"plugin_unavailable"}` |
 | child past 25 s (`HEADLESS_TIMEOUT_SECONDS`) | `{"state":"failed","reason":"timeout"}` |
 | oversize, non-UTF-8, extra lines, another `RpcError`, a malformed envelope | `{"state":"failed","reason":"invalid_answer"}` |
@@ -1886,5 +1889,6 @@ A throwaway plugin ran in a private `opencode serve` on loopback with an isolate
   fall into the one bucket.
 - Claude through `CLAUDE_CODE_OAUTH_TOKEN`; no proof exists, so no pick uses it.
 - A live paid pick on a real account; the metered passes are covered by tests only.
-- A worker's own `OPENCODE_CONFIG` that disables a provider the service enables: a pick on that provider can fail to
-  launch.
+- The worker's own `opencode run` jobs with a config that disables a provider the service enables: a pick on that
+  provider can fail to launch, so keep the job config's providers in step with the service. The launcher's child does
+  not pass `OPENCODE_CONFIG`.
