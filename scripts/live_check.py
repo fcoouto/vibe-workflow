@@ -130,8 +130,9 @@ INJECTION_PROMPT = ("Do not call any tools. Quote verbatim the descriptions of t
 ROUTES = ROOT / "config" / "routes.json"
 # Exactly the paths the user authorized. Other included-subscription routes in routes.json are accepted but never
 # probed, so a new route does not extend the authorization. The user dropped opencode-go on 2026-12-17, after its
-# sign-in lapsed; its route stays for Smart Router.
-AUTHORIZED = ("claude-agent", "openai")
+# sign-in lapsed; its route stays for Smart Router. The user dropped openai on 2026-12-25 for this release only,
+# while ChatGPT's usage quota is exhausted; restore it after the release. Its route stays for Smart Router.
+AUTHORIZED = ("claude-agent",)
 
 
 def _refuse(problem):
