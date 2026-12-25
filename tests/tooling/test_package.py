@@ -142,7 +142,7 @@ class PackageTest(unittest.TestCase):
         expected |= {"runtime/" + name + ".py" for name in [
             "__init__", "storage", "processes", "private_folder", "selection/__init__", "selection/selector",
             "selection/routing", "selection/routing_paths", "selection/usage_balance", "selection/council",
-            "selection/review", "selection/scores", "selection/feedback", "accounts/__init__",
+            "selection/review", "selection/scores", "selection/feedback", "selection/headless", "accounts/__init__",
             "accounts/opencode_account", "accounts/opencode_credentials", "accounts/subscription_billing", "accounts/continuity",
             "accounts/routing_observations", "accounts/metered_source", "plans/__init__", "plans/claude/__init__", "plans/claude/usage",
             "plans/claude/quota", "plans/claude/probe", "plans/claude/catalog", "plans/chatgpt/__init__",

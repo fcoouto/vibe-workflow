@@ -109,6 +109,7 @@
     "runtime/selection/review.py",
     "runtime/selection/scores.py",
     "runtime/selection/feedback.py",
+    "runtime/selection/headless.py",
     "runtime/accounts/__init__.py",
     "runtime/accounts/opencode_account.py",
     "runtime/accounts/opencode_credentials.py",
