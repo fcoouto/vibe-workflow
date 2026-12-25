@@ -62,6 +62,7 @@
     "src/agy-session-move.js",
     "src/request-check.js",
     "src/orchestrator-endpoint.js",
+    "src/headless-gate.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",
