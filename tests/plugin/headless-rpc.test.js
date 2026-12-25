@@ -102,7 +102,8 @@ test("the definition has the two methods and the fixed deadline", () => {
   for (const method of Object.values(HEADLESS_RPC.methods)) {
     assert.equal(method.input.required[0], "request")
     assert.equal(method.input.additionalProperties, false)
-    assert.equal(method.input.properties.session_id.pattern, "^ses[A-Za-z0-9_]{1,253}$")
+    // No pattern: OpenCode 2.6.7 refuses one in an RPC schema; the handlers check session_id themselves.
+    assert.deepEqual(method.input.properties.session_id, { type: "string", minLength: 4, maxLength: 256 })
     assert.deepEqual(method.output, { type: "object", properties: { answer: { type: "string" } },
       required: ["answer"], additionalProperties: false })
     assert.deepEqual(method.errors, {})
@@ -123,6 +124,19 @@ test("registers the definition with the endpoint schemas when given", async (t) 
   assert.equal(typeof registration.close, "function")
   assert.equal(seen.methods.select.input.properties.request.title, "select")
   assert.equal(seen.methods.rate.input.properties.request.title, "rate")
+})
+
+test("the registered request schemas drop pattern but keep a property named pattern", async () => {
+  const patterned = { type: "object", properties: {
+    pattern: { type: "string", pattern: "^a$" },
+    nested: { anyOf: [{ type: "null" }, { type: "string", pattern: "^b$", maxLength: 9 }] } } }
+  let seen
+  const ctx = { rpc: { register: async (def) => { seen = def } } }
+  await registerHeadlessRpc(ctx, { schemas: { select: patterned, rate: patterned }, checkRequest })
+  assert.deepEqual(seen.methods.select.input.properties.request, { type: "object", properties: {
+    pattern: { type: "string" }, nested: { anyOf: [{ type: "null" }, { type: "string", maxLength: 9 }] } } })
+  // The caller's schemas, which the handlers check with, keep their patterns.
+  assert.equal(patterned.properties.pattern.pattern, "^a$")
 })
 
 test("without the endpoint schemas or the request check nothing is registered", async () => {

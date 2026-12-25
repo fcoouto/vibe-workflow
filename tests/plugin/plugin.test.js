@@ -4564,6 +4564,21 @@ test("setup registers the headless RPC when the host has rpc.register, and loads
     assert.deepEqual(Object.keys(registered[0].definition.methods), ["select", "rate"])
     assert.deepEqual(Object.keys(registered[0].handlers), ["select", "rate"])
     assert.equal(registered[0].definition.methods.select.input.properties.request.properties.work_kind.type, "string")
+    // OpenCode 2.6.7 imports a plain JSON Schema with patterns refused, and a plugin cannot change that: any of these
+    // keywords makes every call fail with rpc.invalid_input. The handlers check those rules themselves.
+    const refused = new Set(["pattern", "patternProperties", "if", "not", "contains", "dependentRequired",
+      "dependentSchemas", "unevaluatedItems", "unevaluatedProperties", "$dynamicRef"])
+    const found = []
+    const walk = (node, path) => {
+      if (Array.isArray(node)) return node.forEach((item, index) => walk(item, `${path}[${index}]`))
+      if (node === null || typeof node !== "object") return
+      for (const [key, value] of Object.entries(node)) {
+        if (refused.has(key) && !path.endsWith(".properties")) found.push(`${path}.${key}`)
+        walk(value, `${path}.${key}`)
+      }
+    }
+    walk(registered[0].definition, "definition")
+    assert.deepEqual(found, [])
     assert.deepEqual([...f.h.tools.keys()], ["subagent", "smart_router_select", "smart_router_feedback",
       "vibe_workflow_onboard", "vibe_council_roster"])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }

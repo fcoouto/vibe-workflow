@@ -10,13 +10,22 @@ export const HEADLESS_DEADLINE_MS = 20000
 const MAX_BYTES = 65536
 const BUCKET = "headless"
 
-const SESSION_ID = { type: "string", pattern: "^ses[A-Za-z0-9_]{1,253}$" }
-const SESSION_ID_RE = new RegExp(SESSION_ID.pattern)
+// OpenCode 2.6.7 imports a plain JSON Schema with `pattern` refused, and a plugin cannot change that, so the schemas
+// the host sees carry no pattern; the handlers check session_id, pick_id and the request (with its patterns) themselves.
+const SESSION_ID = { type: "string", minLength: 4, maxLength: 256 }
+const SESSION_ID_RE = /^ses[A-Za-z0-9_]{1,253}$/
 const PICK_ID_RE = /^[0-9a-f]{16}$/
 const OUTPUT = { type: "object", properties: { answer: { type: "string" } }, required: ["answer"],
   additionalProperties: false }
+// A copy of the schema without `pattern`, so the host can import it.
+const withoutPatterns = (node) => Array.isArray(node) ? node.map(withoutPatterns)
+  : node !== null && typeof node === "object"
+    ? Object.fromEntries(Object.entries(node).filter(([key]) => key !== "pattern")
+      .map(([key, value]) => [key, key === "properties" ? Object.fromEntries(Object.entries(value)
+        .map(([name, schema]) => [name, withoutPatterns(schema)])) : withoutPatterns(value)]))
+    : node
 const method = (request) => ({
-  input: { type: "object", properties: { request, session_id: SESSION_ID }, required: ["request"],
+  input: { type: "object", properties: { request: withoutPatterns(request), session_id: SESSION_ID }, required: ["request"],
     additionalProperties: false },
   output: OUTPUT, errors: {},
 })

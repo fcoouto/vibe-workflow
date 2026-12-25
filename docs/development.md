@@ -1901,6 +1901,10 @@ at level, same lab at level, other lab below level, same lab below level. A same
   `^ses[A-Za-z0-9_]{1,253}$`, and `pick_id` must be 16 lowercase hex digits. A miss answers
   `{"state":"refused","reason":"invalid_request"}`, the shape the loopback endpoint and the launcher use. Without the
   endpoint schemas (or the request check) nothing is registered, so the RPC fails closed.
+- The schemas registered with the host carry no `pattern`. OpenCode 2.6.7 imports a plain JSON Schema RPC input with
+  patterns refused, and a plugin cannot change that: one `pattern` made every call fail with `rpc.invalid_input`
+  (observed on a worker account, 25 December 2026, `session_id`'s pattern). The handlers' own checks above enforce
+  those rules.
 
 ### The launcher
 
