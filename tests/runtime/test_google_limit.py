@@ -559,6 +559,158 @@ class GoogleLimitTest(unittest.TestCase):
             self.clear(state, NOW + 1)
         self.assertEqual(self.status(other, NOW), ('quota', DAY))
 
+    def reading(self, state, now, *, reset_at=NOW + DAY, number=5, binding=BINDING, verify=None):
+        return google_limit.from_reading(state, now, binding=binding, observed_at_ms=now * 1000, reset_at=reset_at,
+                                         event_id=event(number), verify=verify)
+
+    def release(self, state, now, *, number=6, binding=BINDING, verify=None, observed=None):
+        return google_limit.release_reading(state, now, binding=binding, verify=verify, event_id=event(number),
+                                            observed_at_ms=now * 1000 if observed is None else observed)
+
+    def test_reading_pause_lasts_until_reset(self):
+        state = self.store()
+        saved = self.reading(state, NOW)
+        self.assertEqual((saved['kind'], saved['source'], saved['marked_at'], saved['until']),
+                         ('quota', 'reading', NOW, NOW + DAY))
+        self.assertEqual(self.status(state, NOW), ('quota', DAY))
+        self.assertEqual(self.status(state, NOW + DAY), (None, None))
+
+    def test_reading_never_shortens_a_longer_pause(self):
+        state = self.store()
+        self.mark(state, NOW, retry=2 * DAY)
+        saved = self.reading(state, NOW + 60, reset_at=NOW + DAY)
+        self.assertEqual((saved['until'], saved['source']), (NOW + 2 * DAY, 'google'))
+        self.assertEqual(self.stored(state), saved)
+        self.assertEqual(self.status(state, NOW + 60), ('quota', 2 * DAY - 60))
+
+    def test_reading_lengthens_an_event_pause_and_keeps_its_source(self):
+        state = self.store()
+        self.mark(state, NOW, retry=None)
+        saved = self.reading(state, NOW + 120, reset_at=NOW + 2 * DAY)
+        self.assertEqual((saved['until'], saved['source'], saved['marked_at']), (NOW + 2 * DAY, 'fallback', NOW))
+        self.assertEqual(self.stored(state), saved)
+        self.assertEqual(self.status(state, NOW + 120), ('quota', 2 * DAY - 120))
+        self.assertIsNone(self.release(state, NOW + 240))
+        self.assertEqual(self.stored(state), saved)
+
+    def test_a_reading_that_would_exceed_the_longest_pause_moves_the_mark_instead(self):
+        state = self.store()
+        self.mark(state, NOW, retry=30 * DAY)
+        later = NOW + 5 * DAY
+        saved = self.reading(state, later, reset_at=later + 30 * DAY)
+        self.assertEqual((saved['source'], saved['marked_at'], saved['until']), ('google', later, later + 30 * DAY))
+        self.assertEqual(self.status(state, later), ('quota', 30 * DAY))
+
+    def test_reading_releases_only_its_own_pauses(self):
+        for kind, retry in (('quota', DAY), ('quota', None), ('ineligible', None)):
+            with self.subTest(kind=kind, retry=retry):
+                state = self.store()
+                self.mark(state, NOW, kind=kind, retry=retry)
+                before = (state / google_limit.FILE).read_bytes()
+                self.assertIsNone(self.release(state, NOW + 60))
+                self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        state = self.store()
+        self.reading(state, NOW)
+        tombstone = self.release(state, NOW + 60)
+        self.assertIs(tombstone['cleared'], True)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 60), (None, None))
+        self.assertIsNone(self.release(state, NOW + 120, number=7))
+
+    def test_release_ignores_another_binding_and_a_reused_event(self):
+        state = self.store()
+        self.reading(state, NOW)
+        self.assertIsNone(self.release(state, NOW + 60, binding=OTHER))
+        self.assertIsNone(self.release(state, NOW + 60, number=5))
+        self.assertEqual(self.status(state, NOW + 60), ('quota', DAY - 60))
+
+    def test_same_time_reading_releases_nothing(self):
+        state = self.store()
+        self.reading(state, NOW)
+        self.assertIsNone(self.release(state, NOW + 1, observed=NOW * 1000))
+        self.assertEqual(self.status(state, NOW + 1), ('quota', DAY - 1))
+
+    def test_reading_older_than_a_clear_is_ignored(self):
+        state = self.store()
+        self.mark(state, NOW, retry=DAY)
+        tombstone = self.clear(state, NOW + 60)
+        stale = google_limit.from_reading(state, NOW + 60, binding=BINDING, observed_at_ms=(NOW + 30) * 1000,
+                                          reset_at=NOW + 2 * DAY, event_id=event(5))
+        self.assertEqual(stale, tombstone)
+        self.assertEqual(self.stored(state), tombstone)
+        self.assertEqual(self.status(state, NOW + 60), (None, None))
+
+    def test_reading_leaves_ineligible_alone(self):
+        state = self.store()
+        saved = self.mark(state, NOW, kind='ineligible')
+        self.assertEqual(self.reading(state, NOW + 60), saved)
+        self.assertEqual(self.stored(state), saved)
+        self.assertEqual(self.status(state, NOW + 60), ('ineligible', None))
+
+    def test_reading_replaces_an_expired_ineligible_pause(self):
+        state = self.store()
+        self.mark(state, NOW, kind='ineligible')
+        self.reading(state, NOW + 3600, reset_at=NOW + 3600 + DAY)
+        self.assertEqual(self.status(state, NOW + 3600), ('quota', DAY))
+
+    def test_reading_refuses_a_span_outside_the_pause_bounds(self):
+        for reset_at in (NOW + google_limit.MIN_RESET - 1, NOW + google_limit.MAX_PAUSE + 1, NOW - 5):
+            with self.subTest(reset_at=reset_at):
+                state = self.store()
+                self.assertIsNone(self.reading(state, NOW, reset_at=reset_at))
+                self.assertFalse((state / google_limit.FILE).exists())
+        for reset_at in (NOW + google_limit.MIN_RESET, NOW + google_limit.MAX_PAUSE):
+            saved = self.reading(self.store(), NOW, reset_at=reset_at)
+            self.assertEqual(saved['until'], reset_at)
+
+    def test_reading_ignores_a_duplicate_event_and_an_equal_time(self):
+        state = self.store()
+        first = self.reading(state, NOW)
+        self.assertEqual(self.reading(state, NOW + 60, number=5, reset_at=NOW + 2 * DAY), first)
+        self.assertEqual(self.reading(state, NOW, number=8, reset_at=NOW + 2 * DAY), first)
+        self.assertEqual(self.stored(state), first)
+
+    def test_reading_writes_nothing_when_verify_refuses(self):
+        state = self.store()
+        self.assertIsNone(self.reading(state, NOW, verify=lambda: False))
+        self.assertFalse((state / google_limit.FILE).exists())
+        self.reading(state, NOW + 1)
+        before = (state / google_limit.FILE).read_bytes()
+        self.assertIsNone(self.reading(state, NOW + 60, number=7, reset_at=NOW + 2 * DAY, verify=lambda: False))
+        self.assertIsNone(self.release(state, NOW + 120, verify=lambda: False))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+
+    def test_reading_replaces_another_binding_only_when_verified(self):
+        state = self.store()
+        self.mark(state, NOW, binding=OTHER, retry=DAY)
+        before = (state / google_limit.FILE).read_bytes()
+        self.assertIsNone(self.reading(state, NOW + 60))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertIsNone(self.reading(state, NOW + 60, verify=lambda: False))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        saved = self.reading(state, NOW + 60, verify=lambda: True)
+        self.assertEqual((saved['binding'], saved['source']), (list(BINDING), 'reading'))
+        self.assertEqual(self.status(state, NOW + 60), ('quota', DAY - 60))
+        self.assertEqual(self.status(state, NOW + 60, binding=OTHER), (None, None))
+
+    def test_a_live_clear_ends_a_reading_pause(self):
+        state = self.store()
+        self.reading(state, NOW)
+        self.assertIsNotNone(self.clear(state, NOW + 60))
+        self.assertEqual(self.status(state, NOW + 60), (None, None))
+
+    def test_reading_rejects_invalid_inputs(self):
+        state = self.store()
+        with self.assertRaises(ValueError):
+            google_limit.from_reading(state, NOW, binding=BINDING, observed_at_ms=(NOW + 1) * 1000,
+                                      reset_at=NOW + DAY, event_id=event(5))
+        with self.assertRaises(ValueError):
+            google_limit.from_reading(state, NOW, binding=BINDING, observed_at_ms=NOW * 1000, reset_at=NOW + DAY,
+                                      event_id='nope')
+        with self.assertRaises(ValueError):
+            google_limit.release_reading(state, NOW, binding=('x', 'y'), observed_at_ms=NOW * 1000, event_id=event(6))
+        self.assertFalse((state / google_limit.FILE).exists())
+
 
 if __name__ == '__main__':
     unittest.main()
