@@ -139,6 +139,37 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.assertEqual(found["excluded"], [dict(route=CHATGPT_PATH + ":gpt-6-2-sol", reason="billing_unverified")])
         self.assertIs(found["paid_eligible"], True)
 
+    def test_paid_eligible_false_for_an_unprovable_claude_even_after_a_stored_refusal(self):
+        # Only a ChatGPT sign-in OpenCode cannot serve passes the gate; every other refusal keeps paid tiers shut.
+        source = Unbilled(CLAUDE_PATH)
+        source.exhausted.add(CHATGPT_PATH)
+        for reason in ('opencode_claude_unsupported', 'opencode_claude_unproved'):
+            opencode_account._transition(self.settings, "claude",
+                                         lambda part, reason=reason: dict(part, failure=dict(at=NOW, reason=reason)))
+            found = self.answer(request([CLAUDE, CHATGPT]), source)
+            self.assertEqual({entry["reason"] for entry in found["excluded"]}, {"quota_exhausted", "billing_unverified"})
+            self.assertIs(found["paid_eligible"], False, reason)
+
+    def test_paid_eligible_true_for_chatgpt_unsupported_with_the_others_exhausted(self):
+        opencode_account._transition(self.settings, "chatgpt",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_chatgpt_unsupported")))
+        source = Unbilled(CHATGPT_PATH)
+        source.exhausted.add(CLAUDE_PATH)
+        found = self.answer(request([CLAUDE, CHATGPT]), source)
+        self.assertEqual({entry["reason"] for entry in found["excluded"]}, {"quota_exhausted", "billing_unverified"})
+        self.assertIs(found["paid_eligible"], True)
+
+    def test_paid_eligible_false_for_agy_unavailable_and_other_refusals_on_chatgpt(self):
+        for reason in ('agy_unavailable', 'opencode_go_unsupported', 'opencode_google_unsupported', 'opencode_timeout'):
+            opencode_account._transition(self.settings, "chatgpt",
+                                         lambda part, reason=reason: dict(part, failure=dict(at=NOW, reason=reason)))
+            self.assertIs(self.answer(request([CHATGPT]), Unbilled(CHATGPT_PATH))["paid_eligible"], False, reason)
+
+    def test_a_chatgpt_refusal_does_not_open_a_claude_route(self):
+        opencode_account._transition(self.settings, "chatgpt",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_chatgpt_unsupported")))
+        self.assertIs(self.answer(request([CLAUDE]), Unbilled(CLAUDE_PATH))["paid_eligible"], False)
+
     def test_paid_eligible_false_on_scores_unavailable(self):
         (self.root / scores.CACHE).unlink()
         found = self.answer(request([CLAUDE]))

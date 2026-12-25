@@ -11,9 +11,11 @@ PASSING = frozenset({'quota_exhausted', 'constraint', 'context_limit'})
 ELIGIBLE = ('no_eligible_route', 'no_recommendation')  # `no_models` is never eligible: a failed list opens no paid pass
 
 
-def _refused(settings, route):
-    family = opencode_account.family({'route': route})
-    return family is not None and opencode_account.refused(settings, family)
+def _chatgpt_unsupported(settings, route):
+    """True only for a ChatGPT route whose sign-in OpenCode is stored as unable to serve. An unprovable Claude, an
+    unavailable Antigravity and every other refusal are not proof the subscription is spent: paid tiers stay shut."""
+    return opencode_account.family({'route': route}) == 'chatgpt' \
+        and routing_observations.refusal_reason(settings, 'chatgpt') == 'opencode_chatgpt_unsupported'
 
 
 def _quota_confirmed(routes, settings):
@@ -34,7 +36,7 @@ def _paid_eligible(request, answer, settings):
         if not set(built) <= {entry['route'] for entry in excluded}:
             return False
         if not all(entry['reason'] in PASSING
-                   or entry['reason'] == 'billing_unverified' and _refused(settings, entry['route'])
+                   or entry['reason'] == 'billing_unverified' and _chatgpt_unsupported(settings, entry['route'])
                    for entry in excluded):
             return False
         quota = list({entry['route']: built[entry['route']] for entry in excluded
