@@ -49,10 +49,72 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.assertEqual(scores.refresh(self.root, [], NOW, fetch=Fetch(BODY)), "stored")
 
-    def answer(self, found, source=None):
+    def answer(self, found, source=None, confirm=None):
+        """`confirm` is the source the paid gate's fresh local read gets; the selection pass gets `source`."""
         source = Facts() if source is None else source
-        with mock.patch.object(routing_observations, "LocalSource", return_value=source):
+        kwargs = dict(return_value=source) if confirm is None else dict(side_effect=[source, confirm])
+        with mock.patch.object(routing_observations, "LocalSource", **kwargs):
             return headless.select_subscription(found, state_dir=self.root)
+
+    def test_paid_eligible_false_on_mixed_exclusions(self):
+        # Claude is exhausted (passing); ChatGPT is billing_unverified and not refused: one passing and one
+        # non-passing entry must stay shut.
+        source = Unbilled(CHATGPT_PATH)
+        source.exhausted.add(CLAUDE_PATH)
+        found = self.answer(request([CLAUDE, CHATGPT]), source)
+        self.assertEqual(found["reason"], "no_eligible_route")
+        self.assertEqual({entry["reason"] for entry in found["excluded"]}, {"quota_exhausted", "billing_unverified"})
+        self.assertIs(found["paid_eligible"], False)
+
+    def test_paid_eligible_false_on_account_changed(self):
+        source = Facts()
+        source.change = True  # the confirm-time billing read names another account
+        found = self.answer(request([CLAUDE]), source)
+        self.assertIn(dict(route=CLAUDE_ROUTE, reason="account_changed"), found["excluded"])
+        self.assertIs(found["paid_eligible"], False)
+
+    def test_paid_eligible_true_on_constraint_and_context_limit(self):
+        for name, extra, task in (("constraint", dict(), dict()),
+                                  ("context_limit", dict(context=10), dict(context_tokens=100))):
+            with self.subTest(reason=name):
+                source = Facts()
+                source.exhausted.add(CHATGPT_PATH)
+                claude = model("claude-agent", "claude-sonnet-5-5", **extra)
+                found = dict(request([claude, CHATGPT]), task=dict(TASK, **task))
+                if name == "constraint":
+                    found["constraints"] = dict(excluded_models=["claude-sonnet-5-5"])
+                answer = self.answer(found, source)
+                self.assertIn(dict(route=CLAUDE_ROUTE, reason=name), answer["excluded"])
+                self.assertIs(answer["paid_eligible"], True)
+
+    def test_paid_eligible_false_on_unscored(self):
+        source = Facts()
+        source.exhausted.add(CLAUDE_PATH)
+        found = self.answer(request([CLAUDE, model("openai", "gpt-unknown-9")]), source)
+        self.assertIn(dict(route=CHATGPT_PATH + ":gpt-unknown-9", reason="unscored"), found["excluded"])
+        self.assertIs(found["paid_eligible"], False)
+
+    def test_passing_members_are_pinned(self):
+        self.assertEqual(headless.PASSING, frozenset({"quota_exhausted", "constraint", "context_limit"}))
+
+    def test_paid_eligible_false_when_the_confirm_read_raises(self):
+        # Selection labels the route quota_exhausted; the fresh local read then raises. A failed reading never opens.
+        class Raising(Facts):
+            def quota(self, route, now):
+                raise OSError("confirm read failed")
+
+        source = Facts()
+        source.exhausted.add(CLAUDE_PATH)
+        found = self.answer(request([CLAUDE]), source, confirm=Raising())
+        self.assertEqual(found["excluded"], [dict(route=CLAUDE_ROUTE, reason="quota_exhausted")])
+        self.assertIs(found["paid_eligible"], False)
+
+    def test_paid_eligible_false_when_the_confirm_read_keeps_the_route(self):
+        # Selection says exhausted, the fresh read says the route is usable: the labels disagree, so the gate stays shut.
+        source = Facts()
+        source.exhausted.add(CLAUDE_PATH)
+        found = self.answer(request([CLAUDE]), source, confirm=Facts())
+        self.assertIs(found["paid_eligible"], False)
 
     def test_paid_eligible_true_when_all_exhausted(self):
         source = Facts()

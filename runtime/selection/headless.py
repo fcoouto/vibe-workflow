@@ -4,10 +4,10 @@ Grants no launch or spending authority: `paid_eligible` only says a paid pass is
 it only when the account's gate file allows paid tiers."""
 from pathlib import Path
 
-from runtime.accounts import metered_source, opencode_account
+from runtime.accounts import metered_source, opencode_account, routing_observations
 from runtime.selection import routing_paths, selector
 
-PASSING = frozenset({'quota_exhausted', 'constraint', 'unscored', 'context_limit'})
+PASSING = frozenset({'quota_exhausted', 'constraint', 'context_limit'})
 ELIGIBLE = ('no_eligible_route', 'no_recommendation')  # `no_models` is never eligible: a failed list opens no paid pass
 
 
@@ -16,18 +16,30 @@ def _refused(settings, route):
     return family is not None and opencode_account.refused(settings, family)
 
 
+def _quota_confirmed(routes, settings):
+    """True when one fresh local read still refuses every given route for quota, and nothing else. A read that raises
+    keeps its route, so a failed reading never confirms a label."""
+    kept, found = routing_observations.eligible(routes, routing_observations.LocalSource(settings))
+    return not kept and {(entry['route'], entry['reason']) for entry in found} \
+        == {(item['route'], 'quota_exhausted') for item in routes}
+
+
 def _paid_eligible(request, answer, settings):
     """True only when no live route went unchosen and every exclusion is one a paid pass may follow."""
     try:
         if answer.get('reason') not in ELIGIBLE:
             return False
-        routed = {item['route'] for item in routing_paths.routes(request.get('models', []))}
+        built = {item['route']: item for item in routing_paths.routes(request.get('models', []))}
         excluded = answer.get('excluded', [])
-        if not routed <= {entry['route'] for entry in excluded}:
+        if not set(built) <= {entry['route'] for entry in excluded}:
             return False
-        return all(entry['reason'] in PASSING
+        if not all(entry['reason'] in PASSING
                    or entry['reason'] == 'billing_unverified' and _refused(settings, entry['route'])
-                   for entry in excluded)
+                   for entry in excluded):
+            return False
+        quota = list({entry['route']: built[entry['route']] for entry in excluded
+                      if entry['reason'] == 'quota_exhausted'}.values())
+        return not quota or _quota_confirmed(quota, settings)
     except Exception:
         return False
 
