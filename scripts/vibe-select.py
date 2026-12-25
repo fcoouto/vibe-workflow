@@ -6,14 +6,22 @@ convenes the council; vibe-select onboard '<json>' runs onboarding. Prints one J
 Exit 0 on a 200 answer, 2 on a bad argument or session (including a session no endpoint accepts,
 `foreign_session`), 1 on any other answer (including no usable endpoint and a timed-out answer).
 Endpoint files sit in `endpoints` beside this script; the script reads them and nothing else.
+Select and rate with no session, or with a session no endpoint holds, answer headless instead: the script runs
+`opencode api post /api/rpc/vibe-workflow/<method>`, which finds the account's own service and authenticates itself.
+Every headless answer exits 0, including a `failed` one with a fixed reason (`service_unavailable`,
+`plugin_unavailable`, `timeout`, `invalid_answer`).
 """
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import select
+import shutil
 import socket
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -31,6 +39,16 @@ TIMED_OUT = "timeout"
 TOKEN = re.compile(r"[0-9a-f]{64}")
 # Answers that mean this instance does not hold the session or the token: try the next endpoint.
 MOVE_ON = {401, 404, 405, 421}
+# With no session, or a session no endpoint holds, select and rate go to the plugin's RPC through `opencode api`.
+HEADLESS_PATHS = frozenset({"select", "rate"})
+# Total wall time for every try of one headless call, retries included.
+HEADLESS_TIMEOUT_SECONDS = 25
+# An RPC that is not registered yet (a service that has just started) is asked again every interval, for this long at most.
+HEADLESS_RETRY_SECONDS = 5
+HEADLESS_RETRY_INTERVAL = 0.25
+HEADLESS_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL"})
+HEADLESS_TIMEOUT = "timeout"
+HEADLESS_OVERSIZE = "oversize"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -161,6 +179,111 @@ def judge(status, raw):
     return answer, 0 if status == 200 else 1
 
 
+def opencode_binary():
+    """OPENCODE_BIN when it is an absolute executable file, else `opencode` on PATH, else None."""
+    chosen = os.environ.get("OPENCODE_BIN", "")
+    if chosen and os.path.isabs(chosen) and os.path.isfile(chosen) and os.access(chosen, os.X_OK):
+        return chosen
+    return shutil.which("opencode")
+
+
+def headless_env():
+    """The child's environment: a short allow-list, every XDG_* (so `opencode api` finds the account's service), no updater."""
+    kept = {name: value for name, value in os.environ.items() if name in HEADLESS_ENV or name.startswith("XDG_")}
+    kept["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+    return kept
+
+
+def headless_failed(reason):
+    return {"state": "failed", "reason": reason}, 0
+
+
+def run_child(command, deadline):
+    """(exit code, stdout bytes) for a finished child, or HEADLESS_TIMEOUT / HEADLESS_OVERSIZE, or None if it did not start.
+
+    stdout is read up to MAX_BYTES + 1; the child is killed and reaped on every other way out.
+    """
+    try:
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=headless_env())
+    except (OSError, ValueError):
+        return None
+    try:
+        descriptor = child.stdout.fileno()
+        data = b""
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return HEADLESS_TIMEOUT
+            if not select.select([descriptor], [], [], left)[0]:
+                continue
+            chunk = os.read(descriptor, MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_BYTES:
+                return HEADLESS_OVERSIZE
+        try:
+            return child.wait(timeout=max(deadline - time.monotonic(), 0.001)), data
+        except subprocess.TimeoutExpired:
+            return HEADLESS_TIMEOUT
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+        child.stdout.close()
+
+
+def judge_headless(code, data):
+    """(answer, 0) for one finished try, or None when the RPC is not registered yet and the call may be retried."""
+    try:
+        text = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return headless_failed("invalid_answer")
+    if code != 0:
+        if not text:
+            return headless_failed("service_unavailable")
+        error = parse_object(text) or {}
+        if error.get("_tag") != "RpcError":
+            return headless_failed("invalid_answer")
+        if error.get("type") == "rpc.unavailable":
+            return None
+        return headless_failed("plugin_unavailable" if error.get("type") == "rpc.method_not_found" else "invalid_answer")
+    envelope = parse_object(text) if "\n" not in text else None
+    output = (envelope or {}).get("output")
+    answer = parse_object(output.get("answer")) if isinstance(output, dict) and isinstance(output.get("answer"), str) else None
+    if answer is None or not isinstance(answer.get("state"), str):
+        return headless_failed("invalid_answer")
+    return answer, 0
+
+
+def headless(path, request):
+    """(answer, exit code) from the plugin's RPC through `opencode api`; every refusal is a fixed `failed` answer, exit 0."""
+    session = request.pop("session_id", None)
+    binary = opencode_binary()
+    if binary is None:
+        return headless_failed("service_unavailable")
+    payload = {"request": request, **({"session_id": session} if session else {})}
+    command = [binary, "api", "post", f"/api/rpc/vibe-workflow/{path}", "--data", json.dumps({"input": payload})]
+    started = time.monotonic()
+    deadline = started + HEADLESS_TIMEOUT_SECONDS
+    while True:
+        result = run_child(command, deadline)
+        if result is None:
+            return headless_failed("service_unavailable")
+        if result == HEADLESS_TIMEOUT:
+            return headless_failed("timeout")
+        if result == HEADLESS_OVERSIZE:
+            return headless_failed("invalid_answer")
+        verdict = judge_headless(*result)
+        if verdict is not None:
+            return verdict
+        # The RPC is not registered yet, as in the first call after a server start: ask again for a short while.
+        if time.monotonic() + HEADLESS_RETRY_INTERVAL - started > HEADLESS_RETRY_SECONDS:
+            return headless_failed("plugin_unavailable")
+        time.sleep(HEADLESS_RETRY_INTERVAL)
+
+
 def main(argv):
     if len(argv) == 1:
         path, raw = "select", argv[0]
@@ -175,13 +298,15 @@ def main(argv):
     if request is None:
         return refuse("invalid_request", 2)
     session = os.environ.get("OPENCODE_SESSION_ID", "")
-    if not session:
+    if not session and path not in HEADLESS_PATHS:
         return refuse("no_session", 2)
     try:
         body = json.dumps({"session_id": session, "request": request}, separators=(",", ":"), ensure_ascii=False,
                           allow_nan=False).encode()
     except ValueError:  # a number too large for a float, such as 1e999, parses as infinity
         return refuse("invalid_request", 2)
+    if not session:
+        return emit(*headless(path, request))
     refused_session = False
     for port, token, _ in candidates():
         result = forward(path, body, port, token, timeout)
@@ -194,7 +319,9 @@ def main(argv):
         if verdict is not None:
             return emit(*verdict)
     # An instance that answered foreign_session saw the session and refused it; say so rather than no_endpoint.
-    return refuse("foreign_session", 2) if refused_session else refuse("no_endpoint", 1)
+    if refused_session:
+        return refuse("foreign_session", 2)
+    return emit(*headless(path, request)) if path in HEADLESS_PATHS else refuse("no_endpoint", 1)
 
 
 if __name__ == "__main__":
