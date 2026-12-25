@@ -18,7 +18,8 @@ class LocalSource:
         from runtime.accounts import opencode_account
         families = tuple(name for name in opencode_account.FAMILIES
                          if any(opencode_account.family(route) == name for route in routes))
-        opencode_account.refresh(self.settings_path, families=families, usage=True)  # a pick: the one reader caller
+        # A pick: the only caller that lets Google read its allowance.
+        opencode_account.refresh(self.settings_path, families=families, usage=True)
 
     def billing(self, route, now):
         from runtime.accounts import opencode_account

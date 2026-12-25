@@ -640,6 +640,18 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertEqual(self.stored(state), tombstone)
         self.assertEqual(self.status(state, NOW + 60), (None, None))
 
+    def test_an_exhausted_reading_newer_than_a_release_starts_a_new_pause(self):
+        state = self.store()
+        self.reading(state, NOW)
+        tombstone = self.release(state, NOW + 60)
+        self.assertIs(tombstone['cleared'], True)
+        self.assertEqual(self.status(state, NOW + 60), (None, None))
+        saved = self.reading(state, NOW + 120, reset_at=NOW + 2 * DAY, number=7)
+        self.assertEqual((saved['kind'], saved['source'], saved['marked_at'], saved['until']),
+                         ('quota', 'reading', NOW + 120, NOW + 2 * DAY))
+        self.assertEqual(self.stored(state), saved)
+        self.assertEqual(self.status(state, NOW + 120), ('quota', 2 * DAY - 120))
+
     def test_reading_leaves_ineligible_alone(self):
         state = self.store()
         saved = self.mark(state, NOW, kind='ineligible')

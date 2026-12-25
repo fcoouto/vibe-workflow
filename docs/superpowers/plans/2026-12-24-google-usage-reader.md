@@ -239,4 +239,6 @@ Order: Task 1, then 2, 3, 4 and 5. Each task starts from the previous task's rev
 ## Follow-ups (not in this plan)
 
 - Split `tests/runtime/test_readers.py` (3,908 lines; target 1,000).
+- Split `runtime/accounts/opencode_account.py` (902 lines; target 600).
+- `runtime/https_reader.py` imports two validators from `accounts.continuity` and `selection.routing`; accepted for now.
 - If Google retires the endpoint after 9 January 2027, remove the Google reader (spec, "Removal").

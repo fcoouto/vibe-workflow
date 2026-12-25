@@ -1092,6 +1092,10 @@ account-wide allowance, with no effect on Antigravity. So `agy` is not read for
   asked for, never from a limit event and never on a timer. The token comes from the
   credential rows that proof already read, goes only to a disposable child's stdin, and is
   never refreshed or stored. A token with 60 seconds or less left is not sent.
+- The read's `User-Agent` names the version of the `opencode` CLI Smart Router calls (the first on `PATH`), which
+  may differ from the desktop app's version.
+- After a proof that a limit event asked for, the first reading can be up to 15 minutes away: that proof stays
+  fresh for 900 seconds, and only a pick that needs a new proof reads.
 - A reading at 0% pauses `google-ai-plan` until `resetTime`; a reading with allowance left
   becomes the `monthly` ranking meter and releases only a pause a reading started. The
   reading and its pause are dropped when the account changed during the read.
