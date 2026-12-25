@@ -61,8 +61,9 @@ def opencode_version(command, environ, deadline, state_dir):
             cached = storage._read(store)
         except (OSError, ValueError):
             cached = {}
-        if cached == dict(key, version=1, opencode=_version(cached.get('opencode'))):
-            return cached['opencode']
+        known = _version(cached.get('opencode'))
+        if known is not None and cached == dict(key, version=1, opencode=known):
+            return known
         raw = opencode_cli._read_command([*command, '--version'], env, deadline)
         match = VERSION_OUTPUT.fullmatch(raw.decode('ascii'))
         version = _version(match[1]) if match else None

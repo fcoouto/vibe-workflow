@@ -159,6 +159,7 @@ class ReadTest(Harness):
 
     def test_expired_or_missing_token_skips_without_backoff(self):
         cases = dict(expired=rows(expires=NOW * 1000 - 1), expires_now=rows(expires=NOW * 1000),
+                     near_expiry=rows(expires=NOW * 1000 + 60000),  # could expire during the read
                      missing=rows(access=ABSENT), empty=rows(access=""), spaced=rows(access="ya29.A B"),
                      not_ascii=rows(access="ya29.\u00e9"), not_text=rows(access=7),
                      no_expiry=rows(expires=ABSENT), seconds_text=rows(expires=str((NOW + DAY) * 1000)),
@@ -170,7 +171,30 @@ class ReadTest(Harness):
                 request.assert_not_called()
                 asked.assert_not_called()
                 self.assertFalse(self.attempts.exists())
-        self.assertEqual(opencode_credentials.google_token(rows(expires=NOW * 1000 + 1), KEY, NOW * 1000), TOKEN)
+        self.assertIsNone(opencode_credentials.google_token(rows(expires=NOW * 1000 + 60000), KEY, NOW * 1000))
+        self.assertEqual(opencode_credentials.google_token(rows(expires=NOW * 1000 + 60001), KEY, NOW * 1000), TOKEN)
+
+    def test_an_oversized_token_reads_nothing(self):
+        with mock.patch.dict(os.environ, {"VCW_TEST_HOME": ""}), \
+                mock.patch.object(google_usage, "opencode_version", return_value="2.6.7"), \
+                mock.patch.object(https_reader.subprocess, "Popen") as start, \
+                mock.patch("http.client.HTTPSConnection") as connect:
+            found = google_usage.read_after_proof(
+                self.settings, rows(access="A" * 4097), KEY, command=["/apps/opencode"], environ=ENVIRON,
+                deadline=time.monotonic() + 30)
+        self.assertIsNone(found)
+        start.assert_not_called()
+        connect.assert_not_called()
+
+    def test_an_invalid_attempts_file_is_no_reading(self):
+        self.state.mkdir(mode=0o700)
+        self.attempts.write_text("not json")
+        self.attempts.chmod(0o600)
+        found, request, asked = self.read(return_value=dict(LEFT))  # returns: nothing is raised
+        self.assertIsNone(found)
+        request.assert_not_called()
+        asked.assert_not_called()
+        self.assertEqual(self.attempts.read_text(), "not json")
 
     def test_token_for_another_key_is_not_used(self):
         found, request, _ = self.read(key="c" * 32, return_value=dict(LEFT))
@@ -288,6 +312,17 @@ class VersionTest(Harness):
         (self.state / google_usage.VERSION_FILE).write_text(json.dumps(cached))
         self.assertEqual(self.version(), "2.6.7")  # a cached value that is not a plain version is asked again
         self.assertEqual(len(self.runs()), 2)
+
+    def test_a_cached_entry_without_a_version_is_asked_again(self):
+        self.assertEqual(self.version(), "2.6.7")
+        store = self.state / google_usage.VERSION_FILE
+        for bad in (None, 267, "2.6", ""):
+            with self.subTest(bad=bad):
+                before = len(self.runs())
+                store.write_text(json.dumps(dict(json.loads(store.read_text()), opencode=bad)))
+                self.assertEqual(self.version(), "2.6.7")  # never answered from the bad entry
+                self.assertEqual(len(self.runs()), before + 1)
+                self.assertEqual(json.loads(store.read_text())["opencode"], "2.6.7")
 
 
 class StoreTest(Harness):
