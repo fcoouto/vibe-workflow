@@ -164,10 +164,12 @@ def stored(previous, key, generation, reading):
 
 def apply_pause(state_dir, binding, reading, *, verify=None):
     """An exhausted reading starts or lengthens the pause until Google's reset; any other releases a pause that a
-    reading started. `limit` raises `ValueError` for a malformed binding or a reading from the future."""
-    evidence = dict(binding=binding, observed_at_ms=reading['started'] * 1000, event_id=secrets.token_hex(16),
-                    verify=verify)
+    reading started. `limit` raises `ValueError` for a malformed binding or a reading from the future.
+    An exhausted reading is stamped at the end of the read's last second, so a live 200 from before the reply cannot
+    clear it; a release is stamped at the read's start, so it ends only a pause older than the whole read."""
+    evidence = dict(binding=binding, event_id=secrets.token_hex(16), verify=verify)
     if reading['remaining'] == 0:
-        limit.from_reading(state_dir, None, reset_at=reading['reset_at'], **evidence)
+        limit.from_reading(state_dir, None, reset_at=reading['reset_at'],
+                           observed_at_ms=reading['received'] * 1000 + 999, **evidence)
     else:
-        limit.release_reading(state_dir, None, **evidence)
+        limit.release_reading(state_dir, None, observed_at_ms=reading['started'] * 1000, **evidence)

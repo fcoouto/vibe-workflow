@@ -13,6 +13,7 @@ from runtime.selection import routing
 
 ReadError = processes.ReadError
 TOKEN_MARGIN_MS = 60000  # a token that could expire during the read is not sent: a 401 would back off for a day
+MAX_TOKEN = 4096  # mirrors `plans.google.usage.MAX_SECRET` (importing it here would be a cycle); a test pins them equal
 
 
 def digest(*parts):
@@ -67,13 +68,13 @@ def google(rows):
 
 def google_token(rows, key, now_ms):
     """The active `google-ai-plan` access token, for the usage reader alone: only while the row still proves the
-    account `key` and the token has more than `TOKEN_MARGIN_MS` left (`expires` is epoch milliseconds), else None.
-    Raises what `google` does."""
+    account `key`, the token is at most `MAX_TOKEN` long and it has more than `TOKEN_MARGIN_MS` left (`expires` is
+    epoch milliseconds), else None. Raises what `google` does."""
     if google(rows) != key:
         return None
     value = selected(rows, 'google-ai-plan')['value']
     access, expires = value.get('access'), value.get('expires')
-    if type(access) is not str or not access or not access.isascii() or not access.isprintable() \
+    if type(access) is not str or not 0 < len(access) <= MAX_TOKEN or not access.isascii() or not access.isprintable() \
             or any(c.isspace() for c in access) or type(expires) is not int or expires <= now_ms + TOKEN_MARGIN_MS:
         return None
     return access

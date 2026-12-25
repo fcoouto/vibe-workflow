@@ -40,11 +40,12 @@ def fetch(host, path, headers, timeout, *, max_body, refused):
 
 
 def serve(fetch_one, timeout, *, max_secret):
-    """The child's whole job: the secret comes from stdin and only the body leaves."""
-    raw = sys.stdin.buffer.read(max_secret + 1)
-    if len(raw) > max_secret:
-        return 0  # A truncated secret is never sent.
-    secret = raw.decode('ascii')
+    """The child's whole job: the secret comes from stdin and only the body leaves. The parent ends the secret with
+    one newline, so an empty, cut-short or oversized write (a parent that died mid-write) is never sent."""
+    raw = sys.stdin.buffer.read(max_secret + 2)
+    if not 1 < len(raw) <= max_secret + 1 or raw.find(b'\n') != len(raw) - 1:
+        return 0
+    secret = raw[:-1].decode('ascii')
     try:
         body = fetch_one(secret, timeout)
     except processes.ReadError:
@@ -80,7 +81,7 @@ def request(secret, deadline, *, env, module, args=(), max_secret, max_body, can
                                str(Path(__file__).resolve().parents[1]), module, str(left), *args],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               env=env, cwd='/') as worker:
-            data = secret.encode('ascii')
+            data = secret.encode('ascii') + b'\n'  # the terminator proves to the child that the write was whole
             try:
                 while not cancelled() and (left := deadline - time.monotonic()) > 0:
                     try:

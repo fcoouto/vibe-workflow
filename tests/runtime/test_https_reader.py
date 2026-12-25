@@ -39,6 +39,17 @@ class RequestTest(unittest.TestCase):
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_the_secret_is_written_with_one_terminator(self):
+        with mock.patch.dict(os.environ, {"VCW_TEST_HOME": ""}), \
+                mock.patch.object(https_reader.subprocess, "Popen") as start:
+            worker = start.return_value.__enter__.return_value
+            worker.communicate.return_value = b'{"ok": 1}', None
+            worker.returncode = 0
+            self.assertEqual(https_reader.request("SECRET", time.monotonic() + 30, env={}, module=STUB,
+                                                  max_secret=8, max_body=1024), {"ok": 1})
+        worker.communicate.assert_called_once()
+        self.assertEqual(worker.communicate.call_args.args[0], b"SECRET\n")
+
     def test_secret_over_the_cap_is_never_sent(self):
         with mock.patch.object(https_reader.subprocess, "Popen") as start:
             self.assertIsNone(self.request("S" * 257, max_secret=256))
@@ -72,15 +83,20 @@ class ServeTest(unittest.TestCase):
             code = https_reader.serve(fetch_one, 5.0, max_secret=8)
         return code, fetch_one, out.getvalue()
 
-    def test_serve_passes_a_secret_at_the_cap(self):
-        code, fetch_one, written = self.serve(b"S" * 8)
+    def test_serve_passes_a_terminated_secret_at_the_cap(self):
+        code, fetch_one, written = self.serve(b"S" * 8 + b"\n")
         self.assertEqual((code, written), (0, b"BODY"))
         fetch_one.assert_called_once_with("S" * 8, 5.0)
 
-    def test_serve_never_sends_a_truncated_secret(self):
-        code, fetch_one, written = self.serve(b"S" * 9)
-        self.assertEqual((code, written), (0, b""))
-        fetch_one.assert_not_called()
+    def test_serve_fetches_nothing_without_one_whole_terminated_secret(self):
+        cases = dict(empty=b"", only_the_terminator=b"\n", no_terminator=b"S" * 8,  # a parent that died mid-write
+                     cut_short=b"SSS", over_the_cap=b"S" * 9 + b"\n", far_over_the_cap=b"S" * 64 + b"\n",
+                     two_terminators=b"SSS\n\n", terminator_inside=b"SS\nS\n")
+        for name, sent in cases.items():
+            with self.subTest(name):
+                code, fetch_one, written = self.serve(sent)
+                self.assertEqual((code, written), (0, b""))
+                fetch_one.assert_not_called()
 
 
 class FetchTest(unittest.TestCase):
@@ -145,6 +161,21 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(len(accounts), https_reader.MAX_ACCOUNTS)
                 self.assertIs(overflow, sticky)
                 self.assertIs(accounts["%032x" % https_reader.MAX_ACCOUNTS]["refused"], sticky)
+
+    def test_a_deeply_nested_attempts_file_is_an_invalid_store(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder).resolve() / "attempts.json"
+            store.parent.chmod(0o700)
+            store.write_text('{"version": 1, "accounts": ' + "[" * 400000 + "]" * 400000 + "}")
+            store.chmod(0o600)
+            for read in (lambda: https_reader.attempts(store), lambda: https_reader.refused(store, "a" * 32)):
+                with self.assertRaises(ValueError) as caught:  # never a RecursionError
+                    read()
+                self.assertEqual(str(caught.exception), "observation_store_invalid")
+            with self.assertRaises(ValueError), \
+                    https_reader.guard(store, ".attempts.lock", "a" * 32, time.monotonic() + 10,
+                                       cancelled=lambda: False, spacing=60):
+                self.fail("a store that cannot be decoded reserves nothing")
 
     def test_an_expired_reservation_names_no_plan(self):
         with tempfile.TemporaryDirectory() as folder:

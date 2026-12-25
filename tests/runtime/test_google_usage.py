@@ -136,12 +136,12 @@ class ReadTest(Harness):
         self.assertNotIn(TOKEN, " ".join(argv))
         self.assertNotIn(TOKEN, " ".join(options["env"].values()))
         worker.communicate.assert_called_once()
-        self.assertEqual(worker.communicate.call_args.args[0], TOKEN.encode())
+        self.assertEqual(worker.communicate.call_args.args[0], TOKEN.encode() + b"\n")
 
     def test_child_sends_the_fixed_headers(self):
         def child(status, body=b""):
             out = io.BytesIO()
-            with mock.patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(TOKEN.encode()))), \
+            with mock.patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(TOKEN.encode() + b"\n"))), \
                     mock.patch.object(sys, "stdout", SimpleNamespace(buffer=out)), \
                     mock.patch("http.client.HTTPSConnection") as connect:
                 reply = connect.return_value.getresponse.return_value.__enter__.return_value
@@ -191,6 +191,11 @@ class ReadTest(Harness):
         self.assertIsNone(found)
         start.assert_not_called()
         connect.assert_not_called()
+        self.assertFalse(self.attempts.exists())  # a clean skip: no attempt, so no backoff
+        at_the_cap = "A" * google_usage.MAX_SECRET
+        self.assertEqual(opencode_credentials.MAX_TOKEN, google_usage.MAX_SECRET)
+        self.assertEqual(opencode_credentials.google_token(rows(access=at_the_cap), KEY, NOW * 1000), at_the_cap)
+        self.assertIsNone(opencode_credentials.google_token(rows(access=at_the_cap + "A"), KEY, NOW * 1000))
 
     def test_an_invalid_attempts_file_is_no_reading(self):
         self.state.mkdir(mode=0o700)
@@ -362,6 +367,32 @@ class StoreTest(Harness):
         google_usage.apply_pause(self.state, BINDING, reading(60, 40))
         self.assertEqual(google_limit.status(self.state, NOW + 60, binding=BINDING), (None, None))
 
+    def test_an_exhausted_reading_is_stamped_at_the_end_of_its_last_second(self):
+        received = NOW + 3
+        self.clock.return_value = received
+        google_usage.apply_pause(self.state, BINDING, dict(remaining=0, reset_at=RESET, started=NOW, received=received))
+        saved = json.loads((self.state / google_limit.FILE).read_text())
+        self.assertEqual((saved["observed_at_ms"], saved["marked_at"], saved["until"]),
+                         (received * 1000 + 999, received, RESET))
+
+        def clear(observed_at_ms, number):
+            return google_limit.clear(self.state, received + 1, observed_at_ms=observed_at_ms,
+                                      event_id="%032x" % number, binding=BINDING)
+
+        # A live 200 from any moment of the read, even its last second, is not newer than the reading.
+        for observed_at_ms in (NOW * 1000, received * 1000, received * 1000 + 500, received * 1000 + 999):
+            self.assertIsNone(clear(observed_at_ms, 1))
+        self.assertEqual(google_limit.status(self.state, received + 1, binding=BINDING), ("quota", RESET - received - 1))
+        self.assertIs(clear(received * 1000 + 1000, 2)["cleared"], True)
+        self.assertEqual(google_limit.status(self.state, received + 1, binding=BINDING), (None, None))
+
+    def test_a_reading_with_allowance_left_is_stamped_at_its_start(self):
+        self.clock.return_value = NOW + 60
+        with mock.patch.object(google_limit, "release_reading") as release:
+            google_usage.apply_pause(self.state, BINDING,
+                                     dict(remaining=40, reset_at=RESET, started=NOW + 57, received=NOW + 60))
+        self.assertEqual(release.call_args.kwargs["observed_at_ms"], (NOW + 57) * 1000)
+
 
 class WiringTest(Harness):
     """The reader inside `opencode_account.refresh`: a fake `opencode` answers the credential read, and the HTTPS
@@ -491,7 +522,7 @@ class WiringTest(Harness):
         for name, outcome in failures.items():
             with self.subTest(name):
                 self.state = state / name  # a fresh store, so no earlier failure's backoff skips this read
-                self.settings, self.attempts = self.state / "settings.json", self.state / name / google_usage.ATTEMPTS
+                self.settings = self.state / "settings.json"
                 result, request = self.proof(**outcome)
                 self.assertEqual(result, dict(state="stored", reason=None, families=dict(google=None)))
                 request.assert_called_once()

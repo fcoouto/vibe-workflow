@@ -898,7 +898,7 @@ class ReaderTest(unittest.TestCase):
         argv, options = start.call_args.args[0], start.call_args.kwargs
         self.assertNotIn("SYNTHETIC-KEY", " ".join(argv))
         self.assertNotIn("SYNTHETIC-KEY", options["env"].values())
-        self.assertEqual(worker.communicate.call_args_list[0].args[0], b"SYNTHETIC-KEY")
+        self.assertEqual(worker.communicate.call_args_list[0].args[0], b"SYNTHETIC-KEY\n")
         worker.kill.assert_called_once()
         worker.wait.assert_called_once()
 
@@ -906,7 +906,7 @@ class ReaderTest(unittest.TestCase):
         created = self.root / "go-child.pid"
         spawn = subprocess.Popen
         harness = ("import os, sys, time; from pathlib import Path; "
-                   "assert sys.stdin.buffer.read() == b'SYNTHETIC-KEY'; "
+                   "assert sys.stdin.buffer.read() == b'SYNTHETIC-KEY\\n'; "
                    "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(20)")
 
         def fake_child(argv, **kwargs):
