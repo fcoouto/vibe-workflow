@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
 import { readFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import plugin from "../../index.js"
+
+// Setup installs the launcher into its state folder, so the tests never use the real account's.
+const state = mkdtempSync(join(tmpdir(), "skill-state-"))
 
 const root = new URL("../../skills/vibe-pull-requests/", import.meta.url)
 const read = (name) => readFile(new URL(name, root), "utf8")
@@ -11,7 +17,7 @@ const FLAG_D = /(?<![\w-])-D\b/
 async function registered() {
   const skills = []
   await plugin.setup({
-    location: { directory: process.cwd() }, options: {},
+    location: { directory: process.cwd() }, options: { state_dir: state },
     tool: { transform: async (apply) => apply({ add: () => {} }) },
     skill: { transform: async (apply) => apply({ add: (entry) => skills.push(entry) }) },
     session: { hook: async () => {} },

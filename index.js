@@ -553,9 +553,11 @@ export default {
           && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
           && text(m.id) && !m.id.includes("#")
           && accepts(m.providerID, m.id))
-        // Subscription models first, so the cap never cuts them for a long aggregator list.
-        const ordered = accepts === routable ? kept
-          : [...kept.filter((m) => routable(m.providerID, m.id)), ...kept.filter((m) => !routable(m.providerID, m.id))]
+        // The headless call lists every tier: subscription first, then api, then aggregator, so the cap never cuts an
+        // earlier tier for a long later one. A model in two tiers sorts with the first; the sort is stable.
+        const tiers = [routable, headlessRoutable.api, headlessRoutable.aggregator]
+        const rank = (m) => { const at = tiers.findIndex((tier) => tier(m.providerID, m.id)); return at === -1 ? tiers.length : at }
+        const ordered = accepts === routable ? kept : [...kept].sort((a, b) => rank(a) - rank(b))
         return ordered.slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
@@ -1094,7 +1096,7 @@ export default {
     }
     // The headless RPC: picks of its own, no session needed. A host without rpc.register skips it.
     const headless = await registerHeadlessRpc(ctx, { stateDir: state, schemas: endpointSchemas, routable: headlessRoutable,
-      ttlMs: PICK_TTL_MS, picks: createHeadlessPicks({ store, enqueue, ttlMs: PICK_TTL_MS, parse: pickFromRecord }),
+      picks: createHeadlessPicks({ store, enqueue, ttlMs: PICK_TTL_MS, parse: pickFromRecord }),
       models,
       run: (request, { signal, flags }) => runRouter(request, { directory, stateDir: state, signal, operation: "select", flags }),
       finish: (answer, fields) => boundedAnswer({ ...withModelRef(answer), ...fields }),

@@ -9,7 +9,6 @@ export const HEADLESS_DEADLINE_MS = 20000
 // The runner's request limit, as in index.js.
 const MAX_BYTES = 65536
 const BUCKET = "headless"
-const DEFAULT_TTL_MS = 48 * 3600 * 1000
 
 const SESSION_ID = { type: "string", pattern: "^ses[A-Za-z0-9_]{1,253}$" }
 const OUTPUT = { type: "object", properties: { answer: { type: "string" } }, required: ["answer"],
@@ -132,12 +131,15 @@ export async function registerHeadlessRpc(ctx, deps) {
     if (rest.state === "selected") {
       const pickID = randomBytes(8).toString("hex")
       const session = await confirmed(sessionID)
+      // A clear queued while this select ran forgets what it would store: the gate has read as off.
       if (signal.aborted) return reply(TIMEOUT)
+      if (clearing.size) return reply(DISABLED)
       const refs = deps.pickRefs(rest)
       const sized = deps.SIZE_GROUPS.includes(rest.size_group)
       try { await deps.picks.put(pickID, { v: 1, s: hashOf(session ?? BUCKET), t: Date.now(), work_kind: own.work_kind,
         size_group: sized ? rest.size_group : null, rateable: sized && rest.below_level !== true && refs.size > 0,
         refs: [...refs] }) } catch {}
+      if (clearing.size) return reply(DISABLED)
       fields = { pick_id: pickID }
     }
     return text(await deps.finish(rest, fields))
@@ -154,7 +156,7 @@ export async function registerHeadlessRpc(ctx, deps) {
     // A clear queued during the lookup forgets this pick.
     if (clearing.size || signal.aborted) return unknown()
     if (!pick || (pick.s !== hashOf(BUCKET) && pick.s !== (session === null ? null : hashOf(session)))) return unknown()
-    if (Date.now() - pick.t > (deps.ttlMs ?? DEFAULT_TTL_MS)) return reply(ignored("expired"))
+    // An expired pick never gets here: the store reads it as missing, so it answers unknown_pick above.
     if (!pick.rateable) return reply(ignored("not_rateable"))
     const ref = typeof request.model_ref === "string" ? pick.refs.get(request.model_ref.split("#")[0]) : undefined
     if (!ref) return reply({ state: "refused", reason: "not_offered" })

@@ -4564,7 +4564,8 @@ test("setup registers the headless RPC when the host has rpc.register, and loads
     assert.deepEqual(Object.keys(registered[0].definition.methods), ["select", "rate"])
     assert.deepEqual(Object.keys(registered[0].handlers), ["select", "rate"])
     assert.equal(registered[0].definition.methods.select.input.properties.request.properties.work_kind.type, "string")
-    assert.deepEqual(Object.keys(f.h.tools).length, 0)
+    assert.deepEqual([...f.h.tools.keys()], ["subagent", "smart_router_select", "smart_router_feedback",
+      "vibe_workflow_onboard", "vibe_council_roster"])
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
   const bare = await fixture(HEADLESS_PICK, listed(info()))
   try {
@@ -4607,5 +4608,34 @@ test("a headless select runs the runner with --headless over routable models onl
     assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: `pick/${answer.pick_id}`,
       model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
     { state: "ignored", reason: "unknown_pick" })
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a headless select lists api models before a long aggregator list reaches the 512 cap", async () => {
+  const registered = []
+  const aggregator = Array.from({ length: 600 }, (_, index) =>
+    info({ id: `vendor/m-${index}`, modelID: `vendor/m-${index}`, providerID: "openrouter" }))
+  const apiModel = info({ id: "claude-api-x", modelID: "claude-api-x", providerID: "anthropic" })
+  const script = `import json, sys
+request = json.load(sys.stdin)
+common = {"admission": False, "reservation": False, "spend_permit": False, "argv": sys.argv[1:],
+    "providers": [entry["provider"] for entry in request["models"]]}
+if "api" in sys.argv:
+    print(json.dumps({"state": "selected", "route": {"provider": "anthropic", "model": "claude-api-x", "effort": "high",
+        "catalog_id": {"key": "claude-api-x", "creator": "anthropic", "family": "claude"}}, "alternatives": [],
+        "size_group": "short", **common}))
+else:
+    print(json.dumps({"state": "no_selection", "reason": "no_eligible_route", "route": None, "paid_eligible": True, **common}))
+`
+  const f = await fixture(script, listed(...aggregator, info(), apiModel),
+    { storage: memoryStorage(), rpc: { register: async (definition, handlers) => { registered.push(handlers) } } })
+  try {
+    const gate = join(f.root, "state", "headless.json")
+    await writeFile(gate, JSON.stringify({ v: 1, enabled: true, paid_tiers: true }))
+    await chmod(gate, 0o600)
+    const answer = JSON.parse((await registered[0].select({ request: { v: 2, work_kind: "implementation", task } },
+      { signal: new AbortController().signal })).answer)
+    assert.deepEqual(answer.argv.slice(-3), ["--headless", "--metered", "api"])
+    assert.ok(answer.providers.includes("anthropic"), "the api model was cut by the cap")
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })

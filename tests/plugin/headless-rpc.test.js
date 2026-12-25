@@ -39,7 +39,7 @@ function memoryStore() {
 }
 
 async function fixture(t, { gate = { v: 1, enabled: true, paid_tiers: false }, list = MODELS, answers = [],
-  run, deadlineMs, sessions = [], feedback, ttlMs = 1000 * 3600 } = {}) {
+  run, deadlineMs, sessions = [], feedback, ttlMs = 1000 * 3600, now } = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), "headless-rpc-"))
   t.after(() => rm(stateDir, { recursive: true, force: true }))
   if (gate) {
@@ -48,7 +48,7 @@ async function fixture(t, { gate = { v: 1, enabled: true, paid_tiers: false }, l
   }
   const store = memoryStore()
   const enqueue = (action) => Promise.resolve().then(() => action({ cancelled: false })).then(() => true, () => false)
-  const real = createHeadlessPicks({ store, enqueue, ttlMs, parse })
+  const real = createHeadlessPicks({ store, enqueue, ttlMs, parse, ...(now && { now }) })
   const log = { runs: [], models: [], clears: 0, puts: 0, cards: [] }
   const picks = { put: (id, record) => { log.puts += 1; return real.put(id, record) }, get: (id) => real.get(id),
     clear: () => { log.clears += 1; return real.clear() } }
@@ -57,7 +57,7 @@ async function fixture(t, { gate = { v: 1, enabled: true, paid_tiers: false }, l
   let captured
   const ctx = { rpc: { register: async (def, handlers) => { captured = { def, handlers } } } }
   const deps = {
-    stateDir, picks, routable, deadlineMs, ttlMs,
+    stateDir, picks, routable, deadlineMs,
     models: async (options) => { log.models.push(options); return list },
     run: run ?? (async (body, options) => { log.runs.push({ body, flags: options.flags }); return queue.shift() ?? none() }),
     finish: (answer, fields) => JSON.stringify({ ...answer, ...fields }),
@@ -284,13 +284,52 @@ test("rate round trip calls feedback once with the right card and a null rater",
     rater_model: null, work_kind: "implementation", size_group: "short", rating: 5, session: HEADLESS, comment: "ok" })
 })
 
-test("rate refuses not_offered and ignores not_rateable and unconfirmed expiry", async (t) => {
+test("rate refuses not_offered and ignores not_rateable", async (t) => {
   const f = await fixture(t, { answers: [selected(), selected("openai", "gpt-x", { below_level: true })] })
   const one = await select(f)
   const two = await select(f)
   assert.deepEqual(await rate(f, one.pick_id, {}, "openai/other"), { state: "refused", reason: "not_offered" })
   assert.deepEqual(await rate(f, two.pick_id), { state: "ignored", reason: "not_rateable" })
   assert.equal(f.log.cards.length, 0)
+})
+
+test("a pick rated past its TTL is unknown_pick and feedback is never called", async (t) => {
+  let skew = 0
+  const f = await fixture(t, { answers: [selected()], ttlMs: 1000, now: () => Date.now() + skew })
+  const { pick_id } = await select(f)
+  assert.equal((await f.deps.picks.get(pick_id)).s, HEADLESS)
+  skew = 5000
+  assert.deepEqual(await rate(f, pick_id), { state: "ignored", reason: "unknown_pick" })
+  assert.equal(f.log.cards.length, 0)
+})
+
+test("a clear that becomes pending during a select stores nothing and answers headless_disabled", async (t) => {
+  let f
+  const gatePath = () => join(f.stateDir, "headless.json")
+  f = await fixture(t, { run: async () => {
+    // Another call observes the gate off while this select runs; its clear stays queued.
+    f.deps.picks.clear = () => new Promise(() => {})
+    await writeFile(gatePath(), JSON.stringify({ v: 1, enabled: false, paid_tiers: false }))
+    await chmod(gatePath(), 0o600)
+    await rate(f, "0000000000000000")
+    return selected()
+  } })
+  assert.deepEqual(await select(f), { state: "no_selection", reason: "headless_disabled" })
+  assert.equal(f.log.puts, 0)
+})
+
+test("a clear that becomes pending while the pick is stored answers headless_disabled", async (t) => {
+  let f
+  f = await fixture(t, { answers: [selected()] })
+  const put = f.deps.picks.put
+  f.deps.picks.put = async (id, record) => {
+    f.deps.picks.clear = () => new Promise(() => {})
+    await writeFile(join(f.stateDir, "headless.json"), JSON.stringify({ v: 1, enabled: false, paid_tiers: false }))
+    await chmod(join(f.stateDir, "headless.json"), 0o600)
+    await rate(f, "0000000000000000")
+    return put(id, record)
+  }
+  assert.deepEqual(await select(f), { state: "no_selection", reason: "headless_disabled" })
 })
 
 test("a headless-bucket pick rated with a confirmed session is accepted under that session's hash", async (t) => {
