@@ -32,7 +32,9 @@ def request(key, deadline, *, env, cancelled=lambda: False):
     try:
         return https_reader.request(key, deadline, env=env, module=__name__, max_secret=routing.MAX_ID,
                                     max_body=MAX_BODY, cancelled=cancelled)
-    except processes.ReadError:  # The only one it raises is the child's refusal.
+    except processes.ReadError as error:
+        if str(error) != 'refused':
+            raise
         raise processes.ReadError('opencode_go_unsupported') from None
 
 

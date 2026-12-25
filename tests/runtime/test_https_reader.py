@@ -1,14 +1,17 @@
 """The shared stdin-secret HTTPS reader and its per-account attempt guard."""
+import io
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from runtime import https_reader, processes
+from runtime.plans.go import usage as go_usage
 
 ROOT = Path(__file__).resolve().parents[2]
 STUB = "tests.runtime.https_child_stub"
@@ -46,6 +49,39 @@ class RequestTest(unittest.TestCase):
             self.request("R")
         self.assertEqual(str(caught.exception), "refused")
 
+    def test_go_relabels_only_the_refused_exit(self):
+        with mock.patch.dict(os.environ, {"VCW_TEST_HOME": ""}), \
+                mock.patch.object(https_reader.subprocess, "Popen") as start:
+            worker = start.return_value.__enter__.return_value
+            worker.communicate.return_value = b"", None
+            worker.returncode = https_reader.REFUSED
+            with self.assertRaises(processes.ReadError) as caught:
+                go_usage.request("SYNTHETIC-KEY", time.monotonic() + 10, env={})
+        self.assertEqual(str(caught.exception), "opencode_go_unsupported")
+        with mock.patch.object(https_reader, "request", side_effect=processes.ReadError("other")), \
+                self.assertRaises(processes.ReadError) as caught:
+            go_usage.request("SYNTHETIC-KEY", time.monotonic() + 10, env={})
+        self.assertEqual(str(caught.exception), "other")
+
+
+class ServeTest(unittest.TestCase):
+    def serve(self, sent):
+        fetch_one, out = mock.Mock(return_value=b"BODY"), io.BytesIO()
+        with mock.patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(sent))), \
+                mock.patch.object(sys, "stdout", SimpleNamespace(buffer=out)):
+            code = https_reader.serve(fetch_one, 5.0, max_secret=8)
+        return code, fetch_one, out.getvalue()
+
+    def test_serve_passes_a_secret_at_the_cap(self):
+        code, fetch_one, written = self.serve(b"S" * 8)
+        self.assertEqual((code, written), (0, b"BODY"))
+        fetch_one.assert_called_once_with("S" * 8, 5.0)
+
+    def test_serve_never_sends_a_truncated_secret(self):
+        code, fetch_one, written = self.serve(b"S" * 9)
+        self.assertEqual((code, written), (0, b""))
+        fetch_one.assert_not_called()
+
 
 class FetchTest(unittest.TestCase):
     def test_fetch_maps_listed_statuses_to_refused(self):
@@ -79,13 +115,47 @@ class GuardTest(unittest.TestCase):
             with guard(0) as reserve, reserve() as (_, refuse):
                 refuse()
             self.assertIs(https_reader.refused(store, key), True)
-            with guard(301) as reserve:
-                self.assertIsNone(reserve)
+            for after in (301, 86399):
+                with guard(after) as reserve:
+                    self.assertIsNone(reserve)
             with guard(86401) as reserve, reserve():
                 pass  # A plain failure: neither finished nor refused.
             self.assertIs(https_reader.refused(store, key), False)
             with guard(86401 + 301) as reserve:
                 self.assertIsNotNone(reserve)
+
+    def test_evicting_a_refusal_sets_overflow_only_when_refusal_is_sticky(self):
+        for sticky in (False, True):
+            with self.subTest(sticky=sticky), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch("time.time") as clock:
+                store = Path(folder).resolve() / "state" / "attempts.json"
+
+                def guard(number, after):
+                    clock.return_value = NOW + after
+                    return https_reader.guard(store, ".attempts.lock", "%032x" % number, time.monotonic() + 10,
+                                              cancelled=lambda: False, spacing=60, refused_backoff=86400,
+                                              sticky_refusal=sticky)
+
+                for number in range(https_reader.MAX_ACCOUNTS):
+                    with guard(number, 0) as reserve, reserve() as (_, refuse):
+                        refuse()
+                with guard(https_reader.MAX_ACCOUNTS, 86401) as reserve, reserve():
+                    pass  # A ninth account evicts one expired refusal.
+                accounts, overflow = https_reader.attempts(store)
+                self.assertEqual(len(accounts), https_reader.MAX_ACCOUNTS)
+                self.assertIs(overflow, sticky)
+                self.assertIs(accounts["%032x" % https_reader.MAX_ACCOUNTS]["refused"], sticky)
+
+    def test_an_expired_reservation_names_no_plan(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, state = Path(folder).resolve() / "state" / "attempts.json", {"cancelled": False}
+            with https_reader.guard(store, ".attempts.lock", "a" * 32, time.monotonic() + 10,
+                                    cancelled=lambda: state["cancelled"], spacing=60) as reserve:
+                state["cancelled"] = True
+                with self.assertRaises(ValueError) as caught, reserve():
+                    pass
+            self.assertEqual(str(caught.exception), "usage_read_expired")
+            self.assertFalse(store.exists())
 
 
 if __name__ == "__main__":

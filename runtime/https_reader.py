@@ -41,7 +41,10 @@ def fetch(host, path, headers, timeout, *, max_body, refused):
 
 def serve(fetch_one, timeout, *, max_secret):
     """The child's whole job: the secret comes from stdin and only the body leaves."""
-    secret = sys.stdin.buffer.read(max_secret + 1).decode('ascii')
+    raw = sys.stdin.buffer.read(max_secret + 1)
+    if len(raw) > max_secret:
+        return 0  # A truncated secret is never sent.
+    secret = raw.decode('ascii')
     try:
         body = fetch_one(secret, timeout)
     except processes.ReadError:
@@ -157,7 +160,7 @@ def guard(store, lock, key, deadline, *, cancelled, spacing, refused_backoff=Non
         def reserve():
             def verify():
                 if cancelled() or time.monotonic() >= deadline:
-                    raise storage.StorageError('go_recheck_expired')
+                    raise storage.StorageError('usage_read_expired')
 
             started = int(time.time())
             denied = sticky_refusal and (previous['refused'] if previous is not None else overflow)
