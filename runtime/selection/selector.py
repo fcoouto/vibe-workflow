@@ -628,6 +628,8 @@ def _named_fallback(ordered, candidates, pool, qualifies, *, author=None, peers=
             + [item for item in qualifying if _is_author(item, pool, author)] + routing.strongest(candidates)
     else:
         sequence = ordered + ([] if not qualifies else routing.strongest(candidates))
+    if strict:
+        sequence = [item for item in sequence if not _is_author(item, pool, author)]  # strict: never the author
     for item in sequence:
         identity = item['key'], pool['creators'][item['route']]
         groups.setdefault(identity, {})[item['route']] = item
