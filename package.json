@@ -65,6 +65,7 @@
     "src/launcher.js",
     "src/headless-gate.js",
     "src/headless-picks.js",
+    "src/headless-rpc.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",
