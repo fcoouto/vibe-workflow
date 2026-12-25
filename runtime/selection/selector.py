@@ -593,9 +593,11 @@ def _is_independent(chosen, pool, author):
         and pool['labs'].get(chosen[0]['route']) not in (None, author.lab)
 
 
-def _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies):
+def _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies, *, strict=False):
     if not chosen or author is None or independent:
         return None
+    if strict and author.lab is not None:
+        return 'quota'  # strict: no other lab could take the work, so the same lab did
     if qualifies is None or not qualifies(chosen[0]):
         return 'level'
     if qualified_other and not other and not _is_author(chosen[0], pool, author):
@@ -616,7 +618,7 @@ def _peer_prices(peers, pool):
 
 
 def _named_fallback(ordered, candidates, pool, qualifies, *, author=None, peers=(), qualified_other=(), other=(),
-                    mark=None):
+                    mark=None, strict=False):
     """Keep the baseline model order. Only subscription copies of one identity compete on price."""
     mark = len(pool['excluded']) if mark is None else mark
     groups = {}
@@ -643,7 +645,7 @@ def _named_fallback(ordered, candidates, pool, qualifies, *, author=None, peers=
         chosen = _settle(group, pool, _any_copy)
         if chosen:
             independent = _is_independent(chosen, pool, author)
-            basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies)
+            basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies, strict=strict)
             excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
             surviving = [item for item in peers if item['route'] not in excluded_here] if author is not None else []
             return chosen, not qualifies or not qualifies(chosen[0]), independent, group, _any_copy, basis, surviving
@@ -654,7 +656,22 @@ def _any_copy(item):
     return True  # Membership in a named fallback group, not a quality claim.
 
 
+def _strict_below(candidates, pool, author, mark):
+    """Strict review with no pick at level: the best non-author route at any level, other labs first. Returns the
+    `_choose` answer, so the caller returns it as is."""
+    gone = {entry['route'] for entry in pool['excluded'][mark:]}
+    ordered = review.strict_order([item for item in routing.strongest(candidates) if item['route'] not in gone],
+                                  pool['labs'], author.lab)
+    chosen = _confirm(ordered, pool, 3)
+    independent = _is_independent(chosen, pool, author)
+    basis = _review_basis(chosen, pool, author, independent, [], [], None, strict=True)
+    return chosen, True, independent, None, None, basis, []
+
+
 def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False):
+    strict = strict_lab and reviewing is not None
+    if strict:
+        candidates = [item for item in candidates if not _is_author(item, pool, author)]  # the author never competes
     ordered = routing.order(candidates, level, anchor) if anchor is not None else []
     below = False
     if not ordered and candidates:
@@ -668,7 +685,8 @@ def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False
         peers = [item for item in qualifying if not _is_author(item, pool, author)]
         if author is not None and author.lab is not None \
                 and any(pool['labs'].get(item['route']) not in (None, author.lab) for item in peers):
-            qualified_other, other = review.split(peers, pool['labs'], author.lab, _peer_prices(peers, pool))
+            qualified_other, other = review.split(peers, pool['labs'], author.lab, _peer_prices(peers, pool),
+                                                  band=math.inf if strict else usage_balance.BAND)
         if other:
             chosen = _settle(other, pool, qualifies)
             independent = _is_independent(chosen, pool, author)
@@ -676,7 +694,7 @@ def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False
                 group = other
         if pool.get('included') and not independent:
             return _named_fallback(qualifying, candidates, pool, qualifies, author=author, peers=peers,
-                                   qualified_other=qualified_other, other=other, mark=mark)
+                                   qualified_other=qualified_other, other=other, mark=mark, strict=strict)
         if not chosen:
             excluded_step6 = {entry['route'] for entry in pool['excluded'][mark:]}
             peers_left = [item for item in peers if item['route'] not in excluded_step6]
@@ -685,13 +703,17 @@ def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False
                 independent = _is_independent(chosen, pool, author)
                 if chosen:
                     group = peers_left
+        if not chosen and strict:
+            return _strict_below(candidates, pool, author, mark)
         if not chosen:
             excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
             chosen = _confirm([item for item in qualifying if item['route'] not in excluded_here], pool, 3, qualifies)
             independent = _is_independent(chosen, pool, author)
     elif pool.get('included') and below:
-        return _named_fallback(ordered, candidates, pool, qualifies, author=author, mark=mark)
+        return _named_fallback(ordered, candidates, pool, qualifies, author=author, mark=mark, strict=strict)
     elif reviewing is not None:
+        if strict:
+            return _strict_below(candidates, pool, author, mark)
         chosen = _confirm(ordered, pool, 3, qualifies)
         independent = _is_independent(chosen, pool, author)
     else:
@@ -700,13 +722,13 @@ def _choose(candidates, level, anchor, pool, reviewing, author, strict_lab=False
         chosen = []
     if pool.get('included'):
         if not chosen and candidates:
-            return _named_fallback([], candidates, pool, qualifies, author=author, mark=mark)
+            return _named_fallback([], candidates, pool, qualifies, author=author, mark=mark, strict=strict)
         below = bool(chosen) and not qualifies(chosen[0])
     if reviewing is None:
         return chosen, below, False, group, qualifies, None, []
     excluded_here = {entry['route'] for entry in pool['excluded'][mark:]}
     surviving = [item for item in peers if item['route'] not in excluded_here]
-    basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies)
+    basis = _review_basis(chosen, pool, author, independent, qualified_other, other, qualifies, strict=strict)
     return chosen, below, independent, group, qualifies, basis, surviving
 
 
@@ -747,6 +769,7 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
     size = routing.size_group(request['task'])
     store = _store(state_dir)
     kind, reviewing = request['work_kind'], request.get('reviewing')
+    strict = strict_lab and reviewing is not None
     author = review_author(reviewing, request['models'], state_dir=state_dir, rules=rules) \
         if reviewing is not None else None
     lab = author.lab if author is not None else None
@@ -762,7 +785,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
         if reviewing is not None:
             non_author = [item for item in clearing if not _is_author(item, pool, author)]
             peer_prices = _peer_prices(peers, pool) if peers else {}
-            preferred = review.held_preferred(non_author, pool['labs'], lab, peer_prices)
+            preferred = review.held_preferred(non_author, pool['labs'], lab, peer_prices,
+                                              band=math.inf if strict else usage_balance.BAND)
         if chosen and not below:
             clearing = [item for item in clearing if item['route'] in preferred]
         elif not chosen and not clearing:
@@ -771,6 +795,8 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
             clearing = ([item for item in clearing if item['route'] in preferred]
                         + [item for item in non_author if item['route'] not in preferred]
                         + [item for item in clearing if _is_author(item, pool, author)])
+        if strict:
+            clearing = [item for item in clearing if not _is_author(item, pool, author)]
         if clearing:
             viable = {item['route'] for item in clearing}
 
@@ -787,7 +813,9 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
                 pool['candidates'] = candidates
                 chosen, below, independent, group, qualifies, basis, peers = _choose(
                     candidates, level, anchor, pool, reviewing, author, strict_lab=strict_lab)
-    reason = None if chosen else pool['reason'] or _empty_reason(pool)
+    left = [item for item in candidates if item['route'] not in {entry['route'] for entry in pool['excluded']}]
+    only_author = strict and not chosen and bool(left) and all(_is_author(item, pool, author) for item in left)
+    reason = None if chosen else 'only_author' if only_author else pool['reason'] or _empty_reason(pool)
     details.update(routing_observations.cooldown_details(pool['source'], Path(state_dir), _clock(pool),
                                                          pool['excluded'], chosen))
     details.update(routing_observations.quota_retry_details(pool['source'], pool['routed'], _clock(pool),

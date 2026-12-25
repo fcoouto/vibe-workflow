@@ -95,6 +95,22 @@ class MeteredSelectTest(unittest.TestCase):
     def test_strict_lab_is_accepted_and_changes_nothing_yet(self):
         self.assertEqual(self.select(rules=self.rules, strict_lab=True), self.select(rules=self.rules))
 
+    def test_strict_lab_still_recognises_a_metered_author(self):
+        rule = next(item for item in self.rules if item['provider'] == 'openai')
+        request = dict(v=2, work_kind='review', task=dict(TASK), models=[model('openai', 'gpt-6-2-sol')],
+                       reviewing='openai/gpt-6-2-sol')
+        source = metered_source.MeteredSource(self.root / 'router.json')
+
+        def answer(**extra):
+            return selector.select(request, state_dir=self.root, source=source, fetch=self.fetch, now=NOW,
+                                   rules=[rule], **extra)
+
+        plain = answer()
+        self.assertEqual((plain['state'], plain['route']['route']), ('selected', 'metered-openai-api:gpt-6-2-sol'))
+        strict = answer(strict_lab=True)
+        self.assertEqual((strict['state'], strict['reason'], strict['route'], strict['reviewer_independent']),
+                         ('no_selection', 'only_author', None, False))
+
 
 if __name__ == '__main__':
     unittest.main()
