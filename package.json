@@ -63,6 +63,7 @@
     "src/request-check.js",
     "src/orchestrator-endpoint.js",
     "src/headless-gate.js",
+    "src/headless-picks.js",
     "README.md",
     "LICENSE",
     "assets/logo.png",
