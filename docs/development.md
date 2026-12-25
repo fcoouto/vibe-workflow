@@ -1149,7 +1149,8 @@ Antigravity (AGY) models run through the third-party `opencode-agy-client` plugi
   exits `0`, others (such as `not_agy_session`) exit `1`. A forward that times out (`TimeoutError`, caught
   before `OSError`, which it subclasses) ends the search at once with `{"state":"failed","reason":"timeout"}`
   and exit `1`; it never falls through to `no_endpoint`. When no endpoint answers usefully, it reports
-  `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`).
+  `foreign_session` (exit `2`) if any endpoint refused the session that way, otherwise `no_endpoint` (exit `1`) for
+  `onboard` and `council`. `select` and `rate` go to the headless branch instead (see "The launcher" below) and exit `0`.
   `vibe-select onboard '<json>'` and `vibe-select council '<json>'` use the same launcher.
   It caps answers at `65536` bytes. `/v1/select` answers include `pending_ratings`
   (up to 8 open picks for that session, newest first, trimmed to stay within `65536` bytes).
@@ -1798,24 +1799,40 @@ CLI-provider plugin is installed. A `select` runs up to three passes through `sc
    is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
    `spend_permit` stay `false`.
 
+The first model list does not wait for the AGY models (`wait: false`), so before any paid pass the handler lists again
+with the bounded wait and runs pass 1 again on that list. Its answer replaces the first one; a `selected` answer ends
+the call. The paid passes still stay shut when:
+
+- the subscription list sent to pass 1 (or its re-run) was trimmed to fit the 64 KiB request limit: a route cut off
+  could still have quota;
+- the agy-client plugin is installed and its status is not a settled answer for the re-listed models: the sign-in read
+  threw (`agy-client.status({ strict: true })` answers `unknown`; the default answer stays `signed_out` for every
+  other caller), or AGY reads as available but no agy-client model is listed yet;
+- the call's 20 s deadline has passed (it is checked before each pass).
+
+A paid pass replaces the answer only when it is `selected`. When both paid passes fail or find nothing, the call
+returns the subscription answer, with its excluded list and retry time.
+
 `paid_eligible` (`runtime/selection/headless.py`) is true only when all of these hold:
 
 - the reason is `no_eligible_route` or `no_recommendation` (`no_models` never qualifies, so a failed model list opens
   nothing);
 - every routed subscription model is in the excluded list;
-- every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a route whose
-  account is refused;
+- every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a ChatGPT route
+  whose stored settled failure is `opencode_chatgpt_unsupported`;
 - every `quota_exhausted` exclusion is confirmed by a fresh local read of the quota state. Paid tiers open only when that read still refuses every
   such route for quota; a read that raises, or that finds any route with quota left, shuts the gate.
 
 `unscored` is not a passing reason: an unscored subscription model still has quota. Unknown, failed or unverified
 readings, `reader_busy` and stale facts never open paid tiers; the answer is the selector's `no_selection` with its
 reason. With `included_models`, the routes it does not name are dropped from the excluded list (`selector.py:284-285`), so
-condition 2 fails and the paid pass stays shut unless the filter names every routed model. A `claude-agent` sign-in that is not an `external`/`claude-login`
-credential, for example a token passed only through `CLAUDE_CODE_OAUTH_TOKEN`, is read as
-`opencode_claude_unsupported`, which is in `REFUSED` (`opencode_credentials.py`, `opencode_account.py`). Once that
-refusal is stored, the Claude routes stay excluded as `billing_unverified`, and that exclusion passes the gate
-(`headless.py`). Before the account read has stored it, the exclusion does not pass, so paid tiers stay shut.
+condition 2 fails and the paid pass stays shut unless the filter names every routed model.
+
+An unprovable Claude sign-in keeps paid tiers shut. A `claude-agent` sign-in with no `external`/`claude-login`
+credential row is read as `opencode_claude_unsupported` (or `opencode_claude_unproved`), and a Claude route excluded as
+`billing_unverified` never passes the gate, even once that refusal is stored. Antigravity unavailable
+(`agy_unavailable`) and every other refusal keep it shut too: only a ChatGPT sign-in OpenCode cannot serve is taken as
+proof that the subscription is out of reach.
 
 ### The strict-lab rule
 
@@ -1837,6 +1854,14 @@ at level, same lab at level, other lab below level, same lab below level. A same
   model's own, so using it as rater would refuse every rating as `self_rating`.
 - The bucket counts as one session: a second rating of the same model and work kind with no confirmed session answers
   `already_rated`.
+- One bucket pick gets one vote. Once a rating of a pick stored under the bucket answers `recorded` (with a confirmed
+  session or not), the pick is removed, so another session cannot rate it again (`unknown_pick`). A refused rating
+  keeps the pick. Two ratings that run together record once.
+- The handlers check their input before any storage or session lookup, with the same `checkRequest` and endpoint
+  schemas as the loopback endpoint: the request must match its schema, `session_id` (when present) must match
+  `^ses[A-Za-z0-9_]{1,253}$`, and `pick_id` must be 16 lowercase hex digits. A miss answers
+  `{"state":"refused","reason":"invalid_request"}`, the shape the loopback endpoint and the launcher use. Without the
+  endpoint schemas (or the request check) nothing is registered, so the RPC fails closed.
 
 ### The launcher
 
@@ -1845,8 +1870,8 @@ when the variable is unset or empty, or when forwarding ended in `no_endpoint`. 
 are returned as today, with no fallback.
 
 The headless branch runs `opencode api post /api/rpc/vibe-workflow/<method> --data {"input":{…}}` as a child. On each
-`rpc.unavailable` it runs the child again, every 250 ms for at most 5 s, inside the 25 s total. It takes
-`opencode` taken from `OPENCODE_BIN` (absolute and executable) or `PATH`. The child keeps the scrubbed account
+`rpc.unavailable` it runs the child again, every 250 ms for at most 5 s, inside the 25 s total. It finds
+`opencode` from `OPENCODE_BIN` (absolute and executable) or the absolute entries of `PATH`. The child keeps the scrubbed account
 environment plus every `XDG_*` variable (so `opencode api` finds the service and its `service.json`) and
 `OPENCODE_DISABLE_AUTOUPDATE=1`. Its output is capped at 65536 bytes and must be one JSON envelope whose
 `output.answer` parses to one object with a string `state`. The launcher prints exactly that answer, or one fixed
@@ -1887,7 +1912,7 @@ A throwaway plugin ran in a private `opencode serve` on loopback with an isolate
 - Antigravity reader time.
 - Whether a `--standalone --archived` run's session is visible to the service's `ctx.session.get`; until it is, ratings
   fall into the one bucket.
-- Claude through `CLAUDE_CODE_OAUTH_TOKEN`; no proof exists, so no pick uses it.
+- A Claude sign-in with no `claude-login` credential row; no proof exists, so no pick uses it and paid tiers stay shut.
 - A live paid pick on a real account; the metered passes are covered by tests only.
 - The worker's own `opencode run` jobs with a config that disables a provider the service enables: a pick on that
   provider can fail to launch, so keep the job config's providers in step with the service. The launcher's child does
