@@ -1,6 +1,6 @@
 # Headless Smart Router select
 
-Date: 2026-12-24, revised 2026-12-25 after the builder check and the worker's answers. Status: draft for approval.
+Date: 2026-12-24, revised 2026-12-25 after the builder check and the worker's answers. Status: implemented.
 
 ## Intent
 
