@@ -1,5 +1,8 @@
 """The Google AI plan pause: OpenCode reported a quota or ineligible-account failure, so `google-ai-plan` routes wait
 for Google's reset countdown (or four hours) or one hour for ineligibility. A live HTTP 200 clears the pause.
+An allowance reading also writes it: `from_reading` starts a `reading` pause until Google's reset or lengthens an
+active quota pause (keeping its source), and `release_reading` ends only a `reading` pause. A limit event landing on
+a `reading` pause takes over its source, so no reading can release it afterwards.
 A pause binds to one account, never shortens a still-valid pause of the same kind, and a cleared tombstone
 blocks older stale marks."""
 from contextlib import contextmanager
@@ -66,6 +69,7 @@ def _stored(value, now):
         return None
     marked, until = value.get('marked_at'), value.get('until')
     # `marked_at` is the observed second of the pause's first mark, or an earlier one kept by a longer deadline.
+    # `from_reading` moves it to the reading's second when keeping the old one would stretch the span past MAX_PAUSE.
     if type(marked) is not int or type(until) is not int or marked > observed // 1000:
         return None
     span = until - marked
@@ -73,7 +77,8 @@ def _stored(value, now):
     if value['source'] in ('google', 'reading') and not reset_span:
         return None
     # Older releases wrote one-hour quota pauses. Honour their original deadlines. A reading may lengthen a quota
-    # fallback pause to the real reset, so a quota fallback pause may also run longer than its fallback.
+    # fallback pause to the real reset, and a limit event keeps a reading's longer deadline under its own source, so
+    # a quota fallback pause may also run longer than its fallback, up to MAX_PAUSE.
     if value['source'] == 'fallback' and span not in (3600, FALLBACK[value['kind']]) \
             and not (value['kind'] == 'quota' and FALLBACK['quota'] < span <= MAX_PAUSE):
         return None
@@ -131,7 +136,9 @@ def record(state_dir, now, *, kind, observed_at_ms, event_id, binding, retry_aft
             if observed_at_ms <= old['observed_at_ms'] or event_id == old['event_id']:
                 return old
             if _active(old, current) and old['kind'] == kind and old['until'] > value['until']:
-                value = dict(old, observed_at_ms=observed_at_ms, event_id=event_id)  # keep the longer deadline
+                # Keep the longer deadline. A reading's pause turns into the event's own, so no reading releases it.
+                value = dict(old, observed_at_ms=observed_at_ms, event_id=event_id,
+                             source=source if old['source'] == 'reading' else old['source'])
         if verify is not None and not verify():
             return None
         storage._write(path, value)
@@ -166,8 +173,11 @@ def from_reading(state_dir, now, *, binding, observed_at_ms, reset_at, event_id,
     keeps its source and is lengthened, never shortened. An active ineligible pause stays. Anything else becomes a
     `reading` pause until `reset_at`. A stale or duplicate reading, or a clear tombstone at least as new, returns the
     stored record unchanged. A span outside `MIN_RESET..MAX_PAUSE` or a `verify()` refusal (run under the lock just
-    before the write) writes nothing and returns None. Another binding's record is replaced only after `verify()`."""
+    before the write) writes nothing and returns None, as does a result `_stored` would reject, so a stored pause is
+    never erased. Another binding's record is replaced only after `verify()`. `reset_at` must be an int."""
     event_id, binding = _event(event_id), _binding(binding)
+    if type(reset_at) is not int:
+        raise ValueError('google_reset_invalid')
     with _guarded(state_dir, now) as (path, current):
         observed_at_ms = _observed(observed_at_ms, current if now is None else now)
         marked = observed_at_ms // 1000
@@ -184,11 +194,11 @@ def from_reading(state_dir, now, *, binding, observed_at_ms, reset_at, event_id,
             value = dict(old, marked_at=since, until=max(old['until'], reset_at),
                          observed_at_ms=observed_at_ms, event_id=event_id)
         else:
-            if old is not None and not same and (verify is None or not verify()):
+            if old is not None and not same and verify is None:
                 return None
             value = dict(version=1, cleared=False, kind='quota', source='reading', marked_at=marked, until=reset_at,
                          observed_at_ms=observed_at_ms, event_id=event_id, binding=binding)
-        if verify is not None and not verify():
+        if _stored(value, current) is None or (verify is not None and not verify()):
             return None
         storage._write(path, value)
     return value

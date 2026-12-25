@@ -699,6 +699,50 @@ class GoogleLimitTest(unittest.TestCase):
         self.assertIsNotNone(self.clear(state, NOW + 60))
         self.assertEqual(self.status(state, NOW + 60), (None, None))
 
+    def test_a_limit_event_on_a_reading_pause_takes_the_events_source(self):
+        for retry, source in ((None, 'fallback'), (DAY, 'google')):
+            with self.subTest(source=source):
+                state = self.store()
+                self.reading(state, NOW, reset_at=NOW + 20 * DAY)
+                saved = self.mark(state, NOW + 3600, number=7, retry=retry)
+                self.assertEqual((saved['source'], saved['until'], saved['marked_at']), (source, NOW + 20 * DAY, NOW))
+                self.assertEqual(self.stored(state), saved)
+                self.assertEqual(self.status(state, NOW + 3600), ('quota', 20 * DAY - 3600))
+                self.assertIsNone(self.release(state, NOW + 3720, number=8))
+                self.assertEqual(self.status(state, NOW + 3720), ('quota', 20 * DAY - 3720))
+
+    def test_reading_rejects_a_reset_that_is_not_an_int_and_keeps_the_pause(self):
+        state = self.store()
+        saved = self.mark(state, NOW)
+        for reset_at in (NOW + 7200.0, str(NOW + 7200), None, True):
+            with self.subTest(reset_at=reset_at), self.assertRaises(ValueError):
+                self.reading(state, NOW + 60, reset_at=reset_at, number=9)
+            self.assertEqual(self.stored(state), saved)
+        self.assertEqual(self.status(state, NOW + 60), ('quota', 14400 - 60))
+
+    def test_reading_never_erases_a_legacy_one_hour_pause_it_cannot_store(self):
+        state = self.store()
+        self.write_raw(state, dict(self.mark(state, NOW), until=NOW + 3600))
+        before = (state / google_limit.FILE).read_bytes()
+        self.assertIsNone(self.reading(state, NOW + 60, reset_at=NOW + 7200))
+        self.assertEqual((state / google_limit.FILE).read_bytes(), before)
+        self.assertEqual(self.status(state, NOW + 60), ('quota', 3600 - 60))
+
+    def test_verify_is_called_once_per_write(self):
+        state = self.store()
+        calls = []
+        self.reading(state, NOW, verify=lambda: calls.append(1) or True)
+        self.assertEqual(len(calls), 1)
+        self.reading(state, NOW + 60, number=7, reset_at=NOW + 2 * DAY, verify=lambda: calls.append(2) or True)
+        self.assertEqual(calls, [1, 2])
+        self.release(state, NOW + 120, number=8, verify=lambda: calls.append(3) or True)
+        self.assertEqual(calls, [1, 2, 3])
+        other = self.store()
+        self.mark(other, NOW, binding=OTHER, retry=DAY)
+        calls.clear()
+        self.reading(other, NOW + 60, verify=lambda: calls.append(4) or True)
+        self.assertEqual(calls, [4])
+
     def test_reading_rejects_invalid_inputs(self):
         state = self.store()
         with self.assertRaises(ValueError):
