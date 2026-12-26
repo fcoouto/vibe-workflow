@@ -89,12 +89,33 @@ function lined(answer, sent) {
       && (s.status === "ok" ? OVERFLOW.has(s.paid_overflow) : s.paid_overflow === null))
 }
 
+export const RECHECK_ERRORS = new Set([
+  "codex_unavailable",
+  "codex_home_invalid",
+  "codex_timeout",
+  "codex_exited",
+  "codex_protocol_invalid",
+  "codex_protocol_error",
+  "codex_protocol_unexpected",
+])
+
+export function recheckAdvice(cooldown) {
+  const error = cooldown?.recheck_error
+  if (!RECHECK_ERRORS.has(error)) return { keySuffix: "", note: "" }
+  const note = error === "codex_timeout" ? " Last Codex quota recheck timed out."
+    : error === "codex_unavailable" ? " Codex CLI was unavailable for quota recheck."
+      : ` Last Codex quota recheck failed (${error}).`
+  return { keySuffix: `_${error}`, note }
+}
+
 function cooldownDetails(value) {
   const until = value?.estimated_until
   if (!Number.isSafeInteger(until) || until <= 0 || !Number.isFinite(new Date(until * 1000).getTime())
-    || value.recovery !== "unverified" || (value.source !== undefined && value.source !== "codex")) return {}
+    || value.recovery !== "unverified" || (value.source !== undefined && value.source !== "codex")
+    || (value.recheck_error !== undefined && !RECHECK_ERRORS.has(value.recheck_error))) return {}
   const cooldown = { estimated_until: until, recovery: "unverified" }
   if (value.source === "codex") cooldown.source = "codex"
+  if (value.recheck_error !== undefined) cooldown.recheck_error = value.recheck_error
   return { chatgpt_cooldown: cooldown }
 }
 

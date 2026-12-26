@@ -1,6 +1,8 @@
 import json
+import math
 import os
 from pathlib import Path
+import pwd
 import signal
 import stat
 import sys
@@ -533,6 +535,301 @@ class CodexWindowsTest(unittest.TestCase):
         command = fake_codex(self.dir, RESULT % (str(self.methods), json.dumps(result)))
         self.assertEqual(codex_reset.read_reset(now=NOW, environ=self.env, command=command), NOW + 200)
         self.assertEqual(self.read(result), {})
+
+
+class CodexFallbackDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name).resolve()
+        self.home = self.dir / 'home'
+        self.home.mkdir(mode=0o700)
+        self.env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.home)}
+
+    def write_codex(self, folder, body, *, mode=0o700):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / 'codex'
+        path.write_text('#!%s\n' % sys.executable + textwrap.dedent('''\
+            import json, sys, time
+            def out(value):
+                print(json.dumps(value), flush=True)
+            def read():
+                return json.loads(sys.stdin.readline())
+            ''') + textwrap.dedent(body))
+        path.chmod(mode)
+        return path
+
+    def ok_body(self, reset_offset=7200, *, marker=None, sleep=0.0):
+        lines = []
+        if marker is not None:
+            lines.append('open(%r, "a").write("entered\\n")' % str(marker))
+        if sleep:
+            lines.append('time.sleep(%r)' % sleep)
+        lines.append('read(); out({"id": 1, "result": {}})')
+        lines.append('read(); read()')
+        lines.append(
+            'reset = int(time.time()) + %d\n'
+            'bucket = {"limitId": "codex", "primary": {"usedPercent": 0, "windowDurationMins": 10080, "resetsAt": reset}}\n'
+            'out({"id": 2, "result": {"rateLimits": bucket, "rateLimitsByLimitId": {"codex": bucket}}})' % reset_offset
+        )
+        return '\n'.join(lines) + '\n'
+
+    def test_path_fallback_hanging_first_binary_uses_second_within_budget(self):
+        first, second = self.dir / 'bin1', self.dir / 'bin2'
+        self.write_codex(first, 'time.sleep(60)\n')
+        self.write_codex(second, self.ok_body(7200))
+        env = dict(self.env, PATH=f'{first}:{second}')
+        diag = {}
+        t0 = time.time()
+        start = time.monotonic()
+        meters, quota = codex_reset.read_windows(timeout=4.0, environ=env, quota=True, diagnostics=diag)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 4.0 + STOPPED_WITHIN)
+        self.assertEqual(diag, {})
+        self.assertIn('7d', meters)
+        self.assertEqual(meters['7d']['used_percent'], 0)
+        self.assertIsNotNone(quota)
+        self.assertGreaterEqual(meters['7d']['earliest'], math.floor(t0 + 1.5))
+
+        now = int(time.time())
+        start = time.monotonic()
+        reset = codex_reset.read_reset(now=now, timeout=4.0, environ=env)
+        self.assertLess(time.monotonic() - start, 4.0 + STOPPED_WITHIN)
+        self.assertIsNotNone(reset)
+        self.assertGreater(reset, now)
+
+    def test_path_fallback_fast_exit_leaves_remaining_budget_for_next(self):
+        first, second = self.dir / 'bin1', self.dir / 'bin2'
+        self.write_codex(first, 'sys.exit(1)\n')
+        self.write_codex(second, self.ok_body(7200, sleep=1.8))
+        env = dict(self.env, PATH=f'{first}:{second}')
+        diag = {}
+        start = time.monotonic()
+        meters = codex_reset.read_windows(timeout=3.0, environ=env, diagnostics=diag)
+        self.assertLess(time.monotonic() - start, 3.0 + STOPPED_WITHIN)
+        self.assertIn('7d', meters)
+        self.assertEqual(diag, {})
+
+    def test_empty_and_relative_path_never_probe_cwd(self):
+        marker = self.dir / 'cwd-entered'
+        self.write_codex(self.dir, self.ok_body(7200, marker=marker))
+        old_cwd = os.getcwd()
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, old_cwd)
+        for path_value in ('', 'relative/bin:.'):
+            with self.subTest(PATH=path_value):
+                diag = {}
+                self.assertEqual(codex_reset.read_windows(environ=dict(self.env, PATH=path_value), diagnostics=diag), {})
+                self.assertEqual(diag, {'error': 'codex_unavailable'})
+                self.assertFalse(marker.exists())
+
+    def test_discovery_deduplicates_realpath_skips_invalid_and_caps_at_three(self):
+        log = self.dir / 'tried.log'
+        fourth_marker = self.dir / 'fourth-entered'
+        d_dir, d_dangling, d_noexec = self.dir / 'b0', self.dir / 'b1', self.dir / 'b2'
+        (d_dir / 'codex').mkdir(parents=True)
+        d_dangling.mkdir()
+        (d_dangling / 'codex').symlink_to(self.dir / 'missing-target')
+        self.write_codex(d_noexec, 'sys.exit(1)\n', mode=0o600)
+
+        real1 = self.dir / 'real1'
+        p1 = self.write_codex(real1, 'open(%r, "a").write("1\\n"); sys.exit(1)\n' % str(log))
+        alias_a, alias_b = self.dir / 'alias_a', self.dir / 'alias_b'
+        alias_a.mkdir(); alias_b.mkdir()
+        (alias_a / 'codex').symlink_to(p1)
+        (alias_b / 'codex').symlink_to(p1)
+
+        d2 = self.dir / 'c2'
+        self.write_codex(d2, 'open(%r, "a").write("2\\n"); sys.exit(1)\n' % str(log))
+        d3 = self.dir / 'c3'
+        self.write_codex(d3, 'open(%r, "a").write("3\\n"); sys.exit(1)\n' % str(log))
+        d4 = self.dir / 'c4'
+        self.write_codex(d4, self.ok_body(7200, marker=fourth_marker))
+
+        env = dict(self.env, PATH=':'.join(str(p) for p in (d_dir, d_dangling, d_noexec, alias_a, alias_b, d2, d3, d4)))
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(environ=env, diagnostics=diag), {})
+        self.assertEqual(log.read_text().splitlines(), ['1', '2', '3'])
+        self.assertFalse(fourth_marker.exists())
+        self.assertEqual(diag, {'error': 'codex_exited'})
+
+    def test_zero_remaining_budget_does_not_spawn_second_candidate(self):
+        first, second = self.dir / 'bin1', self.dir / 'bin2'
+        marker = self.dir / 'second-entered'
+        self.write_codex(first, 'time.sleep(60)\n')
+        self.write_codex(second, self.ok_body(7200, marker=marker))
+        env = dict(self.env, PATH=f'{first}:{second}')
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(timeout=0.4, environ=env, diagnostics=diag), {})
+        self.assertFalse(marker.exists())
+        self.assertEqual(diag, {'error': 'codex_timeout'})
+
+    def test_explicit_command_skips_fallback_and_vcw_test_home_refuses_cleanly(self):
+        good_dir, bad_dir = self.dir / 'good', self.dir / 'bad'
+        marker = self.dir / 'good-entered'
+        self.write_codex(good_dir, self.ok_body(7200, marker=marker))
+        bad = self.write_codex(bad_dir, 'sys.exit(1)\n')
+        env = dict(self.env, PATH=str(good_dir))
+
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(environ=env, command=[str(bad)], diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_exited'})
+        self.assertFalse(marker.exists())
+
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(environ=dict(env, VCW_TEST_HOME=str(self.dir)), diagnostics=diag), {})
+        self.assertEqual(diag, {})
+        self.assertFalse(marker.exists())
+
+    def test_protocol_success_with_empty_meters_does_not_fall_back(self):
+        first, second = self.dir / 'bin1', self.dir / 'bin2'
+        marker = self.dir / 'second-entered'
+        self.write_codex(first, 'read(); out({"id": 1, "result": {}})\nread(); read()\nout({"id": 2, "result": {"rateLimits": {}}})\n')
+        self.write_codex(second, self.ok_body(7200, marker=marker))
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(environ=dict(self.env, PATH=f'{first}:{second}'), diagnostics=diag), {})
+        self.assertFalse(marker.exists())
+        self.assertEqual(diag, {})
+
+    def test_macos_bundle_fallback_trust_home_guard_and_end_to_end(self):
+        app = self.dir / 'ChatGPT.app'
+        bundle_dir = app / 'Contents' / 'Resources' / 'codex-cli' / 'CodexCLI.app' / 'Contents' / 'MacOS'
+        bundle_bin = self.write_codex(bundle_dir, self.ok_body(7200), mode=0o755)
+        for folder in [app, *list(bundle_dir.parents)]:
+            if str(folder).startswith(str(app)):
+                folder.chmod(0o755)
+        bundle_dir.chmod(0o755)
+
+        self.assertTrue(codex_reset._trusted_fallback(str(bundle_bin), app_root=str(app)))
+
+        # Symlinked app_root rejected
+        link_app = self.dir / 'Link.app'
+        link_app.symlink_to(app)
+        self.assertFalse(codex_reset._trusted_fallback(
+            str(link_app / 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'), app_root=str(link_app)))
+
+        # Symlinked intermediate dir (even pointing inside app) rejected
+        sym_app = self.dir / 'Sym.app'
+        real_sub = sym_app / 'Contents' / 'Real'
+        self.write_codex(real_sub, self.ok_body(7200), mode=0o755)
+        for d in (sym_app, sym_app / 'Contents', real_sub):
+            d.chmod(0o755)
+        (sym_app / 'Contents' / 'MacOS').symlink_to(real_sub)
+        self.assertFalse(codex_reset._trusted_fallback(str(sym_app / 'Contents/MacOS/codex'), app_root=str(sym_app)))
+
+        # Symlink binary rejected
+        sym_bin = bundle_dir / 'codex-link'
+        sym_bin.symlink_to(bundle_bin)
+        self.assertFalse(codex_reset._trusted_fallback(str(sym_bin), app_root=str(app)))
+        sym_bin.unlink()
+
+        # Group/world-writable intermediate dir rejected
+        inter = app / 'Contents' / 'Resources'
+        inter.chmod(0o775)
+        self.assertFalse(codex_reset._trusted_fallback(str(bundle_bin), app_root=str(app)))
+        inter.chmod(0o777)
+        self.assertFalse(codex_reset._trusted_fallback(str(bundle_bin), app_root=str(app)))
+        inter.chmod(0o755)
+
+        # Group/world-writable binary rejected
+        bundle_bin.chmod(0o775)
+        self.assertFalse(codex_reset._trusted_fallback(str(bundle_bin), app_root=str(app)))
+        bundle_bin.chmod(0o755)
+
+        # Wrong owner rejected
+        with mock.patch('os.getuid', return_value=os.getuid() + 1):
+            self.assertFalse(codex_reset._trusted_fallback(str(bundle_bin), app_root=str(app)))
+
+        # End-to-end bundle fallback via darwin + matching HOME
+        fake_pw = mock.Mock(pw_dir=str(self.home))
+        with mock.patch.object(codex_reset, 'MACOS_BUNDLE_APP', str(app)), \
+                mock.patch.object(codex_reset, 'MACOS_BUNDLE_CODEX', str(bundle_bin)), \
+                mock.patch('sys.platform', 'darwin'), \
+                mock.patch('pwd.getpwuid', return_value=fake_pw):
+            diag = {}
+            meters = codex_reset.read_windows(environ={'PATH': '', 'HOME': str(self.home)}, diagnostics=diag)
+            self.assertIn('7d', meters)
+            self.assertEqual(diag, {})
+
+            # Mismatched temp HOME skips bundle
+            other_home = self.dir / 'other-home'
+            other_home.mkdir()
+            diag = {}
+            self.assertEqual(codex_reset.read_windows(environ={'PATH': '', 'HOME': str(other_home)}, diagnostics=diag), {})
+            self.assertEqual(diag, {'error': 'codex_unavailable'})
+
+            # Missing HOME skips bundle
+            diag = {}
+            self.assertEqual(codex_reset.read_windows(environ={'PATH': ''}, diagnostics=diag), {})
+            self.assertEqual(diag, {'error': 'codex_unavailable'})
+
+        # Non-darwin skips bundle even when HOME matches
+        with mock.patch.object(codex_reset, 'MACOS_BUNDLE_APP', str(app)), \
+                mock.patch.object(codex_reset, 'MACOS_BUNDLE_CODEX', str(bundle_bin)), \
+                mock.patch('sys.platform', 'linux'), \
+                mock.patch('pwd.getpwuid', return_value=fake_pw):
+            diag = {}
+            self.assertEqual(codex_reset.read_windows(environ={'PATH': '', 'HOME': str(self.home)}, diagnostics=diag), {})
+            self.assertEqual(diag, {'error': 'codex_unavailable'})
+
+    def test_read_windows_diagnostics_records_fixed_error_codes(self):
+        # codex_unavailable
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(environ=dict(self.env, PATH=''), diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_unavailable'})
+
+        # codex_home_invalid (fails before spawning candidate)
+        marker = self.dir / 'home-invalid-entered'
+        good = self.write_codex(self.dir / 'hinv', self.ok_body(7200, marker=marker))
+        diag = {}
+        self.assertEqual(codex_reset.read_windows(
+            environ=dict(self.env, CODEX_HOME='relative/codex'), command=[str(good)], diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_home_invalid'})
+        self.assertFalse(marker.exists())
+
+        # codex_timeout
+        diag = {}
+        t_bin = self.write_codex(self.dir / 't1', 'time.sleep(60)\n')
+        self.assertEqual(codex_reset.read_windows(timeout=0.3, environ=self.env, command=[str(t_bin)], diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_timeout'})
+
+        # codex_exited (immediate exit + mid-handshake exit causing BrokenPipeError on write)
+        for name, body in (
+            ('exit0', 'sys.exit(1)\n'),
+            ('pipe', 'read(); out({"id": 1, "result": {}}); sys.exit(0)\n'),
+        ):
+            diag = {}
+            e_bin = self.write_codex(self.dir / name, body)
+            self.assertEqual(codex_reset.read_windows(environ=self.env, command=[str(e_bin)], diagnostics=diag), {})
+            self.assertEqual(diag, {'error': 'codex_exited'})
+
+        # codex_protocol_invalid (bad JSON + deeply nested RecursionError JSON)
+        for name, body in (
+            ('badjson', 'read(); print("not-json", flush=True)\n'),
+            ('deepjson', 'read(); print("[" * 5000 + "]" * 5000, flush=True)\n'),
+        ):
+            diag = {}
+            p_bin = self.write_codex(self.dir / name, body)
+            self.assertEqual(codex_reset.read_windows(environ=self.env, command=[str(p_bin)], diagnostics=diag), {})
+            self.assertEqual(diag, {'error': 'codex_protocol_invalid'})
+
+        # codex_protocol_error
+        diag = {}
+        err_bin = self.write_codex(self.dir / 'perr', 'read(); out({"id": 1, "error": {"code": 1}})\n')
+        self.assertEqual(codex_reset.read_windows(environ=self.env, command=[str(err_bin)], diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_protocol_error'})
+
+        # codex_protocol_unexpected (> MAX_MESSAGES notifications)
+        diag = {}
+        unexp_bin = self.write_codex(
+            self.dir / 'punexp', 'read()\nfor _ in range(70): out({"method": "note"})\n')
+        self.assertEqual(codex_reset.read_windows(environ=self.env, command=[str(unexp_bin)], diagnostics=diag), {})
+        self.assertEqual(diag, {'error': 'codex_protocol_unexpected'})
+
+        self.assertEqual(codex_reset.ERRORS, frozenset({
+            'codex_unavailable', 'codex_home_invalid', 'codex_timeout', 'codex_exited',
+            'codex_protocol_invalid', 'codex_protocol_error', 'codex_protocol_unexpected',
+        }))
 
 
 if __name__ == '__main__':

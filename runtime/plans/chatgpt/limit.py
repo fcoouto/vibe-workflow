@@ -84,14 +84,22 @@ def remaining(state_dir, now, *, binding=None, required=False):
     return until - now if until > now else None
 
 
-def diagnostic(state_dir, now, *, binding=None):
+def diagnostic(state_dir, now, *, binding=None, recheck_failure=None, cooldown=900):
     value = _valid(state_dir, now)
     if value is None:
         return {}
     revision = _revision(value, binding)
-    detail = dict(estimated_until=(revision or value)['until'], recovery='unverified')
+    until = (revision or value)['until']
+    detail = dict(estimated_until=until, recovery='unverified')
     if revision is not None:
         detail['source'] = 'codex'
+    if until > now and isinstance(recheck_failure, tuple) and len(recheck_failure) == 2:
+        error, attempt_at = recheck_failure
+        if type(error) is str and error in codex_reset.ERRORS \
+                and type(attempt_at) is int and attempt_at <= now \
+                and (revision is None or attempt_at >= revision['reference']['meter']['latest']) \
+                and (attempt_at >= value['marked_at'] or now - attempt_at < cooldown):
+            detail['recheck_error'] = error
     return detail
 
 
