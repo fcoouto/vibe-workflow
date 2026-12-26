@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
-import { createRoster, registerCouncil } from "../../src/council.js"
+import { createRoster, recheckAdvice, RECHECK_ERRORS, registerCouncil } from "../../src/council.js"
 
 const entry = (provider, id, over = {}) => ({ provider, id, model: id, family: "gpt", variants: ["high"], context: 1000,
   released: 100, name: id.toUpperCase(), ...over })
@@ -51,6 +51,26 @@ test("the roster only forwards safe ChatGPT estimate fields", async () => {
   assert.deepEqual((await named({ ...cooldown, binding: "PRIVATE" })).chatgpt_cooldown, cooldown)
   assert.equal((await named({ ...cooldown, recovery: "verified" })).chatgpt_cooldown, undefined)
   assert.equal((await named({ ...cooldown, estimated_until: Number.MAX_SAFE_INTEGER })).chatgpt_cooldown, undefined)
+  for (const code of ["codex_timeout", "codex_unavailable", "codex_protocol_error"]) {
+    assert.deepEqual((await named({ ...cooldown, recheck_error: code })).chatgpt_cooldown,
+      { ...cooldown, recheck_error: code })
+  }
+  for (const bad of ["raw stderr", 123, "", {}]) {
+    assert.equal((await named({ ...cooldown, recheck_error: bad })).chatgpt_cooldown, undefined)
+  }
+})
+
+test("recheckAdvice formats known recheck_error codes and ignores unknown values", () => {
+  assert.ok(RECHECK_ERRORS instanceof Set)
+  assert.deepEqual(recheckAdvice({ recheck_error: "codex_timeout" }),
+    { keySuffix: "_codex_timeout", note: " Last Codex quota recheck timed out." })
+  assert.deepEqual(recheckAdvice({ recheck_error: "codex_unavailable" }),
+    { keySuffix: "_codex_unavailable", note: " Codex CLI was unavailable for quota recheck." })
+  assert.deepEqual(recheckAdvice({ recheck_error: "codex_exited" }),
+    { keySuffix: "_codex_exited", note: " Last Codex quota recheck failed (codex_exited)." })
+  for (const bad of [undefined, null, {}, { recheck_error: "" }, { recheck_error: "raw stderr" }, { recheck_error: 123 }]) {
+    assert.deepEqual(recheckAdvice(bad), { keySuffix: "", note: "" })
+  }
 })
 
 test("the roster reports only a valid confirmed quota retry time", async () => {

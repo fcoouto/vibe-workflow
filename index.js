@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createRoster, registerCouncil } from "./src/council.js"
+import { createRoster, recheckAdvice, registerCouncil } from "./src/council.js"
 import { registerOnboarding, registerSkill, registerSkillCommand } from "./src/onboarding.js"
 import { appendNote, registerAdvice } from "./src/advice.js"
 import { createDispatchNotes } from "./src/dispatch-note.js"
@@ -200,8 +200,9 @@ function failureAdvice(answer) {
   const estimate = cooldown?.estimated_until
   const until = Number.isSafeInteger(estimate) && estimate > 0 ? new Date(estimate * 1000) : null
   if (answer.state === "no_selection" && cooldown?.recovery === "unverified" && until && Number.isFinite(until.getTime())) {
-    return [`${cause}_chatgpt_cooldown`,
-      `${message} ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.`]
+    const extra = recheckAdvice(cooldown)
+    return [`${cause}_chatgpt_cooldown${extra.keySuffix}`,
+      `${message} ChatGPT cooldown is estimated to end at ${until.toISOString()}. OpenCode has not verified quota recovery.${extra.note}`]
   }
   return [cause, message]
 }
