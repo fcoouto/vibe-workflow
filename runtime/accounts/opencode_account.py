@@ -180,9 +180,13 @@ def _storable_usage(usage):
         return None
     # A damaged reading proves no reset, but cannot erase the failed/interrupted-read cooldown.
     started, finished = usage['started'], usage.get('finished')
-    return dict(key=usage['key'], generation=usage['generation'], started=started,
+    kept = dict(key=usage['key'], generation=usage['generation'], started=started,
                 finished=finished if routing._amount(finished) and finished >= started else None,
                 ok=False, reset=None, ranking=None)
+    error = usage.get('error')
+    if type(error) is str and error in codex_reset.ERRORS:
+        kept['error'] = error
+    return kept
 
 
 def _storable(value):
@@ -441,11 +445,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
             timeout = min(codex_reset.TIMEOUT, deadline - time.monotonic()) if paused else codex_reset.TIMEOUT
             if cancelled() or timeout <= 0:
                 return 'failed'
-            meters, quota = codex_reset.read_windows(environ=environ, command=command, timeout=timeout, quota=True)
+            diag = {}
+            meters, quota = codex_reset.read_windows(environ=environ, command=command, timeout=timeout, quota=True,
+                                                     diagnostics=diag)
             finished = int(time.time())  # the exchange's completion: what a failure cools down from
 
             def publish(part):
-                if paused and (cancelled() or time.monotonic() >= deadline):
+                if paused and (cancelled() or (meters and time.monotonic() >= deadline)):
                     raise ValueError('deadline')
                 record = _billable(part, int(time.time()))  # read while the account lock is held
                 usage = _usage(part, record) if record else None
@@ -464,10 +470,13 @@ def refresh_chatgpt_usage(settings_path, *, environ=None, command=None, binding=
                         change['quota'] = dict(earliest=first['earliest'], latest=first['latest'], meters=quota)
                         if marks[0] is not None:
                             change['quota_mark'] = marks[0]
+                elif type(diag.get('error')) is str and diag['error'] in codex_reset.ERRORS:
+                    change['error'] = diag['error']
                 return dict(chatgpt_usage=change)
 
             def verify(part):
-                if _billable(part, int(time.time())) is None or cancelled() or time.monotonic() >= deadline:
+                if _billable(part, int(time.time())) is None or cancelled() \
+                        or (meters and time.monotonic() >= deadline):
                     raise ValueError('deadline')
 
             try:
@@ -568,6 +577,24 @@ def recheck_chatgpt_limit(settings_path, route, now, *, marker, deadline=None, c
         return _apply_chatgpt_snapshot(settings_path, original, binding, deadline, cancelled=cancelled) is not None
     except (OSError, ValueError, TypeError, LookupError, RecursionError):
         return False
+
+
+def chatgpt_recheck_failure(settings_path, now, *, binding=None):
+    """`(error, attempt_at)` of the current ChatGPT binding's last failed Codex read, else None."""
+    try:
+        part = _part(observations._read(_store(settings_path)), 'chatgpt')
+        record = _complete(part, now)
+        if record is None or (binding is not None and (record['key'], record['generation']) != binding):
+            return None
+        usage = _usage(part, record)
+        if usage is None or usage.get('ok') is not False:
+            return None
+        error, started, finished = usage.get('error'), usage.get('started'), usage.get('finished')
+        if type(error) is str and error in codex_reset.ERRORS and routing._amount(started):
+            return error, finished if routing._amount(finished) and finished >= started else started
+        return None
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def _quota_gate(settings_path, route, now, producer=None, *, rechecked=False, earliest=False):

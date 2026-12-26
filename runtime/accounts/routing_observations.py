@@ -103,7 +103,9 @@ class LocalSource:
         from runtime.accounts import opencode_account
         account = opencode_account._account(self.settings_path, 'chatgpt', now)
         binding = (account['key'], account['generation']) if account else None
-        return chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding)
+        failure = opencode_account.chatgpt_recheck_failure(self.settings_path, now, binding=binding)
+        return chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding,
+                                        recheck_failure=failure, cooldown=opencode_account.CHATGPT_COOLDOWN)
 
     def windows(self, pool, now, stored=None):
         stored = _read(window_path(self.settings_path)) if stored is None else stored
