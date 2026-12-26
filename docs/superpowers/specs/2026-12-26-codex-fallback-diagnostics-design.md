@@ -107,7 +107,15 @@ A read-only spike ruled out reading ChatGPT usage directly with OpenCode's
     checking `os.path.isfile(candidate)` and `os.access(candidate, os.X_OK)`.
   - On `sys.platform == 'darwin'`, append
     `MACOS_BUNDLE_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'`
-    only when `_trusted_fallback(MACOS_BUNDLE_CODEX)` returns `True`.
+    only when `_same_user_home(environ)` and `_trusted_fallback(MACOS_BUNDLE_CODEX)`
+    both return `True`.
+  - **`_same_user_home(environ)`** *(builder-check call)*: returns `True` only
+    when `environ.get('HOME')` is a non-empty absolute path whose `realpath`
+    equals `os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)`. This lets real
+    macOS sessions fall back to ChatGPT.app while keeping isolated subprocess
+    tests (such as `tests/runtime/test_select_cli.py`, which run with a
+    temporary `HOME` and no `VCW_TEST_HOME`) from escaping to host apps or
+    Keychain credentials, with zero new env-var switches.
   - Deduplicate candidates by `os.path.realpath(path)` preserving first-seen
     order, and cap at `MAX_CANDIDATES = 3`.
   - Raise `lifecycle.ReadError('codex_unavailable')` if no candidate survives.
@@ -190,44 +198,75 @@ A read-only spike ruled out reading ChatGPT usage directly with OpenCode's
   - `refresh_chatgpt_usage` creates `diag = {}` and passes `diagnostics=diag`
     to `codex_reset.read_windows(...)`.
   - In `publish(part)`:
-    - If `meters` is non-empty: omit `error` (clear any previous `error` from
-      `bound`).
-    - Otherwise, if `diag.get('error') in codex_reset.ERRORS`: store
-      `change['error'] = diag['error']`.
+    - If `meters` is non-empty: enforce the existing `paused` deadline gate
+      (`cancelled() or time.monotonic() >= deadline` aborts publication), and
+      omit `error` (clear any previous `error` from `bound`).
+    - If `meters` is empty *(builder-check call)*: allow failure-only
+      publication (`finished` and optional `error` in `codex_reset.ERRORS`)
+      even when `time.monotonic() >= deadline` (because `_stop()` adds
+      `0.3s`–`0.6s` after a `codex_timeout` on synchronous pause paths), while
+      still enforcing `not cancelled()`, non-blocking lock (`block=False`),
+      current `_billable(...)` binding, and the start watermark check. In
+      `verify(part)`, skip the `time.monotonic() >= deadline` check only when
+      `not meters` (still checking `_billable` and `not cancelled()`).
   - In `start(part)`: keep `bound` without an `error` field (an interrupted
     worker before `publish` leaves `finished=None, ok=False` with no guessed
     error).
-  - In `_storable_usage(usage)`: preserve `error` when `usage.get('error') in
-    codex_reset.ERRORS`; drop invalid values.
-  - Add a small helper `chatgpt_recheck_error(settings_path, now, *, binding=None)`
-    (or read via existing `_part`/`_usage` in `opencode_account.py`) returning
-    `usage['error']` only when the current binding's `chatgpt_usage` has
-    `ok is False` and `error in codex_reset.ERRORS`, else `None`.
+  - In `_storable_usage(usage)` *(builder-check call)*: keep `_storable` and
+    `_storable_usage` fast paths untouched (shared with `antigravity_usage`).
+    Only in `_storable_usage`'s damaged-record recovery branch preserve `error`
+    when `usage.get('error') in codex_reset.ERRORS`; rely on `publish()`,
+    `chatgpt_recheck_failure()`, and `limit.diagnostic()` for write/read
+    allowlisting.
+  - Add a small helper `chatgpt_recheck_failure(settings_path, now, *, binding=None)`
+    in `opencode_account.py` returning `(error, attempt_at)` only when the
+    current binding's `chatgpt_usage` has `ok is False`,
+    `error in codex_reset.ERRORS`, and a valid `attempt_at` (`finished` if
+    present and `>= started`, else `started`), else `None`.
 
 ### 4. Cooldown Diagnostic Surface
 
 - `runtime/plans/chatgpt/limit.py` (`diagnostic`):
-  - Accept optional `recheck_error=None`.
-  - When an active pause exists and `recheck_error in codex_reset.ERRORS`,
-    include `detail['recheck_error'] = recheck_error`. Otherwise omit it.
+  - Accept optional `recheck_failure=None` (either `(error, attempt_at)` or
+    `None`; `recheck_error` alone is not attached without active-pause
+    relevance).
+  - *(Builder-check call)* Attach `detail['recheck_error'] = error` ONLY when:
+    1. The effective pause is still active: `(revision or value)['until'] > now`
+       (never attached once a `revision` has released the pause, even while
+       `chatgpt_cooldown` with `source='codex'` is emitted on selected picks).
+    2. `error in codex_reset.ERRORS` and `attempt_at` is an int with
+       `attempt_at <= now`.
+    3. The failure is relevant to this pause:
+       - If a `revision` exists, `attempt_at >= revision['reference']['meter']['latest']`.
+       - Either `attempt_at >= value['marked_at']` (the failure happened at or
+         after the pause was marked), OR the failure's cooldown is still
+         actively blocking rechecks at `now` (`now - attempt_at < cooldown`,
+         using `CHATGPT_COOLDOWN = 900`).
+    Otherwise omit `recheck_error`.
 - `runtime/accounts/routing_observations.py` (`LocalSource.chatgpt_cooldown`):
-  - Pass `recheck_error` from the current binding's `chatgpt_usage` to
-    `chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding,
-    recheck_error=...)`.
+  - Pass `recheck_failure` from `opencode_account.chatgpt_recheck_failure(...)`
+    to `chatgpt_limit.diagnostic(self.settings_path.parent, now, binding=binding,
+    recheck_failure=...)`.
   - `cooldown_details(...)` already forwards `detail` unchanged.
 - `src/council.js` (`cooldownDetails`):
   - Allowlist the exact same fixed `RECHECK_ERRORS` set.
   - Reject malformed `recheck_error` values (same strict rule as `source`);
     copy valid `recheck_error` onto `cooldown`.
 - `index.js` (`failureAdvice`):
-  - When `cooldown?.recheck_error` is in the fixed set, append a concise note
-    after `"OpenCode has not verified quota recovery."`:
-    - `codex_timeout`: `"Last Codex quota recheck timed out."`
-    - `codex_unavailable`: `"Codex CLI was unavailable for quota recheck."`
-    - any other allowed code:
-      `` `Last Codex quota recheck failed (${cooldown.recheck_error}).` ``
-  - When `recheck_error` is absent, output text is byte-for-byte identical to
-    today.
+  - When `cooldown?.recheck_error` is in the fixed set:
+    - *(Builder-check call)* Return dedup key
+      `` `${cause}_chatgpt_cooldown_${cooldown.recheck_error}` `` instead of
+      `` `${cause}_chatgpt_cooldown` `` so a newly appearing recheck failure
+      surfaces once even if the session already saw a generic cooldown notice
+      earlier. Keep `` `${cause}_chatgpt_cooldown` `` unchanged when
+      `recheck_error` is absent.
+    - Append a concise note after `"OpenCode has not verified quota recovery."`:
+      - `codex_timeout`: `"Last Codex quota recheck timed out."`
+      - `codex_unavailable`: `"Codex CLI was unavailable for quota recheck."`
+      - any other allowed code:
+        `` `Last Codex quota recheck failed (${cooldown.recheck_error}).` ``
+  - When `recheck_error` is absent, dedup key and output text are byte-for-byte
+    identical to today.
 
 ### 5. Verification Strategy
 
@@ -239,21 +278,27 @@ A read-only spike ruled out reading ChatGPT usage directly with OpenCode's
       discovery).
     - macOS bundle fallback (`_trusted_fallback` accepts valid owned bundle,
       rejects symlink escape, rejects world/group-writable file or dir, rejects
-      wrong owner; skipped on non-darwin).
+      wrong owner; skipped on non-darwin; skipped when `HOME` does not match
+      the OS user's home so isolated subprocess tests stay sandboxed).
     - `read_windows(..., diagnostics=diag)` populates fixed `ERRORS` on
       timeout, unavailable, exited, protocol error, invalid `CODEX_HOME`, and
       leaves `diag` empty on success.
-    - `limit.diagnostic(..., recheck_error=...)` includes valid fixed codes and
-      ignores unknown/arbitrary strings.
+    - `limit.diagnostic(..., recheck_failure=...)` includes valid fixed codes
+      only while the pause is active and the failure is relevant, suppresses
+      `recheck_error` once a `revision` releases the pause, and ignores
+      unknown/arbitrary strings.
   - `tests/runtime/test_readers.py` & `tests/runtime/test_selector.py`:
-    - Failed `refresh_chatgpt_usage` stores `chatgpt_usage.error`, surfaces
-      `chatgpt_cooldown.recheck_error` during an active pause, clears `error`
-      on next successful read, and drops invalid `error` in `_storable_usage`.
+    - Failed `refresh_chatgpt_usage` stores `chatgpt_usage.error` (including on
+      synchronous `paused=True` timeout past `deadline` when not cancelled),
+      surfaces `chatgpt_cooldown.recheck_error` during an active pause, clears
+      `error` on next successful read, and preserves/drops `error` cleanly in
+      `_storable_usage` recovery.
   - `tests/plugin/council.test.js` & `tests/plugin/plugin.test.js`:
     - `cooldownDetails` forwards allowlisted `recheck_error` and drops/rejects
       unknown values.
-    - `failureAdvice` appends the timeout/unavailable/code message when
-      `recheck_error` is present and stays unchanged when absent.
+    - `failureAdvice` appends the timeout/unavailable/code message and includes
+      `recheck_error` in the session dedup key when present, staying unchanged
+      when absent.
 - **Live read-only verification (local, no live state mutation, no inference):**
   - Run `codex.read_windows(quota=True, diagnostics=diag)` with real `PATH`
     while `/opt/homebrew/bin/codex` remains quarantined: verify it falls back
