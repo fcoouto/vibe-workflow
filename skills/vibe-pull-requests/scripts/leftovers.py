@@ -35,6 +35,7 @@ CAPABLE = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and hasattr(
            and {os.open, os.stat, os.readlink, os.unlink, os.rmdir} <= os.supports_dir_fd)
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
 ABOVE = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+FILE = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 class Refused(Exception):
@@ -181,11 +182,13 @@ class _Node:
         self.seen = (*self.inode, stat.S_IFMT(info.st_mode)) if self.folder else (
             *self.inode, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-    def unchanged(self, info, unlinked=()):
+    def unchanged(self, info, unlinked=None):
         if self.folder:
             return self.seen == (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
         seen = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        return self.seen[:-1] == seen[:-1] if self.inode in unlinked else self.seen == seen
+        if unlinked and self.inode in unlinked:
+            return self.seen[:-1] == seen[:-1] and unlinked[self.inode] in (None, seen[-1])
+        return self.seen == seen
 
     def walk(self):
         yield self
@@ -236,7 +239,7 @@ def _scan(parent, name, shown, hashed, device):
     elif stat.S_ISREG(info.st_mode):
         node.row["type"] = "file"
         if hashed:
-            with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=parent), "rb") as file:
+            with open(os.open(name, FILE, dir_fd=parent), "rb") as file:
                 if not node.unchanged(os.fstat(file.fileno())):
                     raise Refused(f"{os.fsdecode(shown)!r} changed while it was read")
                 node.row["sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
@@ -335,11 +338,28 @@ def _removable(root, summary, allowed):
 
 def _delete(parent, node, device, unlinked):
     """Remove one scanned entry through its folder's descriptor. Anything that is not what was scanned stops it."""
-    if not node.unchanged(os.stat(node.name, dir_fd=parent, follow_symlinks=False), unlinked):
+    info = os.stat(node.name, dir_fd=parent, follow_symlinks=False)
+    if not node.unchanged(info, unlinked):
         raise Refused(f"{node.row['path']!r} changed before it was removed")
     if not node.folder:
-        os.unlink(node.name, dir_fd=parent)
-        unlinked.add(node.inode)
+        fd = None
+        if info.st_nlink > 1 and stat.S_ISREG(info.st_mode):
+            try:
+                fd = os.open(node.name, FILE, dir_fd=parent)
+            except PermissionError:
+                pass
+        try:
+            if fd is not None and not node.unchanged(os.fstat(fd), unlinked):
+                raise Refused(f"{node.row['path']!r} changed before it was removed")
+            os.unlink(node.name, dir_fd=parent)
+            if info.st_nlink > 1:
+                # shortcut: unreadable or non-regular hard links cannot be fstat'd after unlink, upgrade if platform fd opens them
+                unlinked[node.inode] = os.fstat(fd).st_ctime_ns if fd is not None else None
+            else:
+                unlinked.pop(node.inode, None)
+        finally:
+            if fd is not None:
+                os.close(fd)
         return
     descriptor = _open_folder(parent, node.name, device, node)
     try:
@@ -367,7 +387,7 @@ def _take(top, parts, shown, check, done):
     try:
         try:
             parent, device = _parent(top, parts, opened)
-            _delete(parent, root, device, set())
+            _delete(parent, root, device, {})
         finally:
             for descriptor in opened:
                 os.close(descriptor)
@@ -422,7 +442,7 @@ def _pointed(worktree, pointer):
     try:
         if not stat.S_ISREG(os.lstat(pointer).st_mode):
             raise Refused("the path's .git is not a worktree pointer file")
-        with open(os.open(pointer, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)), "rb") as file:
+        with open(os.open(pointer, FILE), "rb") as file:
             named = file.read(1 << 16).rstrip(b"\r\n")
     except OSError as error:
         raise Refused("the path is not a worktree folder") from error
