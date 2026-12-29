@@ -1,5 +1,6 @@
 """Exercise the leftover listing in throwaway repositories, never a real checkout."""
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -10,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -936,6 +938,84 @@ class LeftoversTest(unittest.TestCase):
         self.assertEqual(run.stderr, "refused: the worktree's Git pointer is broken\n")
         git(moved, "worktree", "repair", str(self.linked))
         self.assertEqual(self.identity(self.linked, "feat/x", primary=moved).returncode, 0)
+
+    def link(self, source, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(source, dest)
+        except OSError as error:
+            if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.ENOSYS, errno.EXDEV):
+                raise
+            self.skipTest("this file system cannot create hard links")
+        return dest
+
+    def test_caches_and_discard_remove_hard_linked_files_in_both_scan_orders(self):
+        for first, second in (("node_modules/a/deep/workerd", "node_modules/z/workerd"),
+                              ("node_modules/z/deep/workerd", "node_modules/a/workerd")):
+            with self.subTest(order=(first, second)):
+                src = self.write(first, "bin\n")
+                self.link(src, self.linked / second)
+                self.link(src, self.linked / "node_modules/m/workerd")
+                self.link(src, self.linked / "src/__pycache__/workerd.pyc")
+                run = self.caches()
+                self.assertEqual((run.returncode, sorted(run.stdout.splitlines()), run.stderr),
+                                 (0, ["removed: node_modules/", "removed: src/__pycache__/"], ""))
+                self.assertFalse((self.linked / "node_modules").exists() or (self.linked / "src/__pycache__").exists())
+        first = self.write("out/z/workerd", "bin\n")
+        self.link(first, self.linked / "out/a/workerd")
+        self.link(first, self.linked / "out2/workerd")
+        run = self.discard(("out", self.digest("out")), ("out2", self.digest("out2")))
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "removed: out\nremoved: out2\n", ""))
+        self.assertFalse((self.linked / "out").exists() or (self.linked / "out2").exists())
+
+    def _bump(self, path, apply):
+        before = path.stat().st_ctime_ns
+        for _ in range(40):
+            apply(path)
+            if path.stat().st_ctime_ns != before:
+                return
+            time.sleep(0.005)
+        self.fail("ctime did not advance")
+
+    def test_hard_linked_pair_refuses_when_second_name_changes_before_removal(self):
+        def same_mtime(p):
+            info = p.stat(); p.write_text("BIN\n"); os.utime(p, ns=(info.st_atime_ns, info.st_mtime_ns))
+        cases = (("content", lambda p, _: p.write_text("changed\n")), ("mode", lambda p, _: p.chmod(0o755)),
+                 ("restored_mtime_outside", lambda _, ext: self._bump(ext, same_mtime)),
+                 ("restored_mode", lambda p, _: self._bump(p, lambda q: (q.chmod(0o755), q.chmod(0o644)))))
+        for kind, mutate in cases:
+            with self.subTest(kind=kind):
+                first = self.write("node_modules/a/workerd", "bin\n"); first.chmod(0o644)
+                second = self.link(first, self.linked / "node_modules/z/workerd")
+                ext = self.link(first, self.root / f"ext-{kind}.bin")
+                code, out, err = self.inside(
+                    "caches", "--worktree", str(self.linked), "--primary", str(self.main), *self.pin(),
+                    _delete=lambda d, p=second, e=ext, fn=mutate: lambda parent, node, *rest: (
+                        fn(p, e) if node.row["path"] == "node_modules/z/workerd" else None, d(parent, node, *rest))[1])
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn("'node_modules/z/workerd' changed before it was removed; it may be partly removed", err)
+                self.assertTrue(not first.exists() and second.exists())
+                shutil.rmtree(self.linked / "node_modules")
+
+    def test_file_with_untouched_hard_link_outside_scanned_path_is_removed(self):
+        outside = self.outside() / "shared.bin"; outside.write_text("keep\n")
+        self.link(outside, self.linked / "node_modules/pkg/shared.bin")
+        run = self.caches()
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "removed: node_modules/\n", ""))
+        self.assertFalse((self.linked / "node_modules").exists())
+        self.assertEqual(outside.read_text(), "keep\n")
+
+    def test_single_link_file_changed_between_scan_and_removal_is_refused(self):
+        target = self.write("node_modules/only.js", "x\n")
+        def rewrite(p):
+            info = p.stat(); p.write_text("y\n"); os.utime(p, ns=(info.st_atime_ns, info.st_mtime_ns))
+        code, out, err = self.inside(
+            "caches", "--worktree", str(self.linked), "--primary", str(self.main), *self.pin(),
+            _delete=lambda d: lambda parent, node, *rest: (
+                self._bump(target, rewrite) if node.row["path"] == "node_modules/only.js" else None, d(parent, node, *rest))[1])
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("'node_modules/only.js' changed before it was removed; it may be partly removed", err)
+        self.assertEqual(target.read_text(), "y\n")
 
 
 if __name__ == "__main__":
