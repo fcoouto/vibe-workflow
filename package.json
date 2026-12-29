@@ -48,6 +48,7 @@
     "src/session-evidence.js",
     "src/session-titles.js",
     "src/council.js",
+    "src/chatgpt-limit-events.js",
     "src/claude-limit-events.js",
     "src/google-limit-events.js",
     "src/security-partners.js",

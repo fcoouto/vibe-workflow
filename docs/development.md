@@ -1351,8 +1351,10 @@ that group. An answer already written stays readable. A process that left the gr
 
 Binding. The child takes no candidate (its input is `{"plans": [...]}`). Each plan binds to its own account record,
 found at the start of its read. A ChatGPT read starts only for the complete, proved and current OpenCode `openai`
-account record, which only browser OAuth (`chatgpt-token-sharing`) produces; an API key or an unproved connection starts
-none. An Antigravity read binds to the proved Antigravity record. The ChatGPT worker binds to the account proof it finds
+account record, which only OpenCode's subscription OAuth methods (`chatgpt-token-sharing`, `chatgpt-browser`,
+`chatgpt-headless`) produce; an API key or an unproved connection starts none. `src/chatgpt-limit-events.js` marks a
+ChatGPT pause on `provider.chatgpt-limit` and on legacy Codex `usage_limit_reached` step failures (HTTP or WebSocket)
+and `openai` HTTP 429s. An Antigravity read binds to the proved Antigravity record. The ChatGPT worker binds to the account proof it finds
 at its start. That proof must be one that
 ordinary billing still accepts, which is less than 900 seconds old, at the start and again at publication. The result
 is stored under that record's key and generation and published only while they are still proved. A logout or rotation

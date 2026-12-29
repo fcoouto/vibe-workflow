@@ -324,7 +324,7 @@ async function fixture(body, models = listed(info()), extra = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "router-transport-")))
   await mkdir(join(root, "scripts"))
   await writeFile(join(root, "package.json"), '{"type":"module"}')
-  for (const name of ["config/routes.json", "config/metered-routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/layout-watcher.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/launcher.js", "src/headless-gate.js", "src/headless-picks.js", "src/headless-rpc.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
+  for (const name of ["config/routes.json", "config/metered-routes.json", "index.js", "src/project.js", "src/onboarding.js", "src/pr-advice.js", "src/advice.js", "src/primary-checkout-note.js", "src/layout-watcher.js", "src/skill-advice.js", "src/session-facts.js", "src/session-evidence.js", "src/session-titles.js", "src/merged-worktrees.js", "src/council.js", "src/chatgpt-limit-events.js", "src/claude-limit-events.js", "src/google-limit-events.js", "src/security-partners.js", "src/rating-reminder.js", "src/routes.js", "src/dispatch-note.js", "src/agy-client.js", "src/cli-providers.js", "src/agy-limit-events.js", "src/agy-notes.js", "src/agy-session-move.js", "src/orchestrator-endpoint.js", "src/launcher.js", "src/headless-gate.js", "src/headless-picks.js", "src/headless-rpc.js", "src/request-check.js", "scripts/vibe-select.py", "skills/vibe-onboard-project/SKILL.md",
     "skills/vibe-prepare-my-workspace/SKILL.md", "skills/vibe-pull-requests/SKILL.md", "skills/vibe-council/SKILL.md", "skills/vibe-project-layout/SKILL.md", "skills/vibe-security-review/SKILL.md", "skills/smart-router/SKILL.md"]) {
     const target = join(root, name)
     await mkdir(join(target, ".."), { recursive: true })
@@ -1275,6 +1275,29 @@ test("http 429 fallback reads a clone", async () => {
     for (let i = 0; i < 50 && !(await runs(f.root)).length; i++) await pause(50)
     assert.equal((await runs(f.root)).length, 1)
     assert.equal(await response.text(), body)
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("legacy codex usage_limit_reached marks over http 429 and websocket step failure", async () => {
+  const events = feed()
+  const f = await fixture(mark, listed(info()), {
+    event: { subscribe: events.subscribe },
+    session: { context: async () => [{ type: "assistant", id: "msg_1", model: { providerID: "openai", id: "gpt-6-2-sol" } }] },
+  })
+  try {
+    const httpBody = '{"error":{"type":"usage_limit_reached","resets_at":1793390439}}'
+    await f.h.hooks.get("http.response")({ providerID: "openai", response: new Response(httpBody, { status: 429 }) })
+    for (let i = 0; i < 50 && !(await runs(f.root)).length; i++) await pause(50)
+    assert.equal((await runs(f.root)).length, 1)
+    events.push({
+      id: "evt_ws_1", type: "session.step.failed", durable: true, location: { directory: f.root },
+      data: {
+        sessionID: "ses_1", assistantMessageID: "msg_1",
+        error: { type: "provider.rate-limit", message: "limit", response: { body: '{"type":"error","status":429,"error":{"type":"usage_limit_reached"}}' } },
+      },
+    })
+    for (let i = 0; i < 50 && (await runs(f.root)).length < 2; i++) await pause(50)
+    assert.equal((await runs(f.root)).length, 2)
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

@@ -3231,12 +3231,32 @@ class ChatgptUsageTest(unittest.TestCase):
         self.reads = 0
         self.assertEqual(self.openc.refresh_chatgpt_usage(self.settings, environ=self.environ), "unbound")
         self.assertFalse(self.settings.parent.exists())  # an absent store is not created to say so
-        for label, value in (("api key", dict(type="api", key="CREDENTIAL-SENTINEL")),
-                             ("other method", dict(type="oauth", methodID="other", access=jwt("invented-subject"))),
-                             ("no subject", dict(type="oauth", methodID="chatgpt-token-sharing", access="opaque"))):
+        for label, value, expected in (
+                ("api key", dict(type="key", key="CREDENTIAL-SENTINEL"), "opencode_chatgpt_unsupported"),
+                ("legacy api key", dict(type="api", key="CREDENTIAL-SENTINEL"), "opencode_chatgpt_unsupported"),
+                ("other method", dict(type="oauth", methodID="other", access=jwt("invented-subject")),
+                 "opencode_chatgpt_unsupported"),
+                ("unhashable method", dict(type="oauth", methodID=["chatgpt-headless"], access=jwt("invented-subject")),
+                 "opencode_chatgpt_unsupported"),
+                ("no subject token sharing", dict(type="oauth", methodID="chatgpt-token-sharing", access="opaque"),
+                 "opencode_chatgpt_unproved"),
+                ("no subject headless", dict(type="oauth", methodID="chatgpt-headless", access="opaque"),
+                 "opencode_chatgpt_unproved"),
+                ("no subject browser", dict(type="oauth", methodID="chatgpt-browser", access="opaque"),
+                 "opencode_chatgpt_unproved"),
+                ("blank accountID headless", dict(type="oauth", methodID="chatgpt-headless",
+                                                  access=jwt("invented-subject"), metadata=dict(accountID="   ")),
+                 "opencode_chatgpt_unproved"),
+                ("non-string accountID browser", dict(type="oauth", methodID="chatgpt-browser",
+                                                      access=jwt("invented-subject"), metadata=dict(accountID=123)),
+                 "opencode_chatgpt_unproved"),
+                ("non-dict metadata headless", dict(type="oauth", methodID="chatgpt-headless",
+                                                    access=jwt("invented-subject"), metadata="bad"),
+                 "opencode_chatgpt_unproved")):
             with self.subTest(label=label):
-                self.assertEqual(self.chatgpt(value=value, force=True)["families"]["chatgpt"],
-                                 "opencode_chatgpt_unsupported")
+                self.assertEqual(self.chatgpt(value=value, force=True)["families"]["chatgpt"], expected)
+                self.assertEqual(self.openc.refused(self.settings, "chatgpt"),
+                                 expected == "opencode_chatgpt_unsupported")
                 self.assertFalse(self.due(self.now))
                 self.assertEqual(self.read(self.now), "unbound")
         self.chatgpt(force=True)
@@ -3249,6 +3269,43 @@ class ChatgptUsageTest(unittest.TestCase):
         self.assertEqual(self.read(stale), "unbound")
         self.assertEqual(self.reads, 0)
         self.assertIsNone(self.usage())
+
+    def test_legacy_oauth_methods_prove_account_and_isolate_workspace_account_id(self):
+        creds = importlib.import_module("runtime.accounts.opencode_credentials")
+        expected_token_sharing = creds.digest("chatgpt", "invented-subject", "invented-openai")
+        self.assertIsNone(self.chatgpt(force=True)["families"]["chatgpt"])
+        part = self.openc._part(self.observations._read(self.openc._store(self.settings)), "chatgpt")
+        self.assertEqual(part["account"]["key"], expected_token_sharing)
+        base_gen = part["account"]["generation"]
+
+        for method in ("chatgpt-headless", "chatgpt-browser"):
+            with self.subTest(method=method):
+                no_acct = dict(type="oauth", methodID=method, access=jwt("invented-subject"))
+                self.assertIsNone(self.chatgpt(value=no_acct, force=True)["families"]["chatgpt"])
+                part = self.openc._part(self.observations._read(self.openc._store(self.settings)), "chatgpt")
+                self.assertEqual(part["account"]["key"], expected_token_sharing)
+                self.assertEqual(part["account"]["generation"], base_gen)
+
+                personal = dict(type="oauth", methodID=method, access=jwt("invented-subject"),
+                                metadata=dict(accountID="acct-personal"))
+                self.assertIsNone(self.chatgpt(value=personal, force=True)["families"]["chatgpt"])
+                p_part = self.openc._part(self.observations._read(self.openc._store(self.settings)), "chatgpt")
+                self.assertEqual(p_part["account"]["key"],
+                                 creds.digest("chatgpt", "invented-subject", "invented-openai", "acct-personal"))
+                self.assertNotEqual(p_part["account"]["generation"], base_gen)
+
+                team = dict(type="oauth", methodID=method, access=jwt("invented-subject"),
+                            metadata=dict(accountID="acct-team"))
+                self.assertIsNone(self.chatgpt(value=team, force=True)["families"]["chatgpt"])
+                t_part = self.openc._part(self.observations._read(self.openc._store(self.settings)), "chatgpt")
+                self.assertEqual(t_part["account"]["key"],
+                                 creds.digest("chatgpt", "invented-subject", "invented-openai", "acct-team"))
+                self.assertNotEqual(t_part["account"]["generation"], p_part["account"]["generation"])
+
+                # Reset back to base key for the next subTest iteration.
+                self.assertIsNone(self.chatgpt(force=True)["families"]["chatgpt"])
+                base_gen = self.openc._part(
+                    self.observations._read(self.openc._store(self.settings)), "chatgpt")["account"]["generation"]
 
     def test_a_second_worker_is_busy_while_the_first_holds_the_lock_and_blocks_nothing(self):
         faulthandler.dump_traceback_later(60, exit=True)  # watchdog: a missing barrier handshake must not hang the run
