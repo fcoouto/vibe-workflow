@@ -31,11 +31,15 @@ test("isChatgptUsageLimit recognizes token-sharing and legacy Codex HTTP/WebSock
   assert.equal(isChatgptUsageLimit('{"type":"error","status":429,"error":{"type":"usage_limit_reached"}}'), true)
   assert.equal(isChatgptUsageLimit('{"type":"error","status_code":429,"error":{"code":"usage_limit_reached"}}'), true)
   assert.equal(isChatgptUsageLimit('{"type":"response.failed","response":{"error":{"type":"usage_limit_reached"}}}'), true)
+  assert.equal(isChatgptUsageLimit('{"type":"response.failed","response":{"status":"failed","error":{"type":"usage_limit_reached"}}}'), true)
   assert.equal(isChatgptUsageLimit('{"type":"response.failed","response":{"status":429,"error":{"code":"usage_limit_reached"}}}'), true)
 })
 
 test("isChatgptUsageLimit rejects non-429 statuses, unrelated errors, non-JSON usage_limit_reached, and oversized bodies", () => {
+  assert.equal(isChatgptUsageLimit("subscription_sharing_usage_limit_exceeded"), false)
+  assert.equal(isChatgptUsageLimit('{"status":400,"error":{"message":"subscription_sharing_usage_limit_exceeded"}}'), false)
   assert.equal(isChatgptUsageLimit("subscription_sharing_usage_limit_exceeded", 500), false)
+  assert.equal(isChatgptUsageLimit('{"error":{"type":"usage_limit_reached"}}', 429, { legacy: false }), false)
   assert.equal(isChatgptUsageLimit('{"error":{"type":"usage_limit_reached"}}', 500), false)
   assert.equal(isChatgptUsageLimit('{"type":"error","status":500,"error":{"type":"usage_limit_reached"}}'), false)
   assert.equal(isChatgptUsageLimit('{"type":"error","status_code":400,"error":{"type":"usage_limit_reached"}}'), false)
@@ -124,4 +128,24 @@ test("location, dedupe, enabled, signal, and busy guards work without throwing",
   hAborted.handler(event({ error: err }))
   await flush()
   assert.equal(hAborted.calls.marks, 0)
+
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const hBusy = harness({ context: async () => { await gate; return rows } })
+  hBusy.handler(event({ id: "busy_1", error: err }))
+  hBusy.handler(event({ id: "busy_2", error: err }))
+  release()
+  await flush()
+  assert.equal(hBusy.calls.marks, 1)
+  assert.equal(hBusy.calls.context.length, 1)
+
+  const hDupRows = harness({ context: async () => [assistant("msg_1"), assistant("msg_1")] })
+  hDupRows.handler(event({ id: "dup_row", error: err }))
+  await flush()
+  assert.equal(hDupRows.calls.marks, 0)
+
+  const hMissingRow = harness({ context: async () => [] })
+  hMissingRow.handler(event({ id: "missing_row", error: err }))
+  await flush()
+  assert.equal(hMissingRow.calls.marks, 0)
 })

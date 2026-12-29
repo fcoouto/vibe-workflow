@@ -1207,7 +1207,8 @@ export default {
           parts.push(value)
           size += value.length
         }
-        if (isChatgptUsageLimit(Buffer.concat(parts).toString("utf8"), event.response.status)) markLimit()
+        const text = Buffer.concat(parts).subarray(0, MAX_BYTES).toString("utf8")
+        if (isChatgptUsageLimit(text, event.response.status, { legacy: provider === "openai" })) markLimit()
       } catch {} finally { reader.cancel().catch(() => {}) }
     }, { providerID: "openai" })
     await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })

@@ -3236,11 +3236,22 @@ class ChatgptUsageTest(unittest.TestCase):
                 ("legacy api key", dict(type="api", key="CREDENTIAL-SENTINEL"), "opencode_chatgpt_unsupported"),
                 ("other method", dict(type="oauth", methodID="other", access=jwt("invented-subject")),
                  "opencode_chatgpt_unsupported"),
+                ("unhashable method", dict(type="oauth", methodID=["chatgpt-headless"], access=jwt("invented-subject")),
+                 "opencode_chatgpt_unsupported"),
                 ("no subject token sharing", dict(type="oauth", methodID="chatgpt-token-sharing", access="opaque"),
                  "opencode_chatgpt_unproved"),
                 ("no subject headless", dict(type="oauth", methodID="chatgpt-headless", access="opaque"),
                  "opencode_chatgpt_unproved"),
                 ("no subject browser", dict(type="oauth", methodID="chatgpt-browser", access="opaque"),
+                 "opencode_chatgpt_unproved"),
+                ("blank accountID headless", dict(type="oauth", methodID="chatgpt-headless",
+                                                  access=jwt("invented-subject"), metadata=dict(accountID="   ")),
+                 "opencode_chatgpt_unproved"),
+                ("non-string accountID browser", dict(type="oauth", methodID="chatgpt-browser",
+                                                      access=jwt("invented-subject"), metadata=dict(accountID=123)),
+                 "opencode_chatgpt_unproved"),
+                ("non-dict metadata headless", dict(type="oauth", methodID="chatgpt-headless",
+                                                    access=jwt("invented-subject"), metadata="bad"),
                  "opencode_chatgpt_unproved")):
             with self.subTest(label=label):
                 self.assertEqual(self.chatgpt(value=value, force=True)["families"]["chatgpt"], expected)

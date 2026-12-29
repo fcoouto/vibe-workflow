@@ -8,19 +8,22 @@ const MAX_ID = 256
 const MAX_SEEN = 256
 const LOOKUP_MS = 2000
 
-const statusMismatch = (value) => value !== undefined && value !== null && value !== 429
+const eventStatusMismatch = (value) => value !== undefined && value !== null && value !== 429
+const numericStatusMismatch = (value) => typeof value === "number" && value !== 429
 
 // True when `body` carries a ChatGPT subscription usage-limit error (token sharing or legacy Codex HTTP/WebSocket).
-// If an explicit HTTP/frame status is present, it must be 429; WebSocket frames often omit `error.status`.
-export function isChatgptUsageLimit(body, status) {
-  if (typeof body !== "string" || !body || body.length > MAX_BODY || statusMismatch(status)) return false
-  if (body.includes(TOKEN_SHARING_CODE)) return true
+// Explicit HTTP/event statuses must be 429; WebSocket frames often omit `error.status` and may carry string
+// `response.status: "failed"`, so only numeric frame statuses reject non-429 values.
+export function isChatgptUsageLimit(body, status, { legacy = true } = {}) {
+  if (typeof body !== "string" || !body || body.length > MAX_BODY || eventStatusMismatch(status)) return false
+  if (status === 429 && body.includes(TOKEN_SHARING_CODE)) return true
+  if (!legacy) return false
   let parsed
   try { parsed = JSON.parse(body) } catch { return false }
   if (!parsed || typeof parsed !== "object") return false
-  if (statusMismatch(parsed.status) || statusMismatch(parsed.status_code)) return false
+  if (numericStatusMismatch(parsed.status) || numericStatusMismatch(parsed.status_code)) return false
   const response = parsed.response && typeof parsed.response === "object" ? parsed.response : null
-  if (response && (statusMismatch(response.status) || statusMismatch(response.status_code))) return false
+  if (response && (numericStatusMismatch(response.status) || numericStatusMismatch(response.status_code))) return false
   for (const candidate of [parsed.error, response?.error]) {
     if (candidate && typeof candidate === "object"
         && (candidate.type === LEGACY_USAGE_CODE || candidate.code === LEGACY_USAGE_CODE)) {

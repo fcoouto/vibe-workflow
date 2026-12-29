@@ -88,15 +88,19 @@ def chatgpt(rows):
     row = selected(rows, 'openai')
     value = row['value'] if row else {}
     method = value.get('methodID') if value.get('type') == 'oauth' else None
-    if method not in CHATGPT_METHODS:
+    if type(method) is not str or method not in CHATGPT_METHODS:
         raise ReadError('opencode_chatgpt_unsupported')
     sub = subject(value.get('access'))
     if sub is None:
         raise ReadError('opencode_chatgpt_unproved')
     if method in CHATGPT_LEGACY_METHODS:
         metadata = value.get('metadata')
-        account_id = metadata.get('accountID') if type(metadata) is dict else None
-        if routing._text(account_id) and account_id.strip():
+        if metadata is not None and type(metadata) is not dict:
+            raise ReadError('opencode_chatgpt_unproved')
+        if type(metadata) is dict and metadata.get('accountID') is not None:
+            account_id = metadata['accountID']
+            if not routing._text(account_id) or not account_id.strip():
+                raise ReadError('opencode_chatgpt_unproved')
             return digest('chatgpt', sub, row['id'], account_id)
     return digest('chatgpt', sub, row['id'])
 
