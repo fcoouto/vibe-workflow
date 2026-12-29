@@ -177,13 +177,15 @@ class _Node:
     def __init__(self, name, info, row):
         self.name, self.row, self.children = name, row, []
         self.folder = stat.S_ISDIR(info.st_mode)
-        self.seen = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
-        if not self.folder:
-            self.seen += (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        self.inode = (info.st_dev, info.st_ino)
+        self.seen = (*self.inode, stat.S_IFMT(info.st_mode)) if self.folder else (
+            *self.inode, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-    def unchanged(self, info):
-        seen = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
-        return self.seen == (seen if self.folder else (*seen, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    def unchanged(self, info, unlinked=()):
+        if self.folder:
+            return self.seen == (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+        seen = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return self.seen[:-1] == seen[:-1] if self.inode in unlinked else self.seen == seen
 
     def walk(self):
         yield self
@@ -331,19 +333,20 @@ def _removable(root, summary, allowed):
     return None
 
 
-def _delete(parent, node, device):
+def _delete(parent, node, device, unlinked):
     """Remove one scanned entry through its folder's descriptor. Anything that is not what was scanned stops it."""
-    if not node.unchanged(os.stat(node.name, dir_fd=parent, follow_symlinks=False)):
+    if not node.unchanged(os.stat(node.name, dir_fd=parent, follow_symlinks=False), unlinked):
         raise Refused(f"{node.row['path']!r} changed before it was removed")
     if not node.folder:
         os.unlink(node.name, dir_fd=parent)
+        unlinked.add(node.inode)
         return
     descriptor = _open_folder(parent, node.name, device, node)
     try:
         if {os.fsencode(name) for name in os.listdir(descriptor)} != {child.name for child in node.children}:
             raise Refused(f"{node.row['path']!r} changed before it was removed")
         for child in node.children:
-            _delete(descriptor, child, device)
+            _delete(descriptor, child, device, unlinked)
     finally:
         os.close(descriptor)
     os.rmdir(node.name, dir_fd=parent)
@@ -364,7 +367,7 @@ def _take(top, parts, shown, check, done):
     try:
         try:
             parent, device = _parent(top, parts, opened)
-            _delete(parent, root, device)
+            _delete(parent, root, device, set())
         finally:
             for descriptor in opened:
                 os.close(descriptor)
