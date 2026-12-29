@@ -161,7 +161,8 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.assertIs(found["paid_eligible"], True)
 
     def test_paid_eligible_false_for_agy_unavailable_and_other_refusals_on_chatgpt(self):
-        for reason in ('agy_unavailable', 'opencode_go_unsupported', 'opencode_google_unsupported', 'opencode_timeout'):
+        for reason in ('agy_unavailable', 'opencode_go_unsupported', 'opencode_google_unsupported',
+                       'opencode_chatgpt_unproved', 'opencode_timeout'):
             opencode_account._transition(self.settings, "chatgpt",
                                          lambda part, reason=reason: dict(part, failure=dict(at=NOW, reason=reason)))
             self.assertIs(self.answer(request([CHATGPT]), Unbilled(CHATGPT_PATH))["paid_eligible"], False, reason)

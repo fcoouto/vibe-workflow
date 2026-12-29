@@ -28,6 +28,7 @@ import { createAgyLimitHandler } from "./src/agy-limit-events.js"
 import { agyWorkflowNotes, bridgeNote, createAgyNotes, SUBAGENT_GUARD } from "./src/agy-notes.js"
 import { createAgySessionMove } from "./src/agy-session-move.js"
 import { startEndpoint } from "./src/orchestrator-endpoint.js"
+import { createChatgptLimitHandler, isChatgptUsageLimit } from "./src/chatgpt-limit-events.js"
 import { createClaudeLimitHandler } from "./src/claude-limit-events.js"
 import { createGoogleLimitHandler } from "./src/google-limit-events.js"
 import { childSession, createRatingReminder, ratingVoteKey, REMINDER_PREFIX, reminderLine } from "./src/rating-reminder.js"
@@ -674,6 +675,8 @@ export default {
       drainMarks()
     }
     const subscription = new AbortController()
+    const chatgptLimit = createChatgptLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
+      enabled: async () => (await inspectRouter()).state === "on", mark: markLimit })
     const claudeLimit = createClaudeLimitHandler(ctx, { location: ctx.location, signal: subscription.signal,
       enabled: async () => (await inspectRouter()).state === "on",
       probe: (request) => runRouter(request, { directory, stateDir: state, signal: subscription.signal, operation: "claude_limit" }) })
@@ -687,8 +690,7 @@ export default {
     // OpenCode 2.2.6 ignores session.error with a warning; the step failure carries the error in data.
     if (ctx.event?.subscribe) (async () => {
       for await (const event of await ctx.event.subscribe({ types: ["session.step.failed"], signal: subscription.signal })) {
-        const error = event?.data?.error ?? event?.error ?? event?.properties?.error
-        if (error?.type === "provider.chatgpt-limit") markLimit()
+        chatgptLimit(event)
         claudeLimit(event)
         agyLimit(event)
       }
@@ -1205,7 +1207,7 @@ export default {
           parts.push(value)
           size += value.length
         }
-        if (Buffer.concat(parts).toString("utf8").includes("subscription_sharing_usage_limit_exceeded")) markLimit()
+        if (isChatgptUsageLimit(Buffer.concat(parts).toString("utf8"), event.response.status)) markLimit()
       } catch {} finally { reader.cancel().catch(() => {}) }
     }, { providerID: "openai" })
     await ctx.session.hook("http.response", googleLimit.handle, { providerID: "google-ai-plan" })

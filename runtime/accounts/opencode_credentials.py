@@ -80,13 +80,24 @@ def google_token(rows, key, now_ms):
     return access
 
 
+CHATGPT_LEGACY_METHODS = frozenset({'chatgpt-browser', 'chatgpt-headless'})
+CHATGPT_METHODS = frozenset({'chatgpt-token-sharing', *CHATGPT_LEGACY_METHODS})
+
+
 def chatgpt(rows):
     row = selected(rows, 'openai')
     value = row['value'] if row else {}
-    sub = subject(value.get('access')) if value.get('type') == 'oauth' \
-        and value.get('methodID') == 'chatgpt-token-sharing' else None
-    if sub is None:
+    method = value.get('methodID') if value.get('type') == 'oauth' else None
+    if method not in CHATGPT_METHODS:
         raise ReadError('opencode_chatgpt_unsupported')
+    sub = subject(value.get('access'))
+    if sub is None:
+        raise ReadError('opencode_chatgpt_unproved')
+    if method in CHATGPT_LEGACY_METHODS:
+        metadata = value.get('metadata')
+        account_id = metadata.get('accountID') if type(metadata) is dict else None
+        if routing._text(account_id) and account_id.strip():
+            return digest('chatgpt', sub, row['id'], account_id)
     return digest('chatgpt', sub, row['id'])
 
 

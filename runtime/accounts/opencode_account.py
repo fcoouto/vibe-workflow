@@ -11,9 +11,11 @@ store.
   login. Its identity is the native one (`claude_usage.account`, rechecked at every read); when it is not current,
   the existing native reader runs once, asking for `5h`/`7d` only when a route demands them (else `need=()`). Its
   zero-token `get_usage` exchange is how that identity is read. None proved: refused.
-- ChatGPT: the active `openai` credential must be `oauth`/`chatgpt-token-sharing`. The key is the access JWT's `sub`
-  claim (its payload is decoded locally; no signature check is possible or claimed) with the credential id, so a token
-  refresh keeps the generation.
+- ChatGPT: the active `openai` credential must be `oauth` with one of OpenCode's subscription methods
+  (`chatgpt-token-sharing`, `chatgpt-browser`, `chatgpt-headless`). The key is the access JWT's `sub` claim (its payload
+  is decoded locally; no signature check is possible or claimed) with the credential id (plus `metadata.accountID` when
+  present on legacy Codex methods so personal and Team workspaces do not share continuity), so a token refresh keeps the
+  generation.
 - Go: the active `opencode-go` key and the active `opencode` Console login (`accountID`, `orgID`), whose org must be
   the `x-opencode-org-id` header the Go provider sends. Quota comes from Go's documented usage endpoint, using that
   key rather than the Console login. A replaced key or another Console account changes the generation.
@@ -68,7 +70,8 @@ REFUSED = ('opencode_claude_unsupported', 'opencode_chatgpt_unsupported', 'openc
            'opencode_go_workspace_mismatch', 'opencode_google_unsupported',
            'agy_unavailable')  # refusal or change: continuity ends
 REASONS = ('reader_busy', 'opencode_unavailable', 'opencode_exited', 'opencode_timeout', 'opencode_output_invalid',
-           'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_go_provider_unlisted', *REFUSED,
+           'opencode_credential_invalid', 'opencode_claude_unproved', 'opencode_chatgpt_unproved',
+           'opencode_go_provider_unlisted', *REFUSED,
            'observation_store_unsafe', 'observation_store_invalid', 'agy_read_failed')
 ReadError = lifecycle.ReadError
 
