@@ -793,15 +793,15 @@ from pathlib import Path
 Path("request.json").write_text(sys.stdin.read())
 print(json.dumps(dict(state="no_selection", route=None, reason="no_recommendation", excluded=[],
     admission=False, reservation=False, spend_permit=False)))
-`, async () => listed(info({ id: "sees", capabilities: { tools: true, input: ["text", "image"] } }),
-    info({ id: "reads", capabilities: { tools: true, input: ["text"] } }), info({ id: "silent" })))
+`, async () => listed(info({ id: "reads", capabilities: { tools: true, input: ["text"] } }),
+    info({ id: "silent" }), info({ id: "sees", capabilities: { tools: true, input: ["text", "image"] } })))
   try {
     const sent = async (extra) => {
       await f.execute(undefined, "ses_a", extra)
       return JSON.parse(await readFile(join(f.root, "request.json"), "utf8"))
     }
     const images = await sent({ needs_images: true })
-    assert.deepEqual(images.models.map((m) => [m.id, m.images]), [["sees", undefined], ["reads", false], ["silent", false]])
+    assert.deepEqual(images.models.map((m) => [m.id, m.images]), [["sees", undefined], ["reads", false], ["silent", null]])
     assert.ok(!("needs_images" in images))
     assert.ok((await sent({})).models.every((m) => !("images" in m)))
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }

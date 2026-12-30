@@ -248,7 +248,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     unique = {}
     for item in routing_paths.routes(models, rules):
         unique.setdefault(item['route'], item)
-    pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, keys={}, creators={}, labs={}, named=set(),
+    pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, blind=0, keys={}, creators={}, labs={}, named=set(),
                 allkeys=None, routed=[], had=False, cache=None, wanted=set(), now=now, fixed=fixed, source=source)
     if not unique:
         if 'included_models' in constraints:
@@ -299,8 +299,10 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     for item in kept + paused:
         on_hold = item['route'] in pending
         if item.get('blind'):
-            if not on_hold:
-                excluded.append(dict(route=item['route'], reason='constraint'))
+            # A model on hold is in the list already, for a quota that would not help when it returns.
+            excluded[:] = [entry for entry in excluded if entry['route'] != item['route']]
+            excluded.append(dict(route=item['route'], reason=item['blind']))
+            pool['blind'] += not on_hold
             continue
         key = keys[item['route']]
         efforts = allowed.get(item['route'])
@@ -413,6 +415,8 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
 
 
 def _empty_reason(pool):
+    if pool['kept'] and pool['blind'] == pool['kept']:
+        return 'no_image_input'
     return 'no_eligible_route' if pool['candidates'] \
         else 'unscored' if pool['unscored'] == pool['kept'] else 'no_recommendation'
 

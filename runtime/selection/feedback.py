@@ -15,7 +15,7 @@ LOCK = '.feedback.lock'
 HALF_LIFE = 30 * 86400
 MIN_SESSIONS = 3
 MAX_KEYS = 400
-MAX_AREAS = 32  # stores of areas a program named; a name per job would add files for ever and never reach 3 sessions
+MAX_AREAS = 32  # areas named by programs; a name per job would add files for ever and never reach 3 sessions
 MAX_VOTES = 5000
 MAX_SESSIONS = 10
 MAX_COMMENTS = 3
@@ -190,7 +190,8 @@ def _record(card, state_dir, now):
     # Coding in an area is still coding, so it counts in general too. Work a program names itself is not.
     stores = [area] if area is None or area not in routing.CODING_AREAS else [None, area]
     if area is not None and area not in routing.CODING_AREAS and not (state_dir / _names(area)[0]).exists() \
-            and len(list(state_dir.glob('router-feedback.*.json'))) >= MAX_AREAS:
+            and len({path.name for path in state_dir.glob('router-feedback.*.json')}
+                    - {_names(name)[0] for name in routing.CODING_AREAS}) >= MAX_AREAS:
         return _refused('too_many_areas')
     answers = [_kept(clean, state_dir, int(now), store) for store in stores]
     return next((answer for answer in answers if answer['state'] == 'recorded'), answers[0])

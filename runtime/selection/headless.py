@@ -7,8 +7,9 @@ from pathlib import Path
 from runtime.accounts import metered_source, opencode_account, routing_observations
 from runtime.selection import routing_paths, selector
 
-PASSING = frozenset({'quota_exhausted', 'constraint', 'context_limit'})
-ELIGIBLE = ('no_eligible_route', 'no_recommendation')  # `no_models` is never eligible: a failed list opens no paid pass
+# `image_input_unknown` is not here: a reading that is missing never opens a paid tier.
+PASSING = frozenset({'quota_exhausted', 'constraint', 'context_limit', 'no_image_input'})
+ELIGIBLE = ('no_eligible_route', 'no_recommendation', 'no_image_input')  # `no_models` is never eligible: a failed list opens no paid pass
 
 
 def _chatgpt_unsupported(settings, route):

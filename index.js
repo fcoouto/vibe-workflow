@@ -56,6 +56,7 @@ const actions = new Map([
   ["model_not_found", "Check the requested model name and provider."],
   ["ambiguous_model", "Ask your human partner which of the matching models they meant."],
   ["unsupported_effort", "No matching subscription offers the requested effort. Ask before changing it."],
+  ["no_image_input", "None of the models left reads images."],
   ["unscored", "No scored model fits this task yet."],
   ["invalid_request", "Send v: 2 with task facts files, spec, risk."],
   ["no_recommendation", "No model clears this task's level within its constraints."],
@@ -545,8 +546,9 @@ export default {
     // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
     // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
     // `accepts` replaces the fixed predicate for the headless call, which lists every tier's models at once.
-    // `images` marks a model that does not say it reads images. It stays in the list: the selector leaves it out, and
-    // still needs it to know a review's author and whether every plan's catalog has loaded.
+    // `images` marks a model that reads no images (false), or whose host entry does not say (null). It stays in the
+    // list, after the others: the selector leaves it out, and still needs it to know a review's author and whether every
+    // plan's catalog has loaded.
     async function models({ signal, wait = true, routable: accepts = routable, images = false } = {}) {
       if (!ctx.model) return []
       try {
@@ -569,9 +571,12 @@ export default {
         // earlier tier for a long later one. A model in two tiers sorts with the first; the sort is stable.
         const tiers = [routable, headlessRoutable.api, headlessRoutable.aggregator]
         const rank = (m) => { const at = tiers.findIndex((tier) => tier(m.providerID, m.id)); return at === -1 ? tiers.length : at }
-        const ordered = accepts === routable ? kept : [...kept].sort((a, b) => rank(a) - rank(b))
+        const input = (m) => Array.isArray(m.capabilities?.input) ? m.capabilities.input.includes("image") : null
+        const blind = (m) => Number(images && input(m) !== true)
+        const ordered = accepts === routable && !images ? kept
+          : [...kept].sort((a, b) => rank(a) - rank(b) || blind(a) - blind(b))
         return ordered.slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
-          ...(images && !(Array.isArray(m.capabilities?.input) && m.capabilities.input.includes("image")) && { images: false }),
+          ...(blind(m) === 1 && { images: input(m) }),
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
             .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),

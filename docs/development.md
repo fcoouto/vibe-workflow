@@ -504,12 +504,14 @@ headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because
 - A pick with a coding area uses the area's ratings once they come from 3 sessions, and the general ones until then. A
   pick with a program's own area never uses general ratings: they say little about work that is not coding.
 
-- At most 32 area stores: a card for a new program area after that answers `too_many_areas`.
+- At most 32 areas named by programs: a card for a new one after that answers `too_many_areas`. Delete an area's store to
+  free a place.
 
 `needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
-2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model `images: false` in the
-request and the selector excludes it as `constraint`. It stays in the list, so a review's author is still recognised, and a
-subscription with only text models still counts as loaded and may open a paid tier.
+2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model in the request, `images:
+false` or, when the entry says nothing, `null`, and the selector excludes it as `no_image_input` or `image_input_unknown`. It
+stays in the list, so a review's author is still recognised. A subscription with only text models counts as loaded and may
+open a paid tier; an unknown entry keeps paid tiers shut.
 
 ## Rating reminder: what is known
 
@@ -1870,10 +1872,10 @@ returns the subscription answer, with its excluded list and retry time.
 
 `paid_eligible` (`runtime/selection/headless.py`) is true only when all of these hold:
 
-- the reason is `no_eligible_route` or `no_recommendation` (`no_models` never qualifies, so a failed model list opens
+- the reason is `no_eligible_route`, `no_recommendation` or `no_image_input` (`no_models` never qualifies, so a failed model list opens
   nothing);
 - every routed subscription model is in the excluded list;
-- every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a ChatGPT route
+- every exclusion is `quota_exhausted`, `constraint`, `context_limit` or `no_image_input`, or `billing_unverified` on a ChatGPT route
   whose stored settled failure is `opencode_chatgpt_unsupported`;
 - every subscription family signed in on this account lists at least one model in the judged list. The account store
   decides: a family counts as signed in when it has a stored account record (even an aged-out or pending one) or a

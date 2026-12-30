@@ -107,13 +107,14 @@ class FeedbackTest(unittest.TestCase):
 
     def test_a_program_cannot_make_areas_without_end(self):
         with mock.patch.object(self.feedback, "MAX_AREAS", 2):
+            self.record(self.card(area="backend"))
             self.record(self.card(area="page-a"))
             self.record(self.card(area="page-b"))
             refused = self.feedback.record(self.card(area="page-c"), state_dir=self.state, now=NOW)
             self.assertEqual(refused, dict(state="refused", reason="too_many_areas"))
             self.record(self.card(number=2, area="page-a"))
             self.record(self.card(area="frontend"))
-        self.assertEqual(len(self.files()), 4)
+        self.assertEqual(len(self.files()), 5)
 
     def test_a_bad_area_writes_nothing(self):
         for area in ("", "Page", "a/b", "../x", "a.b", 3):
