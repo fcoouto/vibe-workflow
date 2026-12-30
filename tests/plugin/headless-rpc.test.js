@@ -228,6 +228,24 @@ test("paid_tiers true and paid_eligible runs the api pass, then aggregator only 
   assert.equal(viaAggregator.paid_tier, "aggregator")
 })
 
+test("paid_tiers only goes straight to the paid passes and never sends a subscription model", async (t) => {
+  const only = { v: 1, enabled: true, paid_tiers: "only" }
+  const f = await fixture(t, { gate: only, list: [model("opencode-go", "glm-x"), ...MODELS], answers: [none(), selected("openrouter", "vendor/z")] })
+  const answer = await select(f)
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless", "--metered", "api", "--paid-only"],
+    ["--headless", "--metered", "aggregator", "--paid-only"]])
+  assert.deepEqual(f.runs.map((entry) => entry.body.models.map((item) => item.provider)), [["openai", "anthropic"], ["openrouter"]])
+  assert.equal(answer.state, "selected")
+  assert.equal(f.models.length, 1)
+  assert.equal(f.models[0].routable("opencode-go", "glm-x"), false)
+
+  const refused = await fixture(t, { gate: only, list: [MODELS[1]], answers: [none({ reason: "no_recommendation" })] })
+  assert.equal((await select(refused)).reason, "no_recommendation")
+  const empty = await fixture(t, { gate: only, list: [] })
+  assert.equal((await select(empty)).reason, "no_models")
+  assert.equal(empty.runs.length, 0)
+})
+
 test("a selected below_level subscription answer opens no paid pass", async (t) => {
   const f = await fixture(t, { gate: { v: 1, enabled: true, paid_tiers: true },
     answers: [selected("openai", "gpt-x", { below_level: true, paid_eligible: true })] })

@@ -23,7 +23,7 @@ class MeteredSourceTest(unittest.TestCase):
 
     def test_shipped_rules_are_metered_api_and_aggregator_only(self):
         self.assertEqual({rule['provider']: rule['paid_tier'] for rule in self.rules},
-                         {'anthropic': 'api', 'openai': 'api', 'openrouter': 'aggregator'})
+                         {'anthropic': 'api', 'openai': 'api', 'google': 'api', 'openrouter': 'aggregator'})
         for rule in self.rules:
             self.assertEqual(rule['billing_class'], 'metered')
             self.assertEqual(rule['windows'], [])

@@ -23,6 +23,9 @@ COMMENT_MAX = 280
 SIZE_GROUPS = ('short', 'long')
 SAME_LAB_WEIGHT = 0.5
 FAMILY_WEIGHT = 0.5
+MIN_WEIGHT = 1.5  # votes left after fading, below which old ratings say nothing
+CAP = 0.10  # of the anchor score, either way
+MEASURED_CAP = 0.60  # a cheap model that keeps failing a program's jobs has to lose the pick, and price comes first
 WEIGHT_MAX = 10 ** 6  # a sanity bound on stored totals, far above any real count
 AT_MAX = 10 ** 15  # a sanity bound on stored times (seconds)
 LAB = re.compile(r'~?[a-z0-9][a-z0-9-]{0,63}')
@@ -226,7 +229,8 @@ def _record_in(clean, state_dir, now, area):
         entry['wr'] = entry['wr'] * factor
         entry['at'] = now
         rater = clean['rater']
-        weight = SAME_LAB_WEIGHT if rater is None or rater[0] == creator else 1.0
+        by_program = area is not None and area not in routing.CODING_AREAS
+        weight = 1.0 if by_program or rater is not None and rater[0] != creator else SAME_LAB_WEIGHT
         entry['w'] += weight
         entry['wr'] += weight * clean['rating']
         if entry['w'] > WEIGHT_MAX:  # scale both totals together: the mean stays
@@ -256,24 +260,31 @@ def record(card, *, state_dir, now):
         return _refused('store_error')
 
 
-def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, now):
-    """Decayed card record for one model, kind and size: dict(sessions=int, adjustment=float)."""
+def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, now, measured=False):
+    """Decayed card record for one model, kind and size: dict(sessions=int, adjustment=float).
+
+    An opinion is compared with what the other models get for the same work, because models rate each other kindly: 4.2
+    is a bad mark where the rest gets 4.8. A `measured` rating is the result of a program's job and stands on its own."""
     creator = _lab(creator)
-    sessions = set()
-    own_w = own_wr = family_w = family_wr = 0.0
+    sessions, peers, peer_sessions = set(), set(), set()
+    own_w = own_wr = family_w = family_wr = peer_w = peer_wr = 0.0
     for name, entry in (store or {}).get('keys', {}).items():
         parsed = _parse_key(name)
-        if parsed is None:
+        if parsed is None or parsed[2:] != (work_kind, size_group):
             continue
-        lab, model, kind, size = parsed
+        lab, model = parsed[:2]
         factor = _factor(entry['at'], now)
-        if (lab, model, kind, size) == (creator, key, work_kind, size_group):
-            own_w, own_wr = entry['w'] * factor, entry['wr'] * factor
-        elif lab == creator and kind == work_kind and size == size_group \
-                and entry['family'] == family and scores.version(model) < scores.version(key):
-            family_w += entry['w'] * factor
-            family_wr += entry['wr'] * factor
+        w, wr = entry['w'] * factor, entry['wr'] * factor
+        if (lab, model) == (creator, key):
+            own_w, own_wr = w, wr
+        elif lab == creator and entry['family'] == family and scores.version(model) < scores.version(key):
+            family_w += w
+            family_wr += wr
         else:
+            peers.add((lab, model))
+            peer_sessions.update(entry['sessions'])
+            peer_w += w
+            peer_wr += wr
             continue
         sessions.update(entry['sessions'])
     counted = len(sessions)
@@ -282,15 +293,24 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
             or n <= 0 or counted < MIN_SESSIONS:
         return dict(sessions=counted, adjustment=0.0)
     mean = (own_wr + FAMILY_WEIGHT * family_wr) / n
+    if measured:
+        if n < MIN_WEIGHT:
+            return dict(sessions=counted, adjustment=0.0)
+        share = MEASURED_CAP * (mean - 3) / 2 * n / (n + 2) if mean < 3 else CAP * (mean - 3) / 2 * n / (n + 5)
+        return dict(sessions=counted, adjustment=anchor * share)
     d = (mean - 3) / 3 if mean < 3 else (mean - 3) / 2
-    cap = 0.10 * anchor
+    if len(peers) >= 2 and len(peer_sessions) >= MIN_SESSIONS and peer_w >= MIN_WEIGHT:
+        against = max(-1.0, min(1.0, mean - peer_wr / peer_w))
+        d = min(d, against) if mean < 3 else against  # a bad mark stays bad among worse ones
+    cap = CAP * anchor
     return dict(sessions=counted, adjustment=max(-cap, min(cap, cap * d * n / (n + 5))))
 
 
 def for_area(store, area_store, area, **model):
     """`adjustment` from the area's ratings. A coding area with too few of them uses the general ones."""
-    if area is not None:
-        facts = adjustment(area_store, **model)
-        if facts['sessions'] >= MIN_SESSIONS or area not in routing.CODING_AREAS:
-            return facts
-    return adjustment(store, **model)
+    if area is None:
+        return adjustment(store, **model)
+    if area not in routing.CODING_AREAS:
+        return adjustment(area_store, measured=True, **model)
+    facts = adjustment(area_store, **model)
+    return facts if facts['sessions'] >= MIN_SESSIONS else adjustment(store, **model)

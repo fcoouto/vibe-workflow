@@ -61,17 +61,18 @@ def select_subscription(request, *, state_dir, cancelled=None):
     return answer
 
 
-def _allowed(rule, settings):
-    """A rule for a subscription's own provider (the OpenAI API beside ChatGPT) only after that subscription is refused."""
+def _allowed(rule, settings, paid_only):
+    """A rule for a subscription's own provider (the OpenAI API beside ChatGPT) only after that subscription is refused.
+    `paid_only`: the owner says there is no subscription here, and nothing stored a refusal to prove it."""
     family = rule.get('subscription_family')
-    return family is None or opencode_account.refused(settings, family)
+    return paid_only or family is None or opencode_account.refused(settings, family)
 
 
-def select_metered(request, tier, *, state_dir, cancelled=None):
+def select_metered(request, tier, *, state_dir, cancelled=None, paid_only=False):
     """One metered tier: its shipped rules, pay-per-use billing, strict review order."""
     settings = Path(state_dir) / 'router.json'
     rules = [rule for rule in routing_paths.load_rules(routing_paths.METERED)['paths']
-             if rule['paid_tier'] == tier and _allowed(rule, settings)]
+             if rule['paid_tier'] == tier and _allowed(rule, settings, paid_only)]
     answer = selector.select(request, state_dir=state_dir, source=metered_source.MeteredSource(settings),
                              cancelled=cancelled, rules=rules, strict_lab=True)
     if answer.get('state') == 'selected':

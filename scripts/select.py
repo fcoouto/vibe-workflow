@@ -181,7 +181,8 @@ def usage_refresh(args, raw):
 def headless_answer(args, request, cancelled):
     """The headless pass: `--metered` names one paid tier, otherwise the subscription pass runs."""
     if args.metered:
-        return headless.select_metered(request, args.metered, state_dir=Path(args.state_dir), cancelled=cancelled)
+        return headless.select_metered(request, args.metered, state_dir=Path(args.state_dir), cancelled=cancelled,
+                                       paid_only=args.paid_only)
     return headless.select_subscription(request, state_dir=Path(args.state_dir), cancelled=cancelled)
 
 
@@ -202,12 +203,15 @@ def main():
     parser.add_argument("--agy-limit", action="store_true")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--metered", choices=("api", "aggregator"))
+    parser.add_argument("--paid-only", action="store_true")
     args = parser.parse_args()
     # The worker mode reports its own fixed state for conflicting flags.
     if args.allow_fetch and not (args.check_setup or args.usage_refresh):
         parser.error("--allow-fetch needs --check-setup")
     if args.metered and not args.headless:
         parser.error("--metered needs --headless")
+    if args.paid_only and not args.metered:
+        parser.error("--paid-only needs --metered")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:

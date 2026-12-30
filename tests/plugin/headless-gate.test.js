@@ -91,8 +91,12 @@ test("a gate file whose enabled is not the boolean true keeps headless off", asy
   assert.deepEqual(await readGate(root), OFF)
 })
 
-test("a gate file whose paid_tiers is not a boolean keeps headless off", async (t) => {
-  for (const paid_tiers of ["true", 1, null]) {
+test("paid_tiers only is its own state", async (t) => {
+  assert.deepEqual(await readGate(gate(sandbox(t), text({ ...VALID, paid_tiers: "only" }))), { enabled: true, paid_tiers: "only" })
+})
+
+test("a gate file whose paid_tiers is no known value keeps headless off", async (t) => {
+  for (const paid_tiers of ["true", "yes", "ONLY", 1, null]) {
     const root = gate(sandbox(t), text({ ...VALID, paid_tiers }))
     assert.deepEqual(await readGate(root), OFF, `paid_tiers ${JSON.stringify(paid_tiers)}`)
   }
