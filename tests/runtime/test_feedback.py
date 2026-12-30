@@ -67,6 +67,61 @@ class FeedbackTest(unittest.TestCase):
                                         work_kind=work_kind, size_group=size_group,
                                         anchor=anchor, now=now)
 
+    def files(self):
+        return sorted(path.name for path in self.state.iterdir() if path.suffix == ".json")
+
+    def test_a_coding_area_is_recorded_beside_the_general_store_and_another_area_alone(self):
+        self.record(self.card(area="frontend"))
+        self.assertEqual(self.files(), ["router-feedback.frontend.json", "router-feedback.json"])
+        self.record(self.card(number=2, area="page-build"))
+        self.assertEqual(self.files(), ["router-feedback.frontend.json", "router-feedback.json", "router-feedback.page-build.json"])
+        general = self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]
+        self.assertEqual(general["sessions"], [session(1)])
+        self.assertEqual(list(self.feedback.load(self.state, "page-build")["keys"]), [ANTHROPIC_KEY])
+
+    def test_one_session_rates_a_model_once_per_area(self):
+        self.record(self.card(area="frontend"))
+        self.record(self.card(area="backend"))
+        refused = self.feedback.record(self.card(area="backend"), state_dir=self.state, now=NOW)
+        self.assertEqual(refused, dict(state="refused", reason="already_rated"))
+        self.assertEqual(self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]["w"], 1.0)
+
+    def test_one_unsafe_store_never_hides_what_the_other_store_kept(self):
+        for unsafe in ("router-feedback.frontend.json", "router-feedback.json"):
+            with self.subTest(unsafe=unsafe), tempfile.TemporaryDirectory() as folder:
+                state = Path(folder).resolve() / "smart-router"
+                state.mkdir(mode=0o700)
+                (state / unsafe).symlink_to(state / "elsewhere")
+                self.assertEqual(self.feedback.record(self.card(area="frontend"), state_dir=state, now=NOW),
+                                 dict(state="recorded"))
+                kept = None if unsafe.count(".") == 2 else "frontend"
+                self.assertEqual(list(self.feedback.load(state, kept)["keys"]), [ANTHROPIC_KEY])
+
+    def test_a_damaged_area_store_leaves_the_general_one_alone(self):
+        self.record(self.card(area="frontend"))
+        (self.state / "router-feedback.frontend.json").write_text("{")
+        self.assertIsNone(self.feedback.load(self.state, "frontend"))
+        self.record(self.card(number=2, area="frontend"))
+        self.assertEqual(self.feedback.load(self.state, "frontend")["keys"][ANTHROPIC_KEY]["sessions"], [session(2)])
+        self.assertEqual(self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]["sessions"], [session(1), session(2)])
+
+    def test_a_program_cannot_make_areas_without_end(self):
+        with mock.patch.object(self.feedback, "MAX_AREAS", 2):
+            self.record(self.card(area="backend"))
+            self.record(self.card(area="page-a"))
+            self.record(self.card(area="page-b"))
+            refused = self.feedback.record(self.card(area="page-c"), state_dir=self.state, now=NOW)
+            self.assertEqual(refused, dict(state="refused", reason="too_many_areas"))
+            self.record(self.card(number=2, area="page-a"))
+            self.record(self.card(area="frontend"))
+        self.assertEqual(len(self.files()), 5)
+
+    def test_a_bad_area_writes_nothing(self):
+        for area in ("", "Page", "a/b", "../x", "a.b", 3):
+            refused = self.feedback.record(self.card(area=area), state_dir=self.state, now=NOW)
+            self.assertEqual(refused, dict(state="refused", reason="invalid"), area)
+        self.assertEqual(self.files(), [])
+
     def write_store_file(self, raw, mode=0o600, state=None):
         path = (state or self.state) / self.feedback.FILE
         path.write_bytes(raw)

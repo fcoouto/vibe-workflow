@@ -15,6 +15,7 @@ LOCK = '.feedback.lock'
 HALF_LIFE = 30 * 86400
 MIN_SESSIONS = 3
 MAX_KEYS = 400
+MAX_AREAS = 32  # areas named by programs; a name per job would add files for ever and never reach 3 sessions
 MAX_VOTES = 5000
 MAX_SESSIONS = 10
 MAX_COMMENTS = 3
@@ -46,6 +47,12 @@ def _bounded(value, limit):
 
 def _at(value):
     return type(value) is int and 0 <= value <= AT_MAX
+
+
+def _names(area):
+    """The file and lock of one store. An area has files of its own, in the same format: a version that knows no
+    areas would take an unknown entry in the general store for damage and replace that store."""
+    return (FILE, LOCK) if area is None else (f'router-feedback.{area}.json', f'.feedback.{area}.lock')
 
 
 def _factor(at, now):
@@ -130,10 +137,10 @@ def _read(path):
     return _valid(value)
 
 
-def load(state_dir):
-    """The store, or None when missing, damaged, unsafe or unreadable. Never raises."""
+def load(state_dir, area=None):
+    """The general store or an area's, or None when missing, damaged, unsafe or unreadable. Never raises."""
     try:
-        return _read(Path(state_dir) / FILE)
+        return _read(Path(state_dir) / _names(area)[0])
     except Exception:  # any read problem means no adjustment, never an error in a pick
         return None
 
@@ -143,13 +150,14 @@ def _card(card):
     if type(card) is not dict or type(card.get('rated')) is not dict:
         return None
     rated, rater = card['rated'], card.get('rater')
-    session, comment = card.get('session'), card.get('comment')
+    session, comment, area = card.get('session'), card.get('comment'), card.get('area')
     if not (_text(LAB, rated.get('creator')) and _text(MODEL, rated.get('key'))
             and _text(FAMILY, rated.get('family')) and rated['family'] == scores.family_key(rated['key'])
             and card.get('work_kind') in routing.WORK_KINDS
             and card.get('size_group') in SIZE_GROUPS and type(card.get('rating')) is int
             and 0 <= card['rating'] <= 5 and _text(SESSION, session)
-            and (comment is None or type(comment) is str and len(comment) <= COMMENT_MAX)):
+            and (comment is None or type(comment) is str and len(comment) <= COMMENT_MAX)
+            and (area is None or routing.area_ok(area))):
         return None
     if rater is not None and not (type(rater) is dict and _text(LAB, rater.get('creator'))
                                   and _text(MODEL, rater.get('key'))):
@@ -158,7 +166,7 @@ def _card(card):
         creator=_lab(rated['creator']), key=rated['key'], family=rated['family'],
         rater=None if rater is None else (_lab(rater['creator']), rater['key']),
         work_kind=card['work_kind'], size_group=card['size_group'], rating=card['rating'],
-        session=session.lower(), comment=comment or None,
+        session=session.lower(), comment=comment or None, area=area,
     )
 
 
@@ -176,11 +184,33 @@ def _record(card, state_dir, now):
     clean = _card(card)
     if clean is None:
         return _refused('invalid')
-    creator, key = clean['creator'], clean['key']
-    if clean['rater'] == (creator, key):
+    if clean['rater'] == (clean['creator'], clean['key']):
         return _refused('self_rating')
-    now = int(now)
-    with storage._locked(Path(state_dir) / FILE, lock=LOCK) as path:
+    area = clean['area']
+    # Coding in an area is still coding, so it counts in general too. Work a program names itself is not.
+    stores = [area] if area is None or area not in routing.CODING_AREAS else [None, area]
+    if area is not None and area not in routing.CODING_AREAS and not (state_dir / _names(area)[0]).exists() \
+            and len({path.name for path in state_dir.glob('router-feedback.*.json')}
+                    - {_names(name)[0] for name in routing.CODING_AREAS}) >= MAX_AREAS:
+        return _refused('too_many_areas')
+    answers = [_kept(clean, state_dir, int(now), store) for store in stores]
+    return next((answer for answer in answers if answer['state'] == 'recorded'), answers[0])
+
+
+def _kept(clean, state_dir, now, area):
+    """The answer of one store. A store that cannot be written never hides what the other one kept."""
+    try:
+        return _record_in(clean, state_dir, now, area)
+    except storage.StorageError as error:
+        return _refused('store_full' if str(error) == 'observation_store_full' else 'store_unsafe')
+    except Exception:  # the reason names the failure class without hiding it as "unsafe"
+        return _refused('store_error')
+
+
+def _record_in(clean, state_dir, now, area):
+    creator, key = clean['creator'], clean['key']
+    file, lock = _names(area)
+    with storage._locked(Path(state_dir) / file, lock=lock) as path:
         store = _read(path) or dict(version=1, keys={}, votes={})
         vote = f"{clean['session']}|{creator}/{key}|{clean['work_kind']}"
         if vote in store['votes']:
@@ -222,9 +252,7 @@ def record(card, *, state_dir, now):
     """Store one card: dict(state='recorded') or dict(state='refused', reason=...). Never raises."""
     try:
         return _record(card, Path(state_dir), now)
-    except storage.StorageError as error:
-        return _refused('store_full' if str(error) == 'observation_store_full' else 'store_unsafe')
-    except Exception:  # never raise; the reason names the failure class without hiding it as "unsafe"
+    except Exception:
         return _refused('store_error')
 
 
@@ -257,3 +285,12 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
     d = (mean - 3) / 3 if mean < 3 else (mean - 3) / 2
     cap = 0.10 * anchor
     return dict(sessions=counted, adjustment=max(-cap, min(cap, cap * d * n / (n + 5))))
+
+
+def for_area(store, area_store, area, **model):
+    """`adjustment` from the area's ratings. A coding area with too few of them uses the general ones."""
+    if area is not None:
+        facts = adjustment(area_store, **model)
+        if facts['sessions'] >= MIN_SESSIONS or area not in routing.CODING_AREAS:
+            return facts
+    return adjustment(store, **model)

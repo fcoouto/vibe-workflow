@@ -74,6 +74,14 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.assertIn(dict(route=CLAUDE_ROUTE, reason="account_changed"), found["excluded"])
         self.assertIs(found["paid_eligible"], False)
 
+    def test_paid_eligible_true_when_no_subscription_model_reads_images(self):
+        unscored = dict(model("openai", "no-such-model-1"), images=False)
+        found = self.answer(request([dict(CLAUDE, images=False), unscored]))
+        self.assertEqual({entry["reason"] for entry in found["excluded"]}, {"no_image_input"})
+        self.assertIs(found["paid_eligible"], True)
+        unknown = self.answer(request([dict(CLAUDE, images=None), unscored]))
+        self.assertIs(unknown["paid_eligible"], False)
+
     def test_paid_eligible_true_on_constraint_and_context_limit(self):
         for name, extra, task in (("constraint", dict(), dict()),
                                   ("context_limit", dict(context=10), dict(context_tokens=100))):
@@ -96,7 +104,7 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.assertIs(found["paid_eligible"], False)
 
     def test_passing_members_are_pinned(self):
-        self.assertEqual(headless.PASSING, frozenset({"quota_exhausted", "constraint", "context_limit"}))
+        self.assertEqual(headless.PASSING, frozenset({"quota_exhausted", "constraint", "context_limit", "no_image_input"}))
 
     def test_paid_eligible_false_when_the_confirm_read_raises(self):
         # Selection labels the route quota_exhausted; the fresh local read then raises. A failed reading never opens.

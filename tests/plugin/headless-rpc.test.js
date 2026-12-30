@@ -356,7 +356,6 @@ test("a bucket pick rated with no session is consumed too, and a refused rating 
   assert.equal(f.store.map.has(`headless-pick/${one.pick_id}`), true)
   assert.deepEqual(await rate(f, one.pick_id), { state: "recorded" })
   assert.deepEqual(await rate(f, one.pick_id), { state: "ignored", reason: "unknown_pick" })
-  assert.deepEqual(await rate(f, two.pick_id), { state: "refused", reason: "already_rated" })
   assert.equal(f.store.map.has(`headless-pick/${two.pick_id}`), true)
 })
 
@@ -480,7 +479,8 @@ test("rate round trip calls feedback once with the right card and a null rater",
   assert.deepEqual(answer, { state: "recorded" })
   assert.equal(f.log.cards.length, 1)
   assert.deepEqual(f.log.cards[0], { v: 1, rated: { key: "gpt-x", creator: "openai", family: "f" }, rater_entry: null,
-    rater_model: null, work_kind: "implementation", size_group: "short", rating: 5, session: HEADLESS, comment: "ok" })
+    rater_model: null, work_kind: "implementation", size_group: "short", rating: 5, session: hash(`headless/${pick_id}`),
+    comment: "ok" })
 })
 
 test("rate refuses not_offered and ignores not_rateable", async (t) => {
@@ -547,12 +547,34 @@ test("a pick stored under session A rated with confirmed session B is unknown_pi
   assert.equal(f.log.cards.length, 1)
 })
 
-test("two ratings of the same model and work kind with no session answer already_rated the second time", async (t) => {
+test("with no session every pick is a job of its own: the same model and work kind can be rated once per pick", async (t) => {
   const f = await fixture(t, { answers: [selected(), selected()] })
   const one = await select(f)
   const two = await select(f)
   assert.deepEqual(await rate(f, one.pick_id), { state: "recorded" })
-  assert.deepEqual(await rate(f, two.pick_id), { state: "refused", reason: "already_rated" })
+  assert.deepEqual(await rate(f, two.pick_id), { state: "recorded" })
+  assert.deepEqual(f.log.cards.map((card) => card.session),
+    [hash(`headless/${one.pick_id}`), hash(`headless/${two.pick_id}`)])
+  assert.deepEqual(await rate(f, one.pick_id), { state: "ignored", reason: "unknown_pick" })
+})
+
+test("a program's own area reaches the selector and the card; a request without one sends none", async (t) => {
+  const f = await fixture(t, { answers: [selected(), selected()] })
+  const { pick_id } = await select(f, { request: { ...request, area: "page-build" } })
+  await rate(f, pick_id)
+  const plain = await select(f)
+  await rate(f, plain.pick_id)
+  assert.equal(f.runs[0].body.area, "page-build")
+  assert.equal(f.log.cards[0].area, "page-build")
+  assert.ok(!("area" in f.runs[1].body) && !("area" in f.log.cards[1]))
+})
+
+test("needs_images asks for models that read images and never reaches the selector", async (t) => {
+  const f = await fixture(t, { answers: [selected(), selected()] })
+  await select(f, { request: { ...request, needs_images: true } })
+  await select(f)
+  assert.deepEqual(f.log.models.map((options) => options.images), [true, false])
+  assert.ok(!("needs_images" in f.runs[0].body))
 })
 
 test("a rate during a queued headless clear is unknown_pick and a select waits for the clear", async (t) => {

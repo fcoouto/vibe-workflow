@@ -487,9 +487,31 @@ level (medium, medium, high). Low is never recommended when the model offers mor
 more agent-hours gets one effort step more; the level never changes. The formula, caps and decay are in `docs/superpowers/specs/2026-11-24-router-feedback-design.md`; this file
 does not copy them. A key gets no adjustment until its cards come from at least 3 different sessions. A missing,
 damaged or oversized store means no adjustment, and picks fall back to catalog scores. A model cannot rate itself,
-on any provider. A session gets one vote per model and kind of work, and can vote again only after 5,000 newer votes
-evict its old one. Smart Router sends nothing anywhere; cards stay in that file. A hosted coordinator's own transcript
+on any provider. A session gets one vote per model, kind of work and area, and can vote again only after 5,000 newer votes
+evict its old one. Smart Router sends nothing anywhere; cards stay in that folder. A hosted coordinator's own transcript
 may still keep what it typed, such as a comment.
+
+### Areas
+
+A request may name the `area` of the work, and the pick and its card keep it. Coding agents choose from `frontend`,
+`backend`, `data` and `infra` (`CODING_AREAS` in `runtime/selection/routing.py`, the tool's enum in `index.js`). A
+headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because it knows its own kinds of work.
+
+- Each area has a store and lock of its own, `router-feedback.<area>.json` and `.feedback.<area>.lock`, in the format
+  of the general store. They are separate because 0.30.1 and older take an unknown entry for damage and replace the
+  whole store with a fresh one.
+- A card with a coding area counts in the area and in general. It answers `recorded` when either store took it.
+- A pick with a coding area uses the area's ratings once they come from 3 sessions, and the general ones until then. A
+  pick with a program's own area never uses general ratings: they say little about work that is not coding.
+
+- At most 32 areas named by programs: a card for a new one after that answers `too_many_areas`. Delete an area's store to
+  free a place.
+
+`needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
+2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model in the request, `images:
+false` or, when the entry says nothing, `null`, and the selector excludes it as `no_image_input` or `image_input_unknown`. It
+stays in the list, so a review's author is still recognised. A subscription with only text models counts as loaded and may
+open a paid tier; an unknown entry keeps paid tiers shut.
 
 ## Rating reminder: what is known
 
@@ -498,7 +520,7 @@ the plugin links the child to that pick. A `session.execution.succeeded` or
 `session.execution.failed` event for the child marks the pick ready. On later steps, the
 `context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
 description, after the model and router notes, newest finish first. It shows one pick per
-parent session, dispatched catalog model and work kind, even across provider aliases. The parameter schema is
+parent session, dispatched catalog model, work kind and area, even across provider aliases. The parameter schema is
 used because it reaches the model without another turn or tool call, including through the
 `claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
 after the Code Mode search result below did not show it. The pick answer no longer contains
@@ -1853,7 +1875,7 @@ returns the subscription answer, with its excluded list and retry time.
 - the reason is `no_eligible_route` or `no_recommendation` (`no_models` never qualifies, so a failed model list opens
   nothing);
 - every routed subscription model is in the excluded list;
-- every exclusion is `quota_exhausted`, `constraint` or `context_limit`, or `billing_unverified` on a ChatGPT route
+- every exclusion is `quota_exhausted`, `constraint`, `context_limit` or `no_image_input`, or `billing_unverified` on a ChatGPT route
   whose stored settled failure is `opencode_chatgpt_unsupported`;
 - every subscription family signed in on this account lists at least one model in the judged list. The account store
   decides: a family counts as signed in when it has a stored account record (even an aged-out or pending one) or a
@@ -1893,8 +1915,9 @@ at level, same lab at level, other lab below level, same lab below level. A same
   An expired pick answers `unknown_pick`.
 - The worker rates as a program, so a headless card has `rater_model: null`. The rated run's session is the rated
   model's own, so using it as rater would refuse every rating as `self_rating`.
-- The bucket counts as one session: a second rating of the same model and work kind with no confirmed session answers
-  `already_rated`.
+- With no confirmed session, the card's session is the hash of `headless/<pick_id>`: every pick is a job of its own.
+  Up to 0.30.1 all such cards shared the bucket's session, so a program could rate a model once per kind of work and
+  never reached the 3 sessions a rating needs.
 - One bucket pick gets one vote. Once a rating of a pick stored under the bucket answers `recorded` (with a confirmed
   session or not), the pick is removed, so another session cannot rate it again (`unknown_pick`). A refused rating
   keeps the pick. Two ratings that run together record once.

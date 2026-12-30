@@ -976,6 +976,50 @@ class SelectionTest(unittest.TestCase):
                          [item["model"] for item in before["alternatives"]])
         self.assertEqual({item["feedback"]["sessions"] for item in [after["route"]] + after["alternatives"]}, {0})
 
+    def test_a_coding_area_uses_its_own_ratings_and_falls_back_to_the_general_ones(self):
+        self.fetch = Fetch(FEEDBACK_BODY)
+        models = [model("opencode-go", "glm-5.3-flash"), model("opencode-go", "kimi-x-1")]
+        plain = self.request(work_kind="implementation", models=models)
+        frontend = dict(plain, area="frontend")
+        self.seed("z-ai", "glm-5-3-flash", 0, 20)
+        self.assertEqual(self.run_select(frontend)["route"]["model"], "kimi-x-1")
+        for number in range(20):  # good frontend work, by sessions that have not rated it before
+            card = dict(rated=dict(creator="z-ai", key="glm-5-3-flash", family="glm-flash"),
+                        rater=dict(creator="anthropic", key="claude-fable-5-2"), work_kind="implementation",
+                        size_group="short", rating=5, session=f"{number + 1:032x}", comment=None, area="frontend")
+            feedback._record_in(feedback._card(card), self.root, NOW, "frontend")
+        self.assertEqual(self.run_select(frontend)["route"]["model"], "glm-5.3-flash")
+        self.assertEqual(self.run_select(plain)["route"]["model"], "kimi-x-1")
+        self.assertEqual(self.run_select(dict(plain, area="data"))["route"]["model"], "kimi-x-1")
+
+    def test_an_area_of_a_program_never_uses_general_ratings(self):
+        self.fetch = Fetch(FEEDBACK_BODY)
+        request = self.request(work_kind="implementation", area="page-build",
+                               models=[model("opencode-go", "glm-5.3-flash"), model("opencode-go", "kimi-x-1")])
+        self.seed("z-ai", "glm-5-3-flash", 0, 20)
+        self.assertEqual(self.run_select(request)["route"]["model"], "glm-5.3-flash")
+
+    def test_a_model_that_reads_no_images_is_left_out_but_still_names_its_lab_as_the_author(self):
+        blind = dict(model("claude-agent", "claude-opus-5-5"), images=False)
+        found = self.run_select(self.request(models=[blind, model("openai", "gpt-6-2-sol")]))
+        self.assertEqual(found["route"]["model"], "gpt-6-2-sol")
+        self.assertIn(dict(route="opencode-claude-subscription:claude-opus-5-5", reason="no_image_input"), found["excluded"])
+        only = self.run_select(self.request(models=[blind]))
+        self.assertEqual((only["state"], only["reason"]), ("no_selection", "no_eligible_route"))
+        self.assertEqual([entry["reason"] for entry in only["excluded"]], ["no_image_input"])
+        self.source.exhausted.add("opencode-claude-subscription")
+        spent = self.run_select(self.request(models=[blind]))
+        self.assertEqual([entry["reason"] for entry in spent["excluded"]], ["no_image_input"])
+        self.source.exhausted.clear()
+        review = self.run_select(self.request(work_kind="review", reviewing="claude-agent/claude-opus-5-5",
+                                              models=[blind, model("openai", "gpt-6-2-sol")]))
+        self.assertIs(review["reviewer_independent"], True)
+
+    def test_a_bad_area_is_an_invalid_request(self):
+        for area in ("", "Page", "a/b", "../x", "a.b", "a" * 33, 3, None):
+            result = self.run_select(self.request(area=area))
+            self.assertEqual((result["state"], result["reason"]), ("blocked", "invalid_request"), area)
+
     def test_damaged_feedback_file_changes_nothing(self):
         self.fetch = Fetch(FEEDBACK_BODY)
         request = self.request(work_kind="implementation",

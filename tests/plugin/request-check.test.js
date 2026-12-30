@@ -22,6 +22,8 @@ const input = {
         estimate_agentic_effort_hours: { type: "number", minimum: 0, maximum: 100 },
       },
     },
+    area: { type: "string", enum: ["frontend", "backend", "data", "infra"] },
+    needs_images: { type: "boolean" },
     constraints: { type: "object", additionalProperties: false, properties: {
       excluded_models: { type: "array", items: { type: "string" } },
       included_models: { type: "array", minItems: 1, maxItems: 256, items: { type: "string", minLength: 1, maxLength: 256 } } } },

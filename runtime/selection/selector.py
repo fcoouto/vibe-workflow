@@ -1,4 +1,5 @@
 """Compose the tested advisory flow; never dispatch, admit, reserve or retry."""
+from functools import partial
 from pathlib import Path
 from fractions import Fraction
 import copy
@@ -212,7 +213,8 @@ def select(request, *, state_dir, source=None, fetch=None, now=None, cancelled=N
     try:
         if type(request) is not dict or type(request.get('v')) is not int or request['v'] != 2 \
                 or not {'v', 'work_kind', 'task'} <= set(request) \
-                <= {'v', 'work_kind', 'task', 'models', 'constraints', 'reviewing'} \
+                <= {'v', 'work_kind', 'task', 'models', 'constraints', 'reviewing', 'area'} \
+                or ('area' in request and not routing.area_ok(request['area'])) \
                 or ('reviewing' in request and not _reviewing_ok(request['reviewing'])):
             raise ValueError('invalid_request')
         level = routing.task_level(request['work_kind'], request['task'])
@@ -264,7 +266,9 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     if seen is not None:
         seen.update(routed=routed, allkeys=allkeys)
     paused = []
-    kept, excluded = routing_observations.eligible(routed, source, now, paused=paused)
+    # A model that cannot see the images is out whatever its quota is: waiting for a reset would not help.
+    kept, excluded = routing_observations.eligible([item for item in routed if 'blind' not in item], source, now, paused=paused)
+    excluded += [dict(route=item['route'], reason=item['blind']) for item in routed if 'blind' in item]
     held = pool['held'] = []
     cache = scores.load(state_dir) if kept or paused else None
     had = _has_scores(cache)
@@ -557,14 +561,14 @@ def _refresh_flag(answer, pool):
     return answer
 
 
-def _store(state_dir):
+def _store(state_dir, area=None):
     try:
-        return feedback.load(Path(state_dir))
+        return feedback.load(Path(state_dir), area)
     except Exception:  # feedback never breaks a pick
         return None
 
 
-def _adjusted(pool, store, item, work_kind, size_group, anchor):
+def _adjusted(pool, rated, item, work_kind, size_group, anchor):
     """A candidate with its feedback adjustment in `score`; the catalog score stays in `catalog_score`."""
     key, creator = pool['keys'][item['route']], pool['creators'][item['route']]
     family = scores.family_key(key)
@@ -572,8 +576,8 @@ def _adjusted(pool, store, item, work_kind, size_group, anchor):
         # An identity that only a score donor gave is not the model's own: recommend it, but it cannot be rated.
         return dict(item, catalog_score=item['score'], feedback=dict(sessions=0, adjustment=0.0))
     try:
-        facts = feedback.adjustment(store, key=key, creator=creator, family=family, work_kind=work_kind,
-                                    size_group=size_group, anchor=anchor, now=pool['now'])
+        facts = rated(key=key, creator=creator, family=family, work_kind=work_kind, size_group=size_group,
+                      anchor=anchor, now=pool['now'])
         delta = float(facts['adjustment'])
         if not math.isfinite(delta):
             raise ValueError('non_finite_adjustment')
@@ -769,17 +773,18 @@ def _select(request, level, constraints, *, state_dir, source, fetch, now, unmat
         return result('no_selection', pool['reason'], level=level, excluded=pool['excluded'], **details)
     anchor = scores.anchor(pool['cache'])
     size = routing.size_group(request['task'])
-    store = _store(state_dir)
+    area = request.get('area')
+    rated = partial(feedback.for_area, _store(state_dir), None if area is None else _store(state_dir, area), area)
     kind, reviewing = request['work_kind'], request.get('reviewing')
     strict = strict_lab and reviewing is not None
     author = review_author(reviewing, request['models'], state_dir=state_dir, rules=rules) \
         if reviewing is not None else None
     lab = author.lab if author is not None else None
-    candidates = [_adjusted(pool, store, item, kind, size, anchor) for item in pool['candidates']]
+    candidates = [_adjusted(pool, rated, item, kind, size, anchor) for item in pool['candidates']]
     chosen, below, independent, group, qualifies, basis, peers = _choose(
         candidates, level, anchor, pool, reviewing, author, strict_lab=strict_lab)
     if held and (not chosen or below or reviewing is not None and not independent):
-        withheld = [_adjusted(pool, store, item, kind, size, anchor) for item in held]
+        withheld = [_adjusted(pool, rated, item, kind, size, anchor) for item in held]
         floor = routing.bars(anchor)[level - 1] - routing.TOLERANCE if anchor is not None else math.inf
         clearing = [item for item in (routing.order(withheld, level, anchor) if anchor is not None else [])
                     if item['score'] >= floor]
@@ -925,7 +930,7 @@ def _is_self(identity, rated):
 
 
 FEEDBACK_REQUIRED = {'v', 'rated', 'work_kind', 'size_group', 'rating', 'session'}
-FEEDBACK_OPTIONAL = {'rater_entry', 'rater_model', 'comment'}
+FEEDBACK_OPTIONAL = {'rater_entry', 'rater_model', 'comment', 'area'}
 
 
 def _model_ok(model):
@@ -948,5 +953,5 @@ def feedback_submit(request, *, state_dir, now=None):
     rater = None if named is None else rater_id(entry, state_dir=state_dir, model=model)
     card = dict(rated=request['rated'], rater=rater, work_kind=request['work_kind'],
                 size_group=request['size_group'], rating=request['rating'], session=request['session'],
-                comment=request.get('comment'))
+                comment=request.get('comment'), area=request.get('area'))
     return feedback.record(card, state_dir=Path(state_dir), now=int(time.time()) if now is None else now)
