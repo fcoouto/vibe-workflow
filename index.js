@@ -170,9 +170,12 @@ function pickFromRecord(value) {
     refs.set(entry[0], ref)
   }
   if (value.rateable && !refs.size) return null
+  if (value.area !== undefined && !(typeof value.area === "string" && AREA.test(value.area))) return null
   return { s: value.s, t: value.t, work_kind: value.work_kind, size_group: value.size_group,
-    rateable: value.rateable, refs }
+    rateable: value.rateable, refs, ...(value.area !== undefined && { area: value.area }) }
 }
+// A program's own area name; runtime/selection/routing.py checks the same pattern before it names a file.
+const AREA = /^[a-z][a-z0-9-]{0,31}$/
 const rubric = { files: ["1-2", "3+", "cross-system"], spec: ["exact", "prose", "open"],
   risk: ["reversible", "shared", "critical"] }
 
@@ -238,6 +241,10 @@ const input = {
         context_tokens: { type: "integer", minimum: 0 },
         estimate_agentic_effort_hours: { type: "number", minimum: 0, maximum: 100 } },
     },
+    area: { type: "string", enum: ["frontend", "backend", "data", "infra"],
+      description: "Optional. The part of the code the work is mostly in, so ratings for it guide the pick. " +
+        "Leave it out when the work is mixed or fits none." },
+    needs_images: { type: "boolean", description: "True when the agent must look at an image, such as a screenshot or a design." },
     constraints: { type: "object", additionalProperties: false, properties: {
       excluded_models: { type: "array", items: { type: "string" },
         description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." },
@@ -258,7 +265,7 @@ const feedbackInput = { type: "object", additionalProperties: false, required: [
     rating: { type: "integer", minimum: 0, maximum: 5 }, comment: { type: "string", maxLength: 280 } } }
 const feedbackDescription = "Optional. Rate a subagent's finished work for a Smart Router pick: 0 = failed, 3 = met the " +
   "stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider failed. One " +
-  "card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing."
+  "card per session, model, kind of work and area. Ratings adjust later picks on this machine; Smart Router sends nothing."
 // Read by the agent where it asks for a model; the stakes design's "Texts" section owns the wording.
 const definitions = "One request per delegated task unless quota exhaustion or expired provider access prevents launch. " +
   "Rate risk by what a mistake would cost, not by the task's size; " +
@@ -401,7 +408,7 @@ export default {
     const candidatesFor = (sessionID, ref) => ref === null ? [] : [...(picks.get(sessionID)?.entries() ?? [])]
       .filter(([pickID, pick]) => pick.refs.has(ref) && openPick(sessionID, pickID))
       .map(([pickID, pick]) => ({ pickID, modelRef: ref, workKind: pick.work_kind,
-        voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind) }))
+        voteKey: ratingVoteKey(sessionID, pick.refs.get(ref).catalog_id, pick.work_kind, pick.area) }))
     // Notes for agy-client sessions, read on each prompt after setup defines the readers below. Every read has its own
     // guard, so one that fails leaves the others. Only a top-level prompt starts the orchestrator endpoint. Its
     // launcher is null until the endpoint has started, and when it cannot start at all.
@@ -538,7 +545,7 @@ export default {
     // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
     // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
     // `accepts` replaces the fixed predicate for the headless call, which lists every tier's models at once.
-    async function models({ signal, wait = true, routable: accepts = routable } = {}) {
+    async function models({ signal, wait = true, routable: accepts = routable, images = false } = {}) {
       if (!ctx.model) return []
       try {
         // OpenCode 2.2.6 answers { location, data }; a bare array is still accepted.
@@ -553,6 +560,7 @@ export default {
           if (waited) list = waited
         }
         const kept = list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
+          && (!images || (Array.isArray(m.capabilities?.input) && m.capabilities.input.includes("image")))
           && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
           && text(m.id) && !m.id.includes("#")
           && accepts(m.providerID, m.id))
@@ -779,9 +787,9 @@ export default {
         if (!pending) return JSON.stringify(refusal)
         return boundedAnswer({ ...refusal, pending_ratings: pendingRatings(sessionID) })
       }
-      const { models: _ignored, ...own } = request ?? {}
+      const { models: _ignored, needs_images: needsImages, ...own } = request ?? {}
       const included = own.constraints?.included_models
-      const list = await models({ signal })
+      const list = await models({ signal, images: needsImages === true })
       let answer = noModels()
       if (!list.length) {
         // No Python runs here: apply the runtime's checks and bounds to what the answer echoes.
@@ -849,7 +857,8 @@ export default {
           const sized = SIZE_GROUPS.includes(answer.size_group)
           const pick = { s: sessionHash(sessionID), t: Date.now(), work_kind: own.work_kind,
             size_group: sized ? answer.size_group : null,
-            rateable: sized && answer.below_level !== true && refs.size > 0, refs }
+            rateable: sized && answer.below_level !== true && refs.size > 0, refs,
+            ...(own.area !== undefined && { area: own.area }) }
           remember(sessionID, pickID, pick)
           storePick(pickID, { v: 1, ...pick, refs: [...refs] })
           dispatchNotes.offered(sessionID, offeredRefs(answer))
@@ -919,13 +928,13 @@ export default {
       const { key, creator, family } = ref.catalog_id
       const card = { v: 1, rated: { key, creator, family }, rater_entry,
         rater_model: rater ? { provider: rater.providerID, id: rater.id } : null, work_kind: pick.work_kind,
-        size_group: pick.size_group, rating: request.rating,
+        size_group: pick.size_group, rating: request.rating, ...(pick.area !== undefined && { area: pick.area }),
         session: hash,
         ...(typeof request.comment === "string" && { comment: request.comment }) }
       const answer = await runRouter(card, { directory, stateDir: state, signal, operation: "feedback" })
       if (!closed && generation === started &&
           (answer.state === "recorded" || (answer.state === "refused" && answer.reason === "already_rated"))) {
-        reminder.rated(ratingVoteKey(sessionID, ref.catalog_id, pick.work_kind))
+        reminder.rated(ratingVoteKey(sessionID, ref.catalog_id, pick.work_kind, pick.area))
       }
       return answer
     }
@@ -1050,6 +1059,9 @@ export default {
       Object.assign(rate.properties.model_ref, { minLength: 1, maxLength: 256 })
       return { select, rate, onboard: structuredClone(onboarding.input), council: structuredClone(council.input) }
     })()
+    // A program may name an area of its own; an agent chooses from the list.
+    const headlessSchemas = structuredClone(endpointSchemas)
+    headlessSchemas.select.properties.area = { type: "string", pattern: AREA.source, maxLength: 32 }
     // The session the endpoint checks: its folder and model provider, or null when the host cannot say or the session is
     // a child (it has a parent), so the endpoint refuses it.
     async function endpointSession(sessionID) {
@@ -1099,7 +1111,7 @@ export default {
       }
     }
     // The headless RPC: picks of its own, no session needed. A host without rpc.register skips it.
-    const headless = await registerHeadlessRpc(ctx, { stateDir: state, schemas: endpointSchemas, routable: headlessRoutable,
+    const headless = await registerHeadlessRpc(ctx, { stateDir: state, schemas: headlessSchemas, routable: headlessRoutable,
       picks: createHeadlessPicks({ store, enqueue, ttlMs: PICK_TTL_MS, parse: pickFromRecord }),
       models,
       run: (request, { signal, flags }) => runRouter(request, { directory, stateDir: state, signal, operation: "select", flags }),

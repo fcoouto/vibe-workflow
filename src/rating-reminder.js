@@ -10,8 +10,8 @@ const MODEL_REF = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$/
 const canName = (modelRef) => typeof modelRef === "string" && MODEL_REF.test(modelRef)
 
 // Match runtime/selection/feedback.py's vote identity, including its normalization of the lab prefix.
-export const ratingVoteKey = (sessionID, { creator, key }, workKind) =>
-  JSON.stringify([sessionID, creator.replace(/^~/, ""), key, workKind])
+export const ratingVoteKey = (sessionID, { creator, key }, workKind, area = null) =>
+  JSON.stringify([sessionID, creator.replace(/^~/, ""), key, workKind, area])
 
 // The first child session named in a string, or in a tool result's `content`: a string or text parts, the shapes
 // `src/advice.js` writes to. Null when none is named.

@@ -787,6 +787,26 @@ test("live 2.2.6: the { location, data } model-list envelope reaches the selecto
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
+test("needs_images offers only models that say they read images and is not sent to the selector", async () => {
+  const f = await fixture(`import json, sys
+from pathlib import Path
+Path("request.json").write_text(sys.stdin.read())
+print(json.dumps(dict(state="no_selection", route=None, reason="no_recommendation", excluded=[],
+    admission=False, reservation=False, spend_permit=False)))
+`, async () => listed(info({ id: "sees", capabilities: { tools: true, input: ["text", "image"] } }),
+    info({ id: "reads", capabilities: { tools: true, input: ["text"] } }), info({ id: "silent" })))
+  try {
+    const sent = async (extra) => {
+      await f.execute(undefined, "ses_a", extra)
+      return JSON.parse(await readFile(join(f.root, "request.json"), "utf8"))
+    }
+    const images = await sent({ needs_images: true })
+    assert.deepEqual(images.models.map((m) => m.id), ["sees"])
+    assert.ok(!("needs_images" in images))
+    assert.deepEqual((await sent({})).models.map((m) => m.id), ["sees", "reads", "silent"])
+  } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
 test("a bare model array still reaches the selector", async () => {
   const f = await fixture(selected, [info()])
   try {
@@ -2081,7 +2101,7 @@ test("the select and feedback descriptions teach the plan rule, the hours and th
   const feedback = h.tools.get("smart_router_feedback")
   assert.equal(feedback.description, "Optional. Rate a subagent's finished work for a Smart Router pick: 0 = failed, " +
     "3 = met the stated checks, 5 = met them with no rework needed. Skip it when the brief was at fault or the provider " +
-    "failed. One card per session, model and kind of work. Ratings adjust later picks on this machine; Smart Router sends nothing.")
+    "failed. One card per session, model, kind of work and area. Ratings adjust later picks on this machine; Smart Router sends nothing.")
   assert.doesNotMatch(feedback.description, /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
 })
 
@@ -2114,7 +2134,9 @@ test("the select schema bounds the hours, offers inclusion and exclusion and tak
     description: "Models to leave out for this request only: a pick's model_ref, a catalog key or a model name." })
   assert.equal(properties.reviewing.type, "string")
   assert.match(properties.reviewing.description, /Do not exclude models solely because they share the author's lab/)
-  assert.deepEqual(Object.keys(properties).sort(), ["constraints", "reviewing", "task", "v", "work_kind"])
+  assert.deepEqual(Object.keys(properties).sort(), ["area", "constraints", "needs_images", "reviewing", "task", "v", "work_kind"])
+  assert.deepEqual(properties.area.enum, ["frontend", "backend", "data", "infra"])
+  assert.deepEqual(select.required, ["v", "work_kind", "task"])
   assert.doesNotMatch(JSON.stringify(properties), /haiku|opus|sonnet|fable|astra|terra|luna|gemini/i)
   const feedback = h.tools.get("smart_router_feedback").input
   assert.equal(feedback.additionalProperties, false)
@@ -2359,6 +2381,19 @@ test("a rateable pick survives a restart: the second instance accepts its card f
     b = await restarted(f, storage)
     assert.deepEqual(await rate(b, { pick_id, ...cardInput, rating: 4 }), { state: "recorded" })
     assert.equal((await sentFeedback(b)).size_group, "short")
+  } finally { await b?.cleanup?.(); await f.cleanup?.(); await rm(f.root, { recursive: true }) }
+})
+
+test("a pick's area survives a restart and is on its card", async () => {
+  const storage = memoryStorage()
+  const f = await pickFixture(undefined, { storage })
+  let b
+  try {
+    const { pick_id } = JSON.parse((await f.execute(undefined, "ses_test", { area: "frontend" })).content)
+    assert.equal(JSON.parse(storage.entries.get(`pick/${pick_id}`)).area, "frontend")
+    b = await restarted(f, storage)
+    assert.deepEqual(await rate(b, { pick_id, ...cardInput, rating: 4 }), { state: "recorded" })
+    assert.equal((await sentFeedback(b)).area, "frontend")
   } finally { await b?.cleanup?.(); await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
@@ -4652,6 +4687,13 @@ test("a headless select runs the runner with --headless over routable models onl
     assert.deepEqual(JSON.parse((await registered[0].rate({ request: { pick_id: `pick/${answer.pick_id}`,
       model_ref: "openai/gpt-x#high", rating: 4 } }, { signal: new AbortController().signal })).answer),
     { state: "refused", reason: "invalid_request" })
+    // A program names an area of its own, but only one that is safe in a file name.
+    const inArea = async (area) => JSON.parse((await registered[0].select({ request: { ...request, area } },
+      { signal: new AbortController().signal })).answer)
+    assert.equal((await inArea("page-build")).state, "selected")
+    for (const area of ["Page/Build", "../x", ""]) {
+      assert.deepEqual(await inArea(area), { state: "refused", reason: "invalid_request" })
+    }
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

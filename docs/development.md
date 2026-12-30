@@ -487,9 +487,25 @@ level (medium, medium, high). Low is never recommended when the model offers mor
 more agent-hours gets one effort step more; the level never changes. The formula, caps and decay are in `docs/superpowers/specs/2026-11-24-router-feedback-design.md`; this file
 does not copy them. A key gets no adjustment until its cards come from at least 3 different sessions. A missing,
 damaged or oversized store means no adjustment, and picks fall back to catalog scores. A model cannot rate itself,
-on any provider. A session gets one vote per model and kind of work, and can vote again only after 5,000 newer votes
+on any provider. A session gets one vote per model, kind of work and area, and can vote again only after 5,000 newer votes
 evict its old one. Smart Router sends nothing anywhere; cards stay in that file. A hosted coordinator's own transcript
 may still keep what it typed, such as a comment.
+
+### Areas
+
+A request may name the `area` of the work, and the pick and its card keep it. Coding agents choose from `frontend`,
+`backend`, `data` and `infra` (`CODING_AREAS` in `runtime/selection/routing.py`, the tool's enum in `index.js`). A
+headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because it knows its own kinds of work.
+
+- Each area has a store and lock of its own, `router-feedback.<area>.json` and `.feedback.<area>.lock`, in the format
+  of the general store. They are separate because 0.30.1 and older take an unknown entry for damage and replace the
+  whole store with a fresh one.
+- A card with a coding area counts in the area and in general. It answers `recorded` when either store took it.
+- A pick with a coding area uses the area's ratings once they come from 3 sessions, and the general ones until then. A
+  pick with a program's own area never uses general ratings: they say little about work that is not coding.
+
+`needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
+2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin applies it; the selector never sees it.
 
 ## Rating reminder: what is known
 
@@ -1893,8 +1909,9 @@ at level, same lab at level, other lab below level, same lab below level. A same
   An expired pick answers `unknown_pick`.
 - The worker rates as a program, so a headless card has `rater_model: null`. The rated run's session is the rated
   model's own, so using it as rater would refuse every rating as `self_rating`.
-- The bucket counts as one session: a second rating of the same model and work kind with no confirmed session answers
-  `already_rated`.
+- With no confirmed session, the card's session is the hash of `headless/<pick_id>`: every pick is a job of its own.
+  Up to 0.30.1 all such cards shared the bucket's session, so a program could rate a model once per kind of work and
+  never reached the 3 sessions a rating needs.
 - One bucket pick gets one vote. Once a rating of a pick stored under the bucket answers `recorded` (with a confirmed
   session or not), the pick is removed, so another session cannot rate it again (`unknown_pick`). A refused rating
   keeps the pick. Two ratings that run together record once.

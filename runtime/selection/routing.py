@@ -1,7 +1,11 @@
 """Pure classification and strategy ranking; no task roster or execution authority."""
 import math
+import re
 
 WORK_KINDS = ('implementation', 'review', 'investigation', 'planning', 'testing', 'writing')
+# Areas a coding agent may name. A program may name one of its own; ratings then stay in that area alone.
+CODING_AREAS = ('frontend', 'backend', 'data', 'infra')
+AREA = re.compile(r'[a-z][a-z0-9-]{0,31}')
 MAX_INTEGER = 2**53 - 1
 MAX_ID = 256
 MAX_CLOCK_DRIFT = 60
@@ -28,6 +32,11 @@ def _text(value):
 
 def _part(value):
     return _text(value) and '/' not in value
+
+
+def area_ok(value):
+    """Whether `value` can name an area; it becomes part of a file name."""
+    return type(value) is str and AREA.fullmatch(value) is not None
 
 
 def _amount(value):

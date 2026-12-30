@@ -18,7 +18,7 @@ The answer is advice. It launches nothing, reserves no quota and grants no spend
 
 ## Request
 
-Request fields: `v` (2), `work_kind`, `task.files`, `task.spec`, `task.risk`, `constraints.included_models`, `constraints.excluded_models`, `reviewing`.
+Request fields: `v` (2), `work_kind`, `task.files`, `task.spec`, `task.risk`, `constraints.included_models`, `constraints.excluded_models`, `reviewing`, `area`, `needs_images`.
 
 - `work_kind`: implementation, review, investigation, planning, testing or writing.
 - `task.files`: `1-2`, `3+` or `cross-system`. Count the files changed. Cross-system means a change in more than one repository or deployed service that must stay compatible.
@@ -26,6 +26,8 @@ Request fields: `v` (2), `work_kind`, `task.files`, `task.spec`, `task.risk`, `c
 - `task.risk`: `reversible`, `shared` or `critical`. Rate by what a mistake would cost, not by size. `critical`: a mistake could lose real money, expose credentials, break production or users' data, or cannot be undone by a revert, including config, flags, helpers or fixtures that feed such a path. `shared`: it changes code, data or interfaces that other work depends on. `reversible`: local, and a revert undoes it. Unsure whether critical: say `critical` (`shared` for a diff review).
 - `task.estimate_agentic_effort_hours` (optional): hours the delegated agent will work, not a person's hours.
 - Implementing or testing an exact plan stays at level 1 unless cross-system; its reviews carry the risk. To review a design or plan, use `work_kind` `planning`. To review a diff, give the risk and files of the work reviewed; `spec` is `exact` only if it was built from an exact plan.
+- `area` (optional): `frontend`, `backend`, `data` or `infra`, the part of the code the work is mostly in. Leave it out when the work is mixed or fits none.
+- `needs_images` (optional): `true` when the agent must look at an image, such as a screenshot or a design.
 - `reviewing`: for a review, the author's `model_ref`. Smart Router excludes that model and prefers a reviewer from another lab. Do not exclude models only because they share the author's lab.
 
 Example request:

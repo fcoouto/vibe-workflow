@@ -67,6 +67,31 @@ class FeedbackTest(unittest.TestCase):
                                         work_kind=work_kind, size_group=size_group,
                                         anchor=anchor, now=now)
 
+    def files(self):
+        return sorted(path.name for path in self.state.iterdir() if path.suffix == ".json")
+
+    def test_a_coding_area_is_recorded_beside_the_general_store_and_another_area_alone(self):
+        self.record(self.card(area="frontend"))
+        self.assertEqual(self.files(), ["router-feedback.frontend.json", "router-feedback.json"])
+        self.record(self.card(number=2, area="page-build"))
+        self.assertEqual(self.files(), ["router-feedback.frontend.json", "router-feedback.json", "router-feedback.page-build.json"])
+        general = self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]
+        self.assertEqual(general["sessions"], [session(1)])
+        self.assertEqual(list(self.feedback.load(self.state, "page-build")["keys"]), [ANTHROPIC_KEY])
+
+    def test_one_session_rates_a_model_once_per_area(self):
+        self.record(self.card(area="frontend"))
+        self.record(self.card(area="backend"))
+        refused = self.feedback.record(self.card(area="backend"), state_dir=self.state, now=NOW)
+        self.assertEqual(refused, dict(state="refused", reason="already_rated"))
+        self.assertEqual(self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]["w"], 1.0)
+
+    def test_a_bad_area_writes_nothing(self):
+        for area in ("", "Page", "a/b", "../x", "a.b", 3):
+            refused = self.feedback.record(self.card(area=area), state_dir=self.state, now=NOW)
+            self.assertEqual(refused, dict(state="refused", reason="invalid"), area)
+        self.assertEqual(self.files(), [])
+
     def write_store_file(self, raw, mode=0o600, state=None):
         path = (state or self.state) / self.feedback.FILE
         path.write_bytes(raw)

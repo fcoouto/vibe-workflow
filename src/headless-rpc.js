@@ -117,13 +117,14 @@ export async function registerHeadlessRpc(ctx, deps) {
     await settled()
     if (signal.aborted) return reply(TIMEOUT)
     const accepts = (provider, id) => ["subscription", "api", "aggregator"].some((tier) => deps.routable[tier](provider, id))
-    let list = await deps.models({ signal, wait: false, routable: accepts })
+    const { models: _ignored, needs_images: needsImages, ...own } = request ?? {}
+    const images = needsImages === true
+    let list = await deps.models({ signal, wait: false, routable: accepts, images })
     if (signal.aborted) return reply(TIMEOUT)
     const part = (tier) => list.filter((entry) => deps.routable[tier](entry.provider, entry.id))
     let subscription = part("subscription")
     // A failed or empty list never opens a paid pass.
     if (!subscription.length) return text(await deps.finish(deps.noModels(), null))
-    const { models: _ignored, ...own } = request ?? {}
     const included = own.constraints?.included_models
     const body = (entries) => ({ ...own, models: included ? entries : entries.map(({ name, ...entry }) => entry) })
     await deps.settle?.(signal)
@@ -144,7 +145,7 @@ export async function registerHeadlessRpc(ctx, deps) {
     if (answer.state === "no_selection" && gate.paid_tiers && eligible) {
       // The first list did not wait for the AGY models. Before any paid pass, list again with the bounded wait and
       // run pass 1 on that list; the gate stays shut when AGY's status is not a settled answer for that list.
-      const again = await deps.models({ signal, routable: accepts })
+      const again = await deps.models({ signal, routable: accepts, images })
       if (signal.aborted) return reply(TIMEOUT)
       const second = again.length ? again.filter((entry) => deps.routable.subscription(entry.provider, entry.id)) : []
       eligible = false
@@ -185,7 +186,7 @@ export async function registerHeadlessRpc(ctx, deps) {
       const sized = deps.SIZE_GROUPS.includes(rest.size_group)
       try { await deps.picks.put(pickID, { v: 1, s: hashOf(session ?? BUCKET), t: Date.now(), work_kind: own.work_kind,
         size_group: sized ? rest.size_group : null, rateable: sized && rest.below_level !== true && refs.size > 0,
-        refs: [...refs] }) } catch {}
+        refs: [...refs], ...(own.area !== undefined && { area: own.area }) }) } catch {}
       if (clearing.size) return reply(DISABLED)
       fields = { pick_id: pickID }
     }
@@ -214,7 +215,9 @@ export async function registerHeadlessRpc(ctx, deps) {
     // The worker rates as a program, and the session it passes is the rated model's own run: no rater.
     const card = { v: 1, rated: { key, creator, family }, rater_entry: null, rater_model: null,
       work_kind: pick.work_kind, size_group: pick.size_group, rating: request.rating,
-      session: session === null ? hashOf(BUCKET) : hashOf(session),
+      ...(pick.area !== undefined && { area: pick.area }),
+      // With no session, each pick is a job of its own; one shared session would let a program rate a model only once.
+      session: hashOf(session ?? `${BUCKET}/${pickID}`),
       ...(typeof request.comment === "string" && { comment: request.comment }) }
     if (bucket) claimed.add(pickID)
     let result
