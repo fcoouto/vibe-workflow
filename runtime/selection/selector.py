@@ -248,7 +248,7 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     unique = {}
     for item in routing_paths.routes(models, rules):
         unique.setdefault(item['route'], item)
-    pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, blind=0, keys={}, creators={}, labs={}, named=set(),
+    pool = dict(reason=None, excluded=[], candidates=[], kept=0, unscored=0, keys={}, creators={}, labs={}, named=set(),
                 allkeys=None, routed=[], had=False, cache=None, wanted=set(), now=now, fixed=fixed, source=source)
     if not unique:
         if 'included_models' in constraints:
@@ -266,7 +266,9 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
     if seen is not None:
         seen.update(routed=routed, allkeys=allkeys)
     paused = []
-    kept, excluded = routing_observations.eligible(routed, source, now, paused=paused)
+    # A model that cannot see the images is out whatever its quota is: waiting for a reset would not help.
+    kept, excluded = routing_observations.eligible([item for item in routed if 'blind' not in item], source, now, paused=paused)
+    excluded += [dict(route=item['route'], reason=item['blind']) for item in routed if 'blind' in item]
     held = pool['held'] = []
     cache = scores.load(state_dir) if kept or paused else None
     had = _has_scores(cache)
@@ -298,12 +300,6 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
-        if item.get('blind'):
-            # A model on hold is in the list already, for a quota that would not help when it returns.
-            excluded[:] = [entry for entry in excluded if entry['route'] != item['route']]
-            excluded.append(dict(route=item['route'], reason=item['blind']))
-            pool['blind'] += not on_hold
-            continue
         key = keys[item['route']]
         efforts = allowed.get(item['route'])
         effort = routing.effort_for(level, efforts or item['variants'], long=long, work_kind=work_kind)
@@ -415,8 +411,6 @@ def _confirm(ordered, pool, limit, qualifies=None, *, binding_wide=False):
 
 
 def _empty_reason(pool):
-    if pool['kept'] and pool['blind'] == pool['kept']:
-        return 'no_image_input'
     return 'no_eligible_route' if pool['candidates'] \
         else 'unscored' if pool['unscored'] == pool['kept'] else 'no_recommendation'
 

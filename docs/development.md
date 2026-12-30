@@ -1872,7 +1872,7 @@ returns the subscription answer, with its excluded list and retry time.
 
 `paid_eligible` (`runtime/selection/headless.py`) is true only when all of these hold:
 
-- the reason is `no_eligible_route`, `no_recommendation` or `no_image_input` (`no_models` never qualifies, so a failed model list opens
+- the reason is `no_eligible_route` or `no_recommendation` (`no_models` never qualifies, so a failed model list opens
   nothing);
 - every routed subscription model is in the excluded list;
 - every exclusion is `quota_exhausted`, `constraint`, `context_limit` or `no_image_input`, or `billing_unverified` on a ChatGPT route

@@ -9,7 +9,7 @@ from runtime.selection import routing_paths, selector
 
 # `image_input_unknown` is not here: a reading that is missing never opens a paid tier.
 PASSING = frozenset({'quota_exhausted', 'constraint', 'context_limit', 'no_image_input'})
-ELIGIBLE = ('no_eligible_route', 'no_recommendation', 'no_image_input')  # `no_models` is never eligible: a failed list opens no paid pass
+ELIGIBLE = ('no_eligible_route', 'no_recommendation')  # `no_models` is never eligible: a failed list opens no paid pass
 
 
 def _chatgpt_unsupported(settings, route):
