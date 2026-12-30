@@ -545,6 +545,8 @@ export default {
     // agy-client models are offered only while AGY is available. Rating passes wait: false and council rosters keep the
     // default, so they may share the one cold-start wait. The wait ends early when the caller's own signal aborts.
     // `accepts` replaces the fixed predicate for the headless call, which lists every tier's models at once.
+    // `images` marks a model that does not say it reads images. It stays in the list: the selector leaves it out, and
+    // still needs it to know a review's author and whether every plan's catalog has loaded.
     async function models({ signal, wait = true, routable: accepts = routable, images = false } = {}) {
       if (!ctx.model) return []
       try {
@@ -560,7 +562,6 @@ export default {
           if (waited) list = waited
         }
         const kept = list.filter((m) => m?.enabled && m.status !== "deprecated" && m.capabilities?.tools !== false
-          && (!images || (Array.isArray(m.capabilities?.input) && m.capabilities.input.includes("image")))
           && (agyOn || m.providerID !== AGY_PROVIDER) && !(m.providerID === AGY_PROVIDER && isOrchestrator(m.id))
           && text(m.id) && !m.id.includes("#")
           && accepts(m.providerID, m.id))
@@ -570,6 +571,7 @@ export default {
         const rank = (m) => { const at = tiers.findIndex((tier) => tier(m.providerID, m.id)); return at === -1 ? tiers.length : at }
         const ordered = accepts === routable ? kept : [...kept].sort((a, b) => rank(a) - rank(b))
         return ordered.slice(0, 512).map((m) => ({ provider: m.providerID, id: m.id,
+          ...(images && !(Array.isArray(m.capabilities?.input) && m.capabilities.input.includes("image")) && { images: false }),
           model: text(m.modelID) ? m.modelID : null, name: text(m.name) ? m.name : null, family: text(m.family) ? m.family : null,
           variants: (Array.isArray(m.variants) ? m.variants : []).map((v) => v?.id)
             .filter((id) => text(id) && !/[#/]/.test(id)).slice(0, 32),
@@ -935,6 +937,8 @@ export default {
       if (!closed && generation === started &&
           (answer.state === "recorded" || (answer.state === "refused" && answer.reason === "already_rated"))) {
         reminder.rated(ratingVoteKey(sessionID, ref.catalog_id, pick.work_kind, pick.area))
+        // A card in an area is the session's vote in general too, so a pick without an area is not owed one more.
+        if (pick.area !== undefined) reminder.rated(ratingVoteKey(sessionID, ref.catalog_id, pick.work_kind))
       }
       return answer
     }

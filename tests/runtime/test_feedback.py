@@ -86,6 +86,35 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(refused, dict(state="refused", reason="already_rated"))
         self.assertEqual(self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]["w"], 1.0)
 
+    def test_one_unsafe_store_never_hides_what_the_other_store_kept(self):
+        for unsafe in ("router-feedback.frontend.json", "router-feedback.json"):
+            with self.subTest(unsafe=unsafe), tempfile.TemporaryDirectory() as folder:
+                state = Path(folder).resolve() / "smart-router"
+                state.mkdir(mode=0o700)
+                (state / unsafe).symlink_to(state / "elsewhere")
+                self.assertEqual(self.feedback.record(self.card(area="frontend"), state_dir=state, now=NOW),
+                                 dict(state="recorded"))
+                kept = None if unsafe.count(".") == 2 else "frontend"
+                self.assertEqual(list(self.feedback.load(state, kept)["keys"]), [ANTHROPIC_KEY])
+
+    def test_a_damaged_area_store_leaves_the_general_one_alone(self):
+        self.record(self.card(area="frontend"))
+        (self.state / "router-feedback.frontend.json").write_text("{")
+        self.assertIsNone(self.feedback.load(self.state, "frontend"))
+        self.record(self.card(number=2, area="frontend"))
+        self.assertEqual(self.feedback.load(self.state, "frontend")["keys"][ANTHROPIC_KEY]["sessions"], [session(2)])
+        self.assertEqual(self.feedback.load(self.state)["keys"][ANTHROPIC_KEY]["sessions"], [session(1), session(2)])
+
+    def test_a_program_cannot_make_areas_without_end(self):
+        with mock.patch.object(self.feedback, "MAX_AREAS", 2):
+            self.record(self.card(area="page-a"))
+            self.record(self.card(area="page-b"))
+            refused = self.feedback.record(self.card(area="page-c"), state_dir=self.state, now=NOW)
+            self.assertEqual(refused, dict(state="refused", reason="too_many_areas"))
+            self.record(self.card(number=2, area="page-a"))
+            self.record(self.card(area="frontend"))
+        self.assertEqual(len(self.files()), 4)
+
     def test_a_bad_area_writes_nothing(self):
         for area in ("", "Page", "a/b", "../x", "a.b", 3):
             refused = self.feedback.record(self.card(area=area), state_dir=self.state, now=NOW)

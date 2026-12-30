@@ -488,7 +488,7 @@ more agent-hours gets one effort step more; the level never changes. The formula
 does not copy them. A key gets no adjustment until its cards come from at least 3 different sessions. A missing,
 damaged or oversized store means no adjustment, and picks fall back to catalog scores. A model cannot rate itself,
 on any provider. A session gets one vote per model, kind of work and area, and can vote again only after 5,000 newer votes
-evict its old one. Smart Router sends nothing anywhere; cards stay in that file. A hosted coordinator's own transcript
+evict its old one. Smart Router sends nothing anywhere; cards stay in that folder. A hosted coordinator's own transcript
 may still keep what it typed, such as a comment.
 
 ### Areas
@@ -504,8 +504,12 @@ headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because
 - A pick with a coding area uses the area's ratings once they come from 3 sessions, and the general ones until then. A
   pick with a program's own area never uses general ratings: they say little about work that is not coding.
 
+- At most 32 area stores: a card for a new program area after that answers `too_many_areas`.
+
 `needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
-2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin applies it; the selector never sees it.
+2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model `images: false` in the
+request and the selector excludes it as `constraint`. It stays in the list, so a review's author is still recognised, and a
+subscription with only text models still counts as loaded and may open a paid tier.
 
 ## Rating reminder: what is known
 
@@ -514,7 +518,7 @@ the plugin links the child to that pick. A `session.execution.succeeded` or
 `session.execution.failed` event for the child marks the pick ready. On later steps, the
 `context` hook appends up to three ready picks to the `subagent` tool's `model` parameter
 description, after the model and router notes, newest finish first. It shows one pick per
-parent session, dispatched catalog model and work kind, even across provider aliases. The parameter schema is
+parent session, dispatched catalog model, work kind and area, even across provider aliases. The parameter schema is
 used because it reaches the model without another turn or tool call, including through the
 `claude-agent` bridge. The line moved here from the `smart_router_feedback` `pick_id` description
 after the Code Mode search result below did not show it. The pick answer no longer contains

@@ -787,7 +787,7 @@ test("live 2.2.6: the { location, data } model-list envelope reaches the selecto
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 
-test("needs_images offers only models that say they read images and is not sent to the selector", async () => {
+test("needs_images marks the models that do not say they read images, and the selector still sees every model", async () => {
   const f = await fixture(`import json, sys
 from pathlib import Path
 Path("request.json").write_text(sys.stdin.read())
@@ -801,9 +801,9 @@ print(json.dumps(dict(state="no_selection", route=None, reason="no_recommendatio
       return JSON.parse(await readFile(join(f.root, "request.json"), "utf8"))
     }
     const images = await sent({ needs_images: true })
-    assert.deepEqual(images.models.map((m) => m.id), ["sees"])
+    assert.deepEqual(images.models.map((m) => [m.id, m.images]), [["sees", undefined], ["reads", false], ["silent", false]])
     assert.ok(!("needs_images" in images))
-    assert.deepEqual((await sent({})).models.map((m) => m.id), ["sees", "reads", "silent"])
+    assert.ok((await sent({})).models.every((m) => !("images" in m)))
   } finally { await f.cleanup?.(); await rm(f.root, { recursive: true }) }
 })
 

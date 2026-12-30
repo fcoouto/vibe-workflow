@@ -999,6 +999,17 @@ class SelectionTest(unittest.TestCase):
         self.seed("z-ai", "glm-5-3-flash", 0, 20)
         self.assertEqual(self.run_select(request)["route"]["model"], "glm-5.3-flash")
 
+    def test_a_model_that_reads_no_images_is_left_out_but_still_names_its_lab_as_the_author(self):
+        blind = dict(model("claude-agent", "claude-opus-5-5"), images=False)
+        found = self.run_select(self.request(models=[blind, model("openai", "gpt-6-2-sol")]))
+        self.assertEqual(found["route"]["model"], "gpt-6-2-sol")
+        self.assertIn(dict(route="opencode-claude-subscription:claude-opus-5-5", reason="constraint"), found["excluded"])
+        only = self.run_select(self.request(models=[blind]))
+        self.assertEqual((only["state"], only["reason"]), ("no_selection", "no_recommendation"))
+        review = self.run_select(self.request(work_kind="review", reviewing="claude-agent/claude-opus-5-5",
+                                              models=[blind, model("openai", "gpt-6-2-sol")]))
+        self.assertIs(review["reviewer_independent"], True)
+
     def test_a_bad_area_is_an_invalid_request(self):
         for area in ("", "Page", "a/b", "../x", "a.b", "a" * 33, 3, None):
             result = self.run_select(self.request(area=area))

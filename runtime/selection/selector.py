@@ -298,6 +298,10 @@ def _candidates(models, level, constraints, tokens, *, state_dir, source, fetch,
         plans.setdefault(keys[item['route']], set()).add(item['path'])
     for item in kept + paused:
         on_hold = item['route'] in pending
+        if item.get('blind'):
+            if not on_hold:
+                excluded.append(dict(route=item['route'], reason='constraint'))
+            continue
         key = keys[item['route']]
         efforts = allowed.get(item['route'])
         effort = routing.effort_for(level, efforts or item['variants'], long=long, work_kind=work_kind)

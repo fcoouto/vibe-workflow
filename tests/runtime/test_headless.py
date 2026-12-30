@@ -74,6 +74,12 @@ class HeadlessSubscriptionTest(unittest.TestCase):
         self.assertIn(dict(route=CLAUDE_ROUTE, reason="account_changed"), found["excluded"])
         self.assertIs(found["paid_eligible"], False)
 
+    def test_paid_eligible_true_when_no_subscription_model_reads_images(self):
+        unscored = dict(model("openai", "no-such-model-1"), images=False)
+        found = self.answer(request([dict(CLAUDE, images=False), unscored]))
+        self.assertEqual({entry["reason"] for entry in found["excluded"]}, {"constraint"})
+        self.assertIs(found["paid_eligible"], True)
+
     def test_paid_eligible_true_on_constraint_and_context_limit(self):
         for name, extra, task in (("constraint", dict(), dict()),
                                   ("context_limit", dict(context=10), dict(context_tokens=100))):

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { REMINDER_PREFIX, childSession, createRatingReminder, reminderLine } from "../../src/rating-reminder.js"
+import { REMINDER_PREFIX, childSession, createRatingReminder, reminderLine, ratingVoteKey } from "../../src/rating-reminder.js"
 
 const model = "claude-agent/claude-haiku-5-5"
 const pick = (pickID, t) => ({ pickID, modelRef: model, workKind: "review", voteKey: pickID, t })
@@ -261,4 +261,12 @@ test("early finishes are remembered for at most 256 children, oldest dropped", (
   assert.deepEqual(reminder.pending("ses_x0"), [])
   reminder.dispatched("ses_x256", model, "ses_e256", [pick("pick_e256", 1)])
   assert.deepEqual(reminder.pending("ses_x256"), [ready("pick_e256")])
+})
+
+test("a vote is counted per area, and the lab prefix makes no difference", () => {
+  const model = { creator: "~z-ai", key: "glm-x" }
+  const key = ratingVoteKey("ses_a", model, "implementation", "frontend")
+  assert.equal(key, ratingVoteKey("ses_a", { ...model, creator: "z-ai" }, "implementation", "frontend"))
+  assert.notEqual(key, ratingVoteKey("ses_a", model, "implementation"))
+  assert.notEqual(key, ratingVoteKey("ses_a", model, "implementation", "backend"))
 })

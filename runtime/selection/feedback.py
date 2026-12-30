@@ -15,6 +15,7 @@ LOCK = '.feedback.lock'
 HALF_LIFE = 30 * 86400
 MIN_SESSIONS = 3
 MAX_KEYS = 400
+MAX_AREAS = 32  # stores of areas a program named; a name per job would add files for ever and never reach 3 sessions
 MAX_VOTES = 5000
 MAX_SESSIONS = 10
 MAX_COMMENTS = 3
@@ -188,8 +189,21 @@ def _record(card, state_dir, now):
     area = clean['area']
     # Coding in an area is still coding, so it counts in general too. Work a program names itself is not.
     stores = [area] if area is None or area not in routing.CODING_AREAS else [None, area]
-    answers = [_record_in(clean, state_dir, int(now), store) for store in stores]
+    if area is not None and area not in routing.CODING_AREAS and not (state_dir / _names(area)[0]).exists() \
+            and len(list(state_dir.glob('router-feedback.*.json'))) >= MAX_AREAS:
+        return _refused('too_many_areas')
+    answers = [_kept(clean, state_dir, int(now), store) for store in stores]
     return next((answer for answer in answers if answer['state'] == 'recorded'), answers[0])
+
+
+def _kept(clean, state_dir, now, area):
+    """The answer of one store. A store that cannot be written never hides what the other one kept."""
+    try:
+        return _record_in(clean, state_dir, now, area)
+    except storage.StorageError as error:
+        return _refused('store_full' if str(error) == 'observation_store_full' else 'store_unsafe')
+    except Exception:  # the reason names the failure class without hiding it as "unsafe"
+        return _refused('store_error')
 
 
 def _record_in(clean, state_dir, now, area):
@@ -237,9 +251,7 @@ def record(card, *, state_dir, now):
     """Store one card: dict(state='recorded') or dict(state='refused', reason=...). Never raises."""
     try:
         return _record(card, Path(state_dir), now)
-    except storage.StorageError as error:
-        return _refused('store_full' if str(error) == 'observation_store_full' else 'store_unsafe')
-    except Exception:  # never raise; the reason names the failure class without hiding it as "unsafe"
+    except Exception:
         return _refused('store_error')
 
 

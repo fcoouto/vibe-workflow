@@ -44,5 +44,7 @@ def routes(models, rules=None):
             model_id = item['model'] if item['model'] is not None or not agy else item['id']
             found.append(dict(rule, route=rule['path'] + ':' + item['id'], model=item['id'], model_id=model_id,
                               family=item['family'], variants=list(variants), context_limit=item['context'],
-                              released=item['released'] or 0, demand=None))
+                              released=item['released'] or 0, demand=None,
+                              # The caller needs a model that reads images, and this one does not say it does.
+                              **({'blind': True} if item.get('images') is False else {})))
     return found
