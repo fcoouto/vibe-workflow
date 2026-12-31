@@ -286,6 +286,39 @@ class HeadlessMeteredTest(unittest.TestCase):
         answer = headless.select_metered(found, "api", state_dir=self.root)
         self.assertEqual((answer["state"], answer["route"]["route"]), ("selected", "metered-openai-api:gpt-6-2-sol"))
 
+    def test_paid_only_needs_no_refused_subscription_and_a_review_gets_another_lab(self):
+        models = [model("openai", "gpt-6-2-sol"), model("anthropic", "claude-sonnet-5-5")]
+        answer = headless.select_metered(request([models[0]]), "api", state_dir=self.root, paid_only=True)
+        self.assertEqual((answer["state"], answer["route"]["route"]), ("selected", "metered-openai-api:gpt-6-2-sol"))
+        for author, other in (("anthropic/claude-sonnet-5-5", "openai"), ("openai/gpt-6-2-sol", "anthropic")):
+            found = dict(request(models), work_kind="review", reviewing=author)
+            answer = headless.select_metered(found, "api", state_dir=self.root, paid_only=True)
+            self.assertEqual((answer["state"], answer["route"]["provider"], answer["reviewer_independent"]), ("selected", other, True))
+
+    def test_a_stored_chatgpt_sign_in_keeps_the_openai_api_shut_with_paid_only(self):
+        found = request([model("openai", "gpt-6-2-sol")])
+        with mock.patch.object(headless.routing_observations, "signed_in_families", return_value=frozenset({"chatgpt"})):
+            answer = headless.select_metered(found, "api", state_dir=self.root, paid_only=True)
+        self.assertEqual(answer["reason"], "no_models")
+        opencode_account._transition(self.settings, "chatgpt",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_timeout")))
+        self.assertEqual(headless.select_metered(found, "api", state_dir=self.root, paid_only=True)["state"], "selected")
+        both = request([model("openai", "gpt-6-2-sol"), model("anthropic", "claude-sonnet-5-5")])
+        with mock.patch.object(headless.routing_observations, "signed_in_families", side_effect=ValueError):
+            answer = headless.select_metered(both, "api", state_dir=self.root, paid_only=True)
+        self.assertEqual((answer["state"], answer["route"]["provider"]), ("selected", "anthropic"))
+
+    def test_metered_google_counts_with_paid_only_alone(self):
+        state = self.root / "google"
+        state.mkdir(mode=0o700)
+        rows = body(("google/gemini-4-neon", 30, 4, 20, 61.4), *fillers(61.4))
+        self.assertEqual(scores.refresh(state, [], NOW, fetch=Fetch(rows)), "stored")
+        found = request([model("google", "gemini-4-neon")])
+        self.assertEqual(headless.select_metered(found, "api", state_dir=state)["reason"], "no_models")
+        answer = headless.select_metered(found, "api", state_dir=state, paid_only=True)
+        self.assertEqual((answer["state"], answer["route"]["route"], answer["billing"]),
+                         ("selected", "metered-google-api:gemini-4-neon", "metered"))
+
     def test_metered_answer_marks_billing_and_tier(self):
         found = request([model("openrouter", "openai/gpt-6-2-sol")])
         answer = headless.select_metered(found, "aggregator", state_dir=self.root)

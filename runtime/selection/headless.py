@@ -61,17 +61,30 @@ def select_subscription(request, *, state_dir, cancelled=None):
     return answer
 
 
-def _allowed(rule, settings):
-    """A rule for a subscription's own provider (the OpenAI API beside ChatGPT) only after that subscription is refused."""
+def _signed_in(settings, family):
+    """True also when the store cannot be read: that closes this one rule, not the whole tier."""
+    try:
+        return family in routing_observations.signed_in_families(settings, by_failure=False)
+    except Exception:
+        return True
+
+
+def _allowed(rule, settings, paid_only):
+    """A rule for a subscription's own provider (the OpenAI API beside ChatGPT) only after that subscription is refused.
+    `paid_only`: the owner says there is no subscription here, so nothing stored a refusal; a stored sign-in proves the
+    owner wrong. Google's API counts on such a machine only: elsewhere `google` can be a sign-in of another kind."""
+    if rule['provider'] == 'google':
+        return paid_only
     family = rule.get('subscription_family')
-    return family is None or opencode_account.refused(settings, family)
+    return family is None or opencode_account.refused(settings, family) \
+        or paid_only and not _signed_in(settings, family)
 
 
-def select_metered(request, tier, *, state_dir, cancelled=None):
+def select_metered(request, tier, *, state_dir, cancelled=None, paid_only=False):
     """One metered tier: its shipped rules, pay-per-use billing, strict review order."""
     settings = Path(state_dir) / 'router.json'
     rules = [rule for rule in routing_paths.load_rules(routing_paths.METERED)['paths']
-             if rule['paid_tier'] == tier and _allowed(rule, settings)]
+             if rule['paid_tier'] == tier and _allowed(rule, settings, paid_only)]
     answer = selector.select(request, state_dir=state_dir, source=metered_source.MeteredSource(settings),
                              cancelled=cancelled, rules=rules, strict_lab=True)
     if answer.get('state') == 'selected':

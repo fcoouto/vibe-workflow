@@ -80,7 +80,7 @@ Smart Router for subagent picks. Only Google subscription sign-ins are used.
 
 - A model never rates its own work.
 - Nothing changes until ratings come from at least 3 sessions.
-- Each session gets one vote per model and kind of work.
+- Each session gets one vote per model, kind of work and area.
 - Smart Router keeps ratings on your machine and sends them nowhere.
 - Smart Router never spends money. It only suggests.
 

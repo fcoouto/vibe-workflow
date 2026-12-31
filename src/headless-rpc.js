@@ -9,6 +9,7 @@ export const HEADLESS_DEADLINE_MS = 20000
 // The runner's request limit, as in index.js.
 const MAX_BYTES = 65536
 const BUCKET = "headless"
+const PAID = ["api", "aggregator"]
 
 // OpenCode 2.6.7 imports a plain JSON Schema with `pattern` refused, and a plugin cannot change that, so the schemas
 // the host sees carry no pattern; the handlers check session_id, pick_id and the request (with its patterns) themselves.
@@ -116,15 +117,18 @@ export async function registerHeadlessRpc(ctx, deps) {
     if (!gate.enabled) { clear(); return reply(DISABLED) }
     await settled()
     if (signal.aborted) return reply(TIMEOUT)
-    const accepts = (provider, id) => ["subscription", "api", "aggregator"].some((tier) => deps.routable[tier](provider, id))
+    const paidOnly = gate.paid_tiers === "only"
+    // Google's API counts only where every sign-in is pay per use, as in runtime/selection/headless.py.
+    const routes = (tier, provider, id) => (paidOnly || tier === "subscription" || provider !== "google") && deps.routable[tier](provider, id)
+    const accepts = (provider, id) => (paidOnly ? PAID : ["subscription", ...PAID]).some((tier) => routes(tier, provider, id))
     const { models: _ignored, needs_images: needsImages, ...own } = request ?? {}
     const images = needsImages === true
     let list = await deps.models({ signal, wait: false, routable: accepts, images })
     if (signal.aborted) return reply(TIMEOUT)
-    const part = (tier) => list.filter((entry) => deps.routable[tier](entry.provider, entry.id))
-    let subscription = part("subscription")
+    const part = (tier) => list.filter((entry) => routes(tier, entry.provider, entry.id))
+    let subscription = paidOnly ? [] : part("subscription")
     // A failed or empty list never opens a paid pass.
-    if (!subscription.length) return text(await deps.finish(deps.noModels(), null))
+    if (!(paidOnly ? list : subscription).length) return text(await deps.finish(deps.noModels(), null))
     const included = own.constraints?.included_models
     const body = (entries) => ({ ...own, models: included ? entries : entries.map(({ name, ...entry }) => entry) })
     await deps.settle?.(signal)
@@ -136,13 +140,26 @@ export async function registerHeadlessRpc(ctx, deps) {
       const answer = await deps.run(body(sent), { signal, flags })
       return signal.aborted ? null : { answer, trimmed: sent.length < entries.length }
     }
+    // Resolves to the first paid answer that is selected, else `answer` as it was; null at an abort.
+    const paid = async (answer, flags = []) => {
+      for (const tier of PAID) {
+        const next = await pass(["--headless", "--metered", tier, ...flags], part(tier))
+        if (next === null) return null
+        if (next === undefined) continue
+        deps.background?.(next.answer.refresh, next.answer.usage_refresh, signal)
+        if (next.answer.state === "selected") return next.answer
+        // "Not on this list" says less than a reason about the model itself.
+        if (!answer || paidOnly && ["model_not_found", "no_models"].includes(answer.reason)) answer = next.answer
+      }
+      return answer ?? deps.noModels()
+    }
     // Only an untrimmed subscription pass may open a paid one: what was cut off could still hold a live route.
-    const first = await pass(["--headless"], subscription)
+    const first = await pass(["--headless"], subscription) // nothing to send when every sign-in is pay per use
     if (first === null) return reply(TIMEOUT)
     let answer = first?.answer ?? deps.noModels()
     let eligible = answer.paid_eligible === true && first?.trimmed !== true
-    deps.background?.(answer.refresh, answer.usage_refresh, signal)
-    if (answer.state === "no_selection" && gate.paid_tiers && eligible) {
+    if (first) deps.background?.(answer.refresh, answer.usage_refresh, signal)
+    if (!paidOnly && answer.state === "no_selection" && gate.paid_tiers && eligible) {
       // The first list did not wait for the AGY models. Before any paid pass, list again with the bounded wait and
       // run pass 1 on that list; the gate stays shut when AGY's status is not a settled answer for that list.
       const again = await deps.models({ signal, routable: accepts, images })
@@ -164,16 +181,10 @@ export async function registerHeadlessRpc(ctx, deps) {
         }
       }
     }
-    if (answer.state === "no_selection" && gate.paid_tiers && eligible) {
-      for (const tier of ["api", "aggregator"]) {
-        const next = await pass(["--headless", "--metered", tier], part(tier))
-        if (next === null) return reply(TIMEOUT)
-        if (next === undefined) continue
-        deps.background?.(next.answer.refresh, next.answer.usage_refresh, signal)
-        // A failed or empty paid pass leaves the subscription answer, with its excluded list and retry time.
-        if (next.answer.state === "selected") { answer = next.answer; break }
-      }
-    }
+    // A failed or empty paid pass leaves the subscription answer, with its excluded list and retry time.
+    if (paidOnly) answer = await paid(null, ["--paid-only"])
+    else if (answer.state === "no_selection" && gate.paid_tiers && eligible) answer = await paid(answer)
+    if (answer === null) return reply(TIMEOUT)
     const { refresh: _refresh, usage_refresh: _usage, paid_eligible: _eligible, ...rest } = answer
     let fields = null
     if (rest.state === "selected") {

@@ -14,7 +14,7 @@ const HEADLESS = hash("headless")
 const MAX_BYTES = 65536
 const routable = {
   subscription: makeRoutable([{ provider: "openai" }, { provider: "opencode-go" }]),
-  api: makeRoutable([{ provider: "anthropic" }, { provider: "openai" }]),
+  api: makeRoutable([{ provider: "anthropic" }, { provider: "openai" }, { provider: "google" }]),
   aggregator: makeRoutable([{ provider: "openrouter" }]),
 }
 const model = (provider, id, extra = {}) => ({ provider, id, model: id, name: id, family: null, variants: ["high"],
@@ -226,6 +226,32 @@ test("paid_tiers true and paid_eligible runs the api pass, then aggregator only 
     ["--headless", "--metered", "api"], ["--headless", "--metered", "aggregator"]])
   assert.deepEqual(second.runs[3].body.models.map((entry) => entry.provider), ["openrouter"])
   assert.equal(viaAggregator.paid_tier, "aggregator")
+})
+
+test("paid_tiers only goes straight to the paid passes and never sends a subscription model", async (t) => {
+  const only = { v: 1, enabled: true, paid_tiers: "only" }
+  const f = await fixture(t, { gate: only, list: [model("opencode-go", "glm-x"), ...MODELS], answers: [none(), selected("openrouter", "vendor/z")] })
+  const answer = await select(f)
+  assert.deepEqual(f.runs.map((entry) => entry.flags), [["--headless", "--metered", "api", "--paid-only"],
+    ["--headless", "--metered", "aggregator", "--paid-only"]])
+  assert.deepEqual(f.runs.map((entry) => entry.body.models.map((item) => item.provider)), [["openai", "anthropic"], ["openrouter"]])
+  assert.equal(answer.state, "selected")
+  assert.equal(f.models.length, 1)
+  assert.equal(f.models[0].routable("opencode-go", "glm-x"), false)
+
+  const refused = await fixture(t, { gate: only, list: [MODELS[1]], answers: [none({ reason: "no_recommendation" })] })
+  assert.equal((await select(refused)).reason, "no_recommendation")
+  const unscored = await fixture(t, { gate: only, list: MODELS, answers: [none({ reason: "model_not_found" }), none({ reason: "unscored" })] })
+  assert.equal((await select(unscored)).reason, "unscored")
+  const google = model("google", "gemini-x")
+  const alone = await fixture(t, { gate: only, list: [google], answers: [selected("google", "gemini-x")] })
+  assert.equal((await select(alone)).state, "selected")
+  const beside = await fixture(t, { gate: { v: 1, enabled: true, paid_tiers: true }, list: [google, MODELS[1]], answers: [none({ paid_eligible: true })] })
+  await select(beside)
+  assert.ok(beside.runs.every((entry) => entry.body.models.every((item) => item.provider !== "google")))
+  const empty = await fixture(t, { gate: only, list: [] })
+  assert.equal((await select(empty)).reason, "no_models")
+  assert.equal(empty.runs.length, 0)
 })
 
 test("a selected below_level subscription answer opens no paid pass", async (t) => {

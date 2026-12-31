@@ -11,6 +11,8 @@ import threading
 import unittest
 from unittest import mock
 
+from runtime.selection import scores
+
 NOW = 1_800_000_000
 DAY = 86400
 
@@ -164,6 +166,75 @@ class FeedbackTest(unittest.TestCase):
         self.six_cards()
         later = self.adjust(now=NOW + 30 * DAY)["adjustment"]
         self.assertAlmostEqual(later, 6.14 * ((1.5 - 3) / 3) * 3 / 8, delta=1e-6)
+
+    def rate(self, key, rating, count=6, creator="openai", family="", now=NOW, **extra):
+        rated = self.rated(key=key, creator=creator, family=family or scores.family_key(key))
+        for number in range(count):
+            self.record(self.card(number + 1, rating, rated=rated, rater=dict(key="other-1", creator="z-ai"), **extra), now=now)
+
+    def test_a_rating_is_compared_with_what_other_models_get_for_the_same_work(self):
+        self.rate("claude-x-5-2", 4, creator="anthropic")
+        alone = self.adjust()["adjustment"]
+        self.assertAlmostEqual(alone, 6.14 * 0.5 * 6 / 11, delta=1e-6)
+        self.rate("claude-x-5-1", 5, creator="anthropic")  # its own older version is no peer
+        self.rate("gpt-a-1", 5)
+        self.assertGreater(self.adjust()["adjustment"], 0)  # one other model sets no middle
+        self.rate("gpt-b-1", 5, work_kind="review")
+        self.rate("gpt-b-1", 5, size_group="long")
+        self.assertGreater(self.adjust()["adjustment"], 0)
+        self.rate("gemini-a-1", 5, creator="google")
+        self.assertAlmostEqual(self.adjust(key="gpt-a-1", creator="openai", family="gpt-a")["adjustment"],
+                               6.14 * (5 - 14 / 3) * 6 / 11, delta=1e-6)
+        own = (24 + 0.5 * 30) / 9
+        self.assertAlmostEqual(self.adjust()["adjustment"], 6.14 * (own - 5) * 9 / 14, delta=1e-6)
+        self.assertEqual(self.adjust(key="gpt-new-1", creator="openai", family="gpt-new")["adjustment"], 0)
+
+    def test_a_bad_mark_stays_bad_among_worse_ones_and_old_peers_set_no_middle(self):
+        self.rate("claude-x-5-2", 2, creator="anthropic")
+        self.rate("gpt-a-1", 1)
+        self.rate("gemini-a-1", 1, creator="google")
+        self.assertAlmostEqual(self.adjust()["adjustment"], 6.14 * (-1 / 3) * 6 / 11, delta=1e-6)
+        later = NOW + 120 * DAY
+        self.rate("claude-x-5-2", 5, count=1, creator="anthropic", now=later, session=session(50))
+        with_old_peers = self.adjust(now=later)["adjustment"]
+        entry = self.feedback.load(self.state)["keys"]["anthropic/claude-x-5-2|implementation|short"]
+        mean = entry["wr"] / entry["w"]
+        self.assertAlmostEqual(with_old_peers, 6.14 * (mean - 3) / 2 * entry["w"] / (entry["w"] + 5), delta=1e-6)
+
+    def test_each_peer_counts_once_and_a_forgotten_one_not_at_all(self):
+        self.rate("claude-x-5-2", 4, creator="anthropic")
+        self.rate("gpt-a-1", 5, count=60)
+        self.rate("gemini-a-1", 3, creator="google")
+        self.assertAlmostEqual(self.adjust()["adjustment"], 0, delta=1e-6)
+        self.rate("glm-a-1", 0, count=1, creator="z-ai-2")  # tried once: says nothing about the others
+        self.assertAlmostEqual(self.adjust()["adjustment"], 0, delta=1e-6)
+        state = self.feedback.load(self.state)
+        state["keys"]["google/gemini-a-1|implementation|short"]["at"] = NOW - 5 * 365 * DAY
+        facts = dict(key="claude-x-5-2", creator="anthropic", family="claude-x", work_kind="implementation",
+                     size_group="short", anchor=61.4, now=NOW)
+        self.assertAlmostEqual(self.feedback.adjustment(state, **facts)["adjustment"], 6.14 * 0.5 * 6 / 11, delta=1e-6)
+
+    def test_a_measured_result_counts_in_full_and_may_cost_far_more_than_an_opinion(self):
+        for number in range(10):
+            self.record(self.card(number + 1, 1, rater=None, area="page-build"))
+        store = self.feedback.load(self.state, "page-build")
+        facts = dict(key="claude-x-5-2", creator="anthropic", family="claude-x", work_kind="implementation",
+                     size_group="short", anchor=60, now=NOW)
+        found = self.feedback.for_area(None, store, "page-build", **facts)
+        self.assertEqual(found["sessions"], 10)
+        self.assertAlmostEqual(found["adjustment"], -60 * 0.6 * 10 / 12, delta=1e-6)
+        for number in range(10, 200):
+            self.record(self.card(number + 1, 5, rater=None, area="page-good"))
+        good = self.feedback.for_area(None, self.feedback.load(self.state, "page-good"), "page-good", **facts)
+        self.assertLess(good["adjustment"], 6)
+        for number in range(200):
+            self.record(self.card(number + 1, 0, rater=None, area="page-zero"))
+        zero = self.feedback.for_area(None, self.feedback.load(self.state, "page-zero"), "page-zero", **facts)
+        self.assertTrue(-60 * 0.6 <= zero["adjustment"] < -60 * 0.55, zero)
+        newer = dict(facts, key="claude-x-5-3")  # a fixed version starts clean
+        self.assertEqual(self.feedback.for_area(None, store, "page-build", **newer), dict(sessions=0, adjustment=0))
+        year = dict(facts, now=NOW + 365 * DAY)
+        self.assertEqual(self.feedback.for_area(None, store, "page-build", **year)["adjustment"], 0)
 
     def test_rater_weights(self):
         cases = {

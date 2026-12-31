@@ -22,8 +22,10 @@ function parseGate(text) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return off()
   const keys = Object.keys(value).sort()
   if (keys.length !== KEYS.length || keys.some((key, index) => key !== KEYS[index])) return off()
-  if (value.v !== 1 || value.enabled !== true || typeof value.paid_tiers !== "boolean") return off()
-  return { enabled: true, paid_tiers: value.paid_tiers === true }
+  if (value.v !== 1 || value.enabled !== true) return off()
+  // "only": the owner says every sign-in on this machine is pay per use. A version that does not know it reads "off".
+  if (typeof value.paid_tiers !== "boolean" && value.paid_tiers !== "only") return off()
+  return { enabled: true, paid_tiers: value.paid_tiers }
 }
 
 export async function readGate(stateDir) {

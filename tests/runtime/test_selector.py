@@ -992,6 +992,32 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(self.run_select(plain)["route"]["model"], "kimi-x-1")
         self.assertEqual(self.run_select(dict(plain, area="data"))["route"]["model"], "kimi-x-1")
 
+    def test_ten_failed_jobs_lose_the_pick_at_every_level_and_time_gives_it_back(self):
+        self.fetch = Fetch(body(("anthropic/claude-fable-5-2", 10, 8, 40, 64.6), ("openai/gpt-6-2-astra", 20, 8, 40, 62.1),
+                                ("google/gemini-4-neon", 30, 4, 20, 61.4), ("z-ai/glm-5-3-flash", 40, 0.1, 0.5, 61.4),
+                                ("moonshot/kimi-x-1", 50, 3, 15, 61.6), *fillers(61.4)))
+        tasks = [dict(files="1-2", spec="exact", risk="reversible"), dict(files="1-2", spec="prose", risk="reversible"),
+                 dict(files="1-2", spec="open", risk="reversible")]
+        models = [model("opencode-go", "glm-5.3-flash"), model("opencode-go", "kimi-x-1")]
+
+        def picks(now=NOW, area="page-build"):
+            return [self.run_select(self.request(work_kind="implementation", area=area, task=task, models=models), now=now)["route"]["model"]
+                    for task in tasks]
+
+        def rate(key, creator, rating, area):
+            for number in range(10):
+                card = dict(rated=dict(creator=creator, key=key, family=scores.family_key(key)), rater=None, area=area,
+                            work_kind="implementation", size_group="short", rating=rating, session=f"{number + 1:016x}", comment=None)
+                self.assertEqual(feedback.record(card, state_dir=self.root, now=NOW), dict(state="recorded"))
+
+        self.assertEqual(picks(), ["glm-5.3-flash"] * 3)
+        rate("glm-5-3-flash", "z-ai", 1, "page-build")
+        self.assertEqual(picks(), ["kimi-x-1"] * 3)
+        self.assertEqual(picks(now=NOW + 120 * 86400)[0], "glm-5.3-flash")
+        rate("glm-5-3-flash", "z-ai", 4, "page-good")
+        rate("kimi-x-1", "moonshot", 5, "page-good")
+        self.assertEqual(picks(area="page-good"), ["glm-5.3-flash"] * 3)  # good enough and cheaper keeps the work
+
     def test_an_area_of_a_program_never_uses_general_ratings(self):
         self.fetch = Fetch(FEEDBACK_BODY)
         request = self.request(work_kind="implementation", area="page-build",

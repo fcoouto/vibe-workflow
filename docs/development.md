@@ -484,8 +484,8 @@ by default `~/.local/state/vibe-workflow/smart-router`). A card rates a finished
 moves that model's effective score only for the same kind of work and size group (below, or at or above, 4 agent
 hours). From 0.13.0 every kind of work but writing starts at high effort at any level; writing follows the
 level (medium, medium, high). Low is never recommended when the model offers more, and a task estimated at 4 or
-more agent-hours gets one effort step more; the level never changes. The formula, caps and decay are in `docs/superpowers/specs/2026-11-24-router-feedback-design.md`; this file
-does not copy them. A key gets no adjustment until its cards come from at least 3 different sessions. A missing,
+more agent-hours gets one effort step more; the level never changes. Caps and decay are in
+`docs/superpowers/specs/2026-11-24-router-feedback-design.md`; "What a rating is worth" below replaces its middle of 3. A key gets no adjustment until its cards come from at least 3 different sessions. A missing,
 damaged or oversized store means no adjustment, and picks fall back to catalog scores. A model cannot rate itself,
 on any provider. A session gets one vote per model, kind of work and area, and can vote again only after 5,000 newer votes
 evict its old one. Smart Router sends nothing anywhere; cards stay in that folder. A hosted coordinator's own transcript
@@ -506,6 +506,20 @@ headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because
 
 - At most 32 areas named by programs: a card for a new one after that answers `too_many_areas`. Delete an area's store to
   free a place.
+
+### What a rating is worth
+
+`adjustment` in `runtime/selection/feedback.py`. `n` is the weight of the votes left after fading (half every 30 days).
+
+- **Coding and general ratings are opinions.** Models rate each other kindly: on one real store every average lay between
+  3.4 and 5, so a fixed middle of 3 gave every model a bonus. The middle is the average of the other models for the same
+  kind and size of work, once at least 2 others have 3 sessions each and a weight of 1.5 together. A model's own older version
+  is not one of them, each other model counts once however often it was used, and one that faded below 0.5 not at all. Below an average of 3 the lower of this and the old result counts. At most 10% of the anchor either way.
+- **Ratings in a program's own area are results.** They count with full weight, and are not compared: a cheap model that is
+  good enough keeps the work. An average below 3 may lower a model by up to 60% of the anchor, because the pick takes the
+  cheapest model above a floor and 10% cannot move a cheap model that keeps failing. Ten jobs rated 1 lose the pick at
+  every level; it comes back as they fade, and a newer version starts clean. These ratings have no known rater: whatever runs
+  in this account and may use the RPC is trusted. Rate only what the model itself did, never a fault of the program.
 
 `needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
 2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model in the request, `images:
@@ -1835,8 +1849,12 @@ loopback endpoint, its wire reasons (`foreign_session`, `not_agy_session`), `con
 - it is opened with `O_NOFOLLOW`, then the opened inode must match the checked one, so a swap between check and read
   fails;
 - it is at most 4096 bytes and holds exactly the keys `v`, `enabled`, `paid_tiers`, with `v` equal to 1, `enabled`
-  literal `true` and `paid_tiers` a boolean. Any other key or shape is off;
-- only the literal `true` opens paid tiers.
+  literal `true` and `paid_tiers` a boolean or the string `"only"`. Any other key or shape is off;
+- only the literals `true` and `"only"` open paid tiers. 0.30.1 and older read `"only"` as off.
+
+`"only"` is for a machine without any subscription, such as a server with API keys: its owner says that every sign-in
+there is pay per use. The subscription pass and `paid_eligible` are skipped, and the `openai` rule counts without a
+refused ChatGPT sign-in, unless the account store holds one or cannot be read. Never set it where a subscription is signed in: its models would be billed per use.
 
 Off answers `{"state":"no_selection","reason":"headless_disabled"}`. A `select` that finds the gate off also clears the
 headless picks. `rate` with the gate off answers `{"state":"ignored","reason":"headless_disabled"}` and clears them too.
@@ -1849,11 +1867,11 @@ CLI-provider plugin is installed. A `select` runs up to three passes through `sc
 
 1. **Subscription.** The default routes, with the strict review order (below). A `no_selection` answer also carries
    `paid_eligible`. A `selected` answer, including `below_level`, ends the call: a weaker subscription beats paid.
-2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run only when `paid_tiers`
-   is true in the gate file **and** the subscription answer says `paid_eligible`. Rules live in
-   `config/metered-routes.json`, which only this path reads: `anthropic` and `openai` (tier `api`) and `openrouter`
-   (tier `aggregator`). Plain `google` is not listed. The `openai` rule counts only after the ChatGPT subscription
-   is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
+2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run when `paid_tiers`
+   is true in the gate file **and** the subscription answer says `paid_eligible`, or at once, without pass 1, when it is `"only"`. Rules live in
+   `config/metered-routes.json`, which only this path reads: `anthropic`, `openai` and `google` (tier `api`) and
+   `openrouter` (tier `aggregator`). `google` counts with `"only"` alone. A rule goes by provider name, not by a check of the key. Without `"only"` the `openai` rule counts only
+   after the ChatGPT subscription is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
    `spend_permit` stay `false`.
 
 The first model list does not wait for the AGY models (`wait: false`), so before any paid pass the handler lists again
