@@ -25,6 +25,7 @@ SAME_LAB_WEIGHT = 0.5
 FAMILY_WEIGHT = 0.5
 MIN_WEIGHT = 1.5  # votes left after fading, below which old ratings say nothing
 CAP = 0.10  # of the anchor score, either way
+MIN_PEER_WEIGHT = 0.5
 MEASURED_CAP = 0.60  # a cheap model that keeps failing a program's jobs has to lose the pick, and price comes first
 WEIGHT_MAX = 10 ** 6  # a sanity bound on stored totals, far above any real count
 AT_MAX = 10 ** 15  # a sanity bound on stored times (seconds)
@@ -264,10 +265,11 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
     """Decayed card record for one model, kind and size: dict(sessions=int, adjustment=float).
 
     An opinion is compared with what the other models get for the same work, because models rate each other kindly: 4.2
-    is a bad mark where the rest gets 4.8. A `measured` rating is the result of a program's job and stands on its own."""
+    is a bad mark where the rest gets 4.8. A `measured` rating is the result of a program's job and stands on its own:
+    without the other models, and without the older versions, whose failures say nothing about a fixed one."""
     creator = _lab(creator)
-    sessions, peers, peer_sessions = set(), set(), set()
-    own_w = own_wr = family_w = family_wr = peer_w = peer_wr = 0.0
+    sessions, peers, peer_sessions = set(), {}, set()
+    own_w = own_wr = family_w = family_wr = 0.0
     for name, entry in (store or {}).get('keys', {}).items():
         parsed = _parse_key(name)
         if parsed is None or parsed[2:] != (work_kind, size_group):
@@ -277,14 +279,15 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
         w, wr = entry['w'] * factor, entry['wr'] * factor
         if (lab, model) == (creator, key):
             own_w, own_wr = w, wr
+        elif measured:
+            continue
         elif lab == creator and entry['family'] == family and scores.version(model) < scores.version(key):
             family_w += w
             family_wr += wr
         else:
-            peers.add((lab, model))
-            peer_sessions.update(entry['sessions'])
-            peer_w += w
-            peer_wr += wr
+            if w >= MIN_PEER_WEIGHT:  # one long forgotten is no measure of today's marks
+                peers[(lab, model)] = (w, wr)
+                peer_sessions.update(entry['sessions'])
             continue
         sessions.update(entry['sessions'])
     counted = len(sessions)
@@ -296,11 +299,13 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
     if measured:
         if n < MIN_WEIGHT:
             return dict(sessions=counted, adjustment=0.0)
-        share = MEASURED_CAP * (mean - 3) / 2 * n / (n + 2) if mean < 3 else CAP * (mean - 3) / 2 * n / (n + 5)
+        share = MEASURED_CAP * max(-1.0, (mean - 3) / 2) * n / (n + 2) if mean < 3 else CAP * (mean - 3) / 2 * n / (n + 5)
         return dict(sessions=counted, adjustment=anchor * share)
     d = (mean - 3) / 3 if mean < 3 else (mean - 3) / 2
-    if len(peers) >= 2 and len(peer_sessions) >= MIN_SESSIONS and peer_w >= MIN_WEIGHT:
-        against = max(-1.0, min(1.0, mean - peer_wr / peer_w))
+    if len(peers) >= 2 and len(peer_sessions) >= MIN_SESSIONS and sum(w for w, _ in peers.values()) >= MIN_WEIGHT:
+        # One mean per model, so that the most used one does not set the measure alone.
+        others = sum(wr / w for w, wr in peers.values()) / len(peers)
+        against = max(-1.0, min(1.0, mean - others))
         d = min(d, against) if mean < 3 else against  # a bad mark stays bad among worse ones
     cap = CAP * anchor
     return dict(sessions=counted, adjustment=max(-cap, min(cap, cap * d * n / (n + 5))))

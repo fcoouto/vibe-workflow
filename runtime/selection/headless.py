@@ -63,9 +63,13 @@ def select_subscription(request, *, state_dir, cancelled=None):
 
 def _allowed(rule, settings, paid_only):
     """A rule for a subscription's own provider (the OpenAI API beside ChatGPT) only after that subscription is refused.
-    `paid_only`: the owner says there is no subscription here, and nothing stored a refusal to prove it."""
+    `paid_only`: the owner says there is no subscription here, so nothing stored a refusal; a stored sign-in proves the
+    owner wrong. Google's API counts on such a machine only: elsewhere `google` can be a sign-in of another kind."""
+    if rule['provider'] == 'google':
+        return paid_only
     family = rule.get('subscription_family')
-    return paid_only or family is None or opencode_account.refused(settings, family)
+    return family is None or opencode_account.refused(settings, family) \
+        or paid_only and family not in routing_observations.signed_in_families(settings)
 
 
 def select_metered(request, tier, *, state_dir, cancelled=None, paid_only=False):

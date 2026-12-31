@@ -514,11 +514,12 @@ headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because
 - **Coding and general ratings are opinions.** Models rate each other kindly: on one real store every average lay between
   3.4 and 5, so a fixed middle of 3 gave every model a bonus. The middle is the average of the other models for the same
   kind and size of work, once at least 2 others have 3 sessions and a weight of 1.5 together. A model's own older version
-  is not one of them. Below an average of 3 the lower of this and the old result counts. At most 10% of the anchor either way.
+  is not one of them, each other model counts once however often it was used, and one that faded below 0.5 not at all. Below an average of 3 the lower of this and the old result counts. At most 10% of the anchor either way.
 - **Ratings in a program's own area are results.** They count with full weight, and are not compared: a cheap model that is
   good enough keeps the work. An average below 3 may lower a model by up to 60% of the anchor, because the pick takes the
   cheapest model above a floor and 10% cannot move a cheap model that keeps failing. Ten jobs rated 1 lose the pick at
-  every level; it comes back as they fade. Rate only what the model itself did, never a fault of the program.
+  every level; it comes back as they fade, and a newer version starts clean. These ratings have no known rater: whatever runs
+  in this account and may use the RPC is trusted. Rate only what the model itself did, never a fault of the program.
 
 `needs_images: true` leaves out every model whose host entry does not list `image` in `capabilities.input` (OpenCode
 2.3.2 lists it for every model it knows, observed 31 December 2026). The plugin marks such a model in the request, `images:
@@ -1866,10 +1867,10 @@ CLI-provider plugin is installed. A `select` runs up to three passes through `sc
 
 1. **Subscription.** The default routes, with the strict review order (below). A `no_selection` answer also carries
    `paid_eligible`. A `selected` answer, including `below_level`, ends the call: a weaker subscription beats paid.
-2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run only when `paid_tiers`
-   is true in the gate file **and** the subscription answer says `paid_eligible`. Rules live in
+2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run when `paid_tiers`
+   is true in the gate file **and** the subscription answer says `paid_eligible`, or at once, without pass 1, when it is `"only"`. Rules live in
    `config/metered-routes.json`, which only this path reads: `anthropic`, `openai` and `google` (tier `api`) and
-   `openrouter` (tier `aggregator`). A rule goes by provider name, not by a check of the key. The `openai` rule counts only after the ChatGPT subscription
+   `openrouter` (tier `aggregator`). `google` counts with `"only"` alone. A rule goes by provider name, not by a check of the key. The `openai` rule counts only after the ChatGPT subscription
    is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
    `spend_permit` stay `false`.
 

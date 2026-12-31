@@ -51,7 +51,8 @@ gate file allows it.
 - Deadlines: RPC handler 20 s (`HEADLESS_DEADLINE_MS = 20000`); launcher child 25 s
   (`HEADLESS_TIMEOUT_SECONDS = 25`).
 - Headless pick store: prefix `headless-pick/`, cap 500 (`HEADLESS_MAX_PICKS = 500`).
-- Never route plain `google` (memory rule): it is not in the metered list.
+- Never route plain `google` (memory rule): it is not in the metered list. (Since 0.31.0 it is, for machines with
+  `"paid_tiers": "only"`; everywhere else the rule still holds.)
 
 ## Execution Strategy
 

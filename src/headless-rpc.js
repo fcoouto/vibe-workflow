@@ -118,12 +118,14 @@ export async function registerHeadlessRpc(ctx, deps) {
     await settled()
     if (signal.aborted) return reply(TIMEOUT)
     const paidOnly = gate.paid_tiers === "only"
-    const accepts = (provider, id) => (paidOnly ? PAID : ["subscription", ...PAID]).some((tier) => deps.routable[tier](provider, id))
+    // Google's API counts only where every sign-in is pay per use, as in runtime/selection/headless.py.
+    const routes = (tier, provider, id) => (paidOnly || tier === "subscription" || provider !== "google") && deps.routable[tier](provider, id)
+    const accepts = (provider, id) => (paidOnly ? PAID : ["subscription", ...PAID]).some((tier) => routes(tier, provider, id))
     const { models: _ignored, needs_images: needsImages, ...own } = request ?? {}
     const images = needsImages === true
     let list = await deps.models({ signal, wait: false, routable: accepts, images })
     if (signal.aborted) return reply(TIMEOUT)
-    const part = (tier) => list.filter((entry) => deps.routable[tier](entry.provider, entry.id))
+    const part = (tier) => list.filter((entry) => routes(tier, entry.provider, entry.id))
     let subscription = paidOnly ? [] : part("subscription")
     // A failed or empty list never opens a paid pass.
     if (!(paidOnly ? list : subscription).length) return text(await deps.finish(deps.noModels(), null))
@@ -146,7 +148,8 @@ export async function registerHeadlessRpc(ctx, deps) {
         if (next === undefined) continue
         deps.background?.(next.answer.refresh, next.answer.usage_refresh, signal)
         if (next.answer.state === "selected") return next.answer
-        answer ??= next.answer
+        // "Not on this list" says less than a reason about the model itself.
+        if (!answer || paidOnly && ["model_not_found", "no_models"].includes(answer.reason)) answer = next.answer
       }
       return answer ?? deps.noModels()
     }

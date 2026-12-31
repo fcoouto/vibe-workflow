@@ -201,6 +201,17 @@ class FeedbackTest(unittest.TestCase):
         mean = entry["wr"] / entry["w"]
         self.assertAlmostEqual(with_old_peers, 6.14 * (mean - 3) / 2 * entry["w"] / (entry["w"] + 5), delta=1e-6)
 
+    def test_each_peer_counts_once_and_a_forgotten_one_not_at_all(self):
+        self.rate("claude-x-5-2", 4, creator="anthropic")
+        self.rate("gpt-a-1", 5, count=60)
+        self.rate("gemini-a-1", 3, creator="google")
+        self.assertAlmostEqual(self.adjust()["adjustment"], 0, delta=1e-6)
+        state = self.feedback.load(self.state)
+        state["keys"]["google/gemini-a-1|implementation|short"]["at"] = NOW - 5 * 365 * DAY
+        facts = dict(key="claude-x-5-2", creator="anthropic", family="claude-x", work_kind="implementation",
+                     size_group="short", anchor=61.4, now=NOW)
+        self.assertAlmostEqual(self.feedback.adjustment(state, **facts)["adjustment"], 6.14 * 0.5 * 6 / 11, delta=1e-6)
+
     def test_a_measured_result_counts_in_full_and_may_cost_far_more_than_an_opinion(self):
         for number in range(10):
             self.record(self.card(number + 1, 1, rater=None, area="page-build"))
@@ -214,6 +225,12 @@ class FeedbackTest(unittest.TestCase):
             self.record(self.card(number + 1, 5, rater=None, area="page-good"))
         good = self.feedback.for_area(None, self.feedback.load(self.state, "page-good"), "page-good", **facts)
         self.assertLess(good["adjustment"], 6)
+        for number in range(200):
+            self.record(self.card(number + 1, 0, rater=None, area="page-zero"))
+        zero = self.feedback.for_area(None, self.feedback.load(self.state, "page-zero"), "page-zero", **facts)
+        self.assertTrue(-60 * 0.6 <= zero["adjustment"] < -60 * 0.55, zero)
+        newer = dict(facts, key="claude-x-5-3")  # a fixed version starts clean
+        self.assertEqual(self.feedback.for_area(None, store, "page-build", **newer), dict(sessions=0, adjustment=0))
         year = dict(facts, now=NOW + 365 * DAY)
         self.assertEqual(self.feedback.for_area(None, store, "page-build", **year)["adjustment"], 0)
 

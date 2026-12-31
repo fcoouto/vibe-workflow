@@ -295,12 +295,20 @@ class HeadlessMeteredTest(unittest.TestCase):
             answer = headless.select_metered(found, "api", state_dir=self.root, paid_only=True)
             self.assertEqual((answer["state"], answer["route"]["provider"], answer["reviewer_independent"]), ("selected", other, True))
 
-    def test_metered_google_goes_by_its_provider_name(self):
+    def test_a_stored_chatgpt_sign_in_keeps_the_openai_api_shut_with_paid_only(self):
+        found = request([model("openai", "gpt-6-2-sol")])
+        with mock.patch.object(headless.routing_observations, "signed_in_families", return_value=frozenset({"chatgpt"})):
+            answer = headless.select_metered(found, "api", state_dir=self.root, paid_only=True)
+        self.assertEqual(answer["reason"], "no_models")
+
+    def test_metered_google_counts_with_paid_only_alone(self):
         state = self.root / "google"
         state.mkdir(mode=0o700)
         rows = body(("google/gemini-4-neon", 30, 4, 20, 61.4), *fillers(61.4))
         self.assertEqual(scores.refresh(state, [], NOW, fetch=Fetch(rows)), "stored")
-        answer = headless.select_metered(request([model("google", "gemini-4-neon")]), "api", state_dir=state)
+        found = request([model("google", "gemini-4-neon")])
+        self.assertEqual(headless.select_metered(found, "api", state_dir=state)["reason"], "no_models")
+        answer = headless.select_metered(found, "api", state_dir=state, paid_only=True)
         self.assertEqual((answer["state"], answer["route"]["route"], answer["billing"]),
                          ("selected", "metered-google-api:gemini-4-neon", "metered"))
 
