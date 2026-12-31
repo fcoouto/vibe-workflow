@@ -513,7 +513,7 @@ headless program may use any name that matches `^[a-z][a-z0-9-]{0,31}$`, because
 
 - **Coding and general ratings are opinions.** Models rate each other kindly: on one real store every average lay between
   3.4 and 5, so a fixed middle of 3 gave every model a bonus. The middle is the average of the other models for the same
-  kind and size of work, once at least 2 others have 3 sessions and a weight of 1.5 together. A model's own older version
+  kind and size of work, once at least 2 others have 3 sessions each and a weight of 1.5 together. A model's own older version
   is not one of them, each other model counts once however often it was used, and one that faded below 0.5 not at all. Below an average of 3 the lower of this and the old result counts. At most 10% of the anchor either way.
 - **Ratings in a program's own area are results.** They count with full weight, and are not compared: a cheap model that is
   good enough keeps the work. An average below 3 may lower a model by up to 60% of the anchor, because the pick takes the
@@ -1854,7 +1854,7 @@ loopback endpoint, its wire reasons (`foreign_session`, `not_agy_session`), `con
 
 `"only"` is for a machine without any subscription, such as a server with API keys: its owner says that every sign-in
 there is pay per use. The subscription pass and `paid_eligible` are skipped, and the `openai` rule counts without a
-refused ChatGPT sign-in. Never set it where a subscription is signed in: its models would be billed per use.
+refused ChatGPT sign-in, unless the account store holds one or cannot be read. Never set it where a subscription is signed in: its models would be billed per use.
 
 Off answers `{"state":"no_selection","reason":"headless_disabled"}`. A `select` that finds the gate off also clears the
 headless picks. `rate` with the gate off answers `{"state":"ignored","reason":"headless_disabled"}` and clears them too.
@@ -1870,8 +1870,8 @@ CLI-provider plugin is installed. A `select` runs up to three passes through `sc
 2. **Metered `api`**, then 3. **metered `aggregator`**, each with its own model list. They run when `paid_tiers`
    is true in the gate file **and** the subscription answer says `paid_eligible`, or at once, without pass 1, when it is `"only"`. Rules live in
    `config/metered-routes.json`, which only this path reads: `anthropic`, `openai` and `google` (tier `api`) and
-   `openrouter` (tier `aggregator`). `google` counts with `"only"` alone. A rule goes by provider name, not by a check of the key. The `openai` rule counts only after the ChatGPT subscription
-   is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
+   `openrouter` (tier `aggregator`). `google` counts with `"only"` alone. A rule goes by provider name, not by a check of the key. Without `"only"` the `openai` rule counts only
+   after the ChatGPT subscription is refused. A metered pick carries `billing: "metered"` and `paid_tier`; `admission`, `reservation` and
    `spend_permit` stay `false`.
 
 The first model list does not wait for the AGY models (`wait: false`), so before any paid pass the handler lists again

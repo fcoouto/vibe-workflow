@@ -206,6 +206,8 @@ class FeedbackTest(unittest.TestCase):
         self.rate("gpt-a-1", 5, count=60)
         self.rate("gemini-a-1", 3, creator="google")
         self.assertAlmostEqual(self.adjust()["adjustment"], 0, delta=1e-6)
+        self.rate("glm-a-1", 0, count=1, creator="z-ai-2")  # tried once: says nothing about the others
+        self.assertAlmostEqual(self.adjust()["adjustment"], 0, delta=1e-6)
         state = self.feedback.load(self.state)
         state["keys"]["google/gemini-a-1|implementation|short"]["at"] = NOW - 5 * 365 * DAY
         facts = dict(key="claude-x-5-2", creator="anthropic", family="claude-x", work_kind="implementation",

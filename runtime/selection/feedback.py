@@ -268,7 +268,7 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
     is a bad mark where the rest gets 4.8. A `measured` rating is the result of a program's job and stands on its own:
     without the other models, and without the older versions, whose failures say nothing about a fixed one."""
     creator = _lab(creator)
-    sessions, peers, peer_sessions = set(), {}, set()
+    sessions, peers = set(), {}
     own_w = own_wr = family_w = family_wr = 0.0
     for name, entry in (store or {}).get('keys', {}).items():
         parsed = _parse_key(name)
@@ -285,9 +285,9 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
             family_w += w
             family_wr += wr
         else:
-            if w >= MIN_PEER_WEIGHT:  # one long forgotten is no measure of today's marks
+            # One tried once, or long forgotten, is no measure of the others.
+            if w >= MIN_PEER_WEIGHT and len(set(entry['sessions'])) >= MIN_SESSIONS:
                 peers[(lab, model)] = (w, wr)
-                peer_sessions.update(entry['sessions'])
             continue
         sessions.update(entry['sessions'])
     counted = len(sessions)
@@ -302,7 +302,7 @@ def adjustment(store, *, key, creator, family, work_kind, size_group, anchor, no
         share = MEASURED_CAP * max(-1.0, (mean - 3) / 2) * n / (n + 2) if mean < 3 else CAP * (mean - 3) / 2 * n / (n + 5)
         return dict(sessions=counted, adjustment=anchor * share)
     d = (mean - 3) / 3 if mean < 3 else (mean - 3) / 2
-    if len(peers) >= 2 and len(peer_sessions) >= MIN_SESSIONS and sum(w for w, _ in peers.values()) >= MIN_WEIGHT:
+    if len(peers) >= 2 and sum(w for w, _ in peers.values()) >= MIN_WEIGHT:
         # One mean per model, so that the most used one does not set the measure alone.
         others = sum(wr / w for w, wr in peers.values()) / len(peers)
         against = max(-1.0, min(1.0, mean - others))

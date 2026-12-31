@@ -300,6 +300,13 @@ class HeadlessMeteredTest(unittest.TestCase):
         with mock.patch.object(headless.routing_observations, "signed_in_families", return_value=frozenset({"chatgpt"})):
             answer = headless.select_metered(found, "api", state_dir=self.root, paid_only=True)
         self.assertEqual(answer["reason"], "no_models")
+        opencode_account._transition(self.settings, "chatgpt",
+                                     lambda part: dict(part, failure=dict(at=NOW, reason="opencode_timeout")))
+        self.assertEqual(headless.select_metered(found, "api", state_dir=self.root, paid_only=True)["state"], "selected")
+        both = request([model("openai", "gpt-6-2-sol"), model("anthropic", "claude-sonnet-5-5")])
+        with mock.patch.object(headless.routing_observations, "signed_in_families", side_effect=ValueError):
+            answer = headless.select_metered(both, "api", state_dir=self.root, paid_only=True)
+        self.assertEqual((answer["state"], answer["route"]["provider"]), ("selected", "anthropic"))
 
     def test_metered_google_counts_with_paid_only_alone(self):
         state = self.root / "google"
